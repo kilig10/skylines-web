@@ -419,9 +419,10 @@ export function createView(container) {
   scene.add(roadMesh);
 
   const concreteTex = makeConcreteTexture();
+  const walkMat = new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd8d4ca, roughness: 0.9, metalness: 0.0 });
   const walkMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd8d4ca, roughness: 0.9, metalness: 0.0 }),
+    walkMat,
     N * N * 4
   );
   walkMesh.receiveShadow = true;
@@ -539,11 +540,16 @@ export function createView(container) {
       for (const v of kit.variants[type][level - 1]) {
         const wallMat = new THREE.MeshStandardMaterial({
           map: v.map,
+          normalMap: v.normalMap,
+          normalScale: new THREE.Vector2(v.type === 1 ? 0.85 : 1.0, v.type === 1 ? 0.85 : 1.0),
+          roughnessMap: v.mrMap,
+          metalnessMap: v.mrMap,
+          roughness: v.roughness,
+          metalness: v.metalness,
+          envMapIntensity: 1.0,
           emissiveMap: v.emissiveMap,
           emissive: 0xffffff,
           emissiveIntensity: 0,
-          roughness: v.roughness,
-          metalness: v.metalness,
         });
         wallMats.push(wallMat);
         const wall = new THREE.InstancedMesh(v.wallGeo, wallMat, VARIANT_CAP);
@@ -705,33 +711,78 @@ export function createView(container) {
   let cars = [];
   let lampFCur = 0;
 
-  // ---------------- 行人（小人） ----------------
+  // ---------------- 行人（写实小人：胶囊体型 + 分节四肢 + 发型 + 包 / 雨伞） ----------------
   const MAXPEDS = 700;
   const PED_OFF = 3.2;      // 走在人行道正中（距道路中线 3.2m）
   const PED_BLEND = 3.2;    // 转弯时横向过渡距离（m），避免在路口瞬移
   const pedMats = [];
-  const pedMat = () => {
-    const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const pedMat = (side) => {
+    const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: side || THREE.FrontSide });
     pedMats.push(m);
     return m;
   };
-  const pedTorsoGeo = paintGeo(new THREE.BoxGeometry(0.42, 0.62, 0.25).translate(0, 1.13, 0), 0xffffff);
+  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+  // 躯干（肩宽腰窄、前后略扁的胶囊，衬衫色）
+  const pedTorsoGeo = paintGeo(new THREE.CapsuleGeometry(0.155, 0.34, 6, 12).scale(1.3, 1.0, 0.76).translate(0, 1.15, 0), 0xffffff);
+  // 头 + 脖子（肤色）
   const pedHeadGeo = mergeGeometries([
-    paintGeo(new THREE.SphereGeometry(0.15, 10, 8).translate(0, 1.60, 0), 0xffffff),
-    paintGeo(new THREE.SphereGeometry(0.16, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.5).rotateX(-0.25).translate(0, 1.615, -0.015), 0x2c2c2c),
+    paintGeo(new THREE.SphereGeometry(0.105, 12, 10).scale(0.9, 1.12, 1.0).translate(0, 1.585, 0), 0xffffff),
+    paintGeo(new THREE.CylinderGeometry(0.048, 0.056, 0.12, 8).translate(0, 1.475, 0), 0xffffff),
   ], false);
+  // 短发（球冠，发色随实例）
+  const pedHairSGeo = paintGeo(
+    new THREE.SphereGeometry(0.114, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.52).rotateX(-0.3).translate(0, 1.6, -0.006), 0xffffff);
+  // 长发（短发 + 后披 + 两侧）
+  const pedHairLGeo = mergeGeometries([
+    paintGeo(new THREE.SphereGeometry(0.116, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.56).rotateX(-0.22).translate(0, 1.6, -0.006), 0xffffff),
+    paintGeo(B(0.21, 0.26, 0.08).translate(0, 1.46, -0.078), 0xffffff),
+    paintGeo(B(0.045, 0.2, 0.1).translate(0.1, 1.52, -0.01), 0xffffff),
+    paintGeo(B(0.045, 0.2, 0.1).translate(-0.1, 1.52, -0.01), 0xffffff),
+  ], false);
+  // 上臂（袖子色）
+  const pedArmUGeo = paintGeo(new THREE.CapsuleGeometry(0.047, 0.17, 4, 8).translate(0, -0.125, 0), 0xffffff);
+  // 前臂 + 手（肤色）
+  const pedArmFGeo = mergeGeometries([
+    paintGeo(new THREE.CapsuleGeometry(0.04, 0.15, 4, 8).translate(0, -0.115, 0), 0xffffff),
+    paintGeo(new THREE.SphereGeometry(0.047, 8, 6).translate(0, -0.232, 0), 0xffffff),
+  ], false);
+  // 腿（裤子色）+ 鞋（顶点色被裤子色相乘后近似深色皮鞋）
   const pedLegGeo = mergeGeometries([
-    paintGeo(new THREE.BoxGeometry(0.15, 0.70, 0.17).translate(0, -0.35, 0), 0xffffff),
-    paintGeo(new THREE.BoxGeometry(0.16, 0.09, 0.27).translate(0, -0.735, 0.045), 0x3a3a3a),
+    paintGeo(new THREE.CapsuleGeometry(0.07, 0.58, 5, 10).translate(0, -0.37, 0), 0xffffff),
+    paintGeo(B(0.115, 0.085, 0.265).translate(0, -0.79, 0.055), 0x3a322c),
+    paintGeo(B(0.122, 0.026, 0.275).translate(0, -0.845, 0.055), 0x1f1b18),
   ], false);
-  const pedArmGeo = paintGeo(new THREE.BoxGeometry(0.11, 0.56, 0.12).translate(0, -0.28, 0), 0xffffff);
+  // 手提包（包身实例色 + 提手深色）
+  const pedBagGeo = mergeGeometries([
+    paintGeo(B(0.24, 0.27, 0.09).translate(0, -0.44, 0), 0xffffff),
+    paintGeo(new THREE.TorusGeometry(0.065, 0.012, 6, 10).translate(0, -0.3, 0), 0x2a221c),
+  ], false);
+  // 双肩包（包体实例色 + 深色肩带）
+  const pedPackGeo = mergeGeometries([
+    paintGeo(B(0.3, 0.38, 0.15).translate(0, 1.17, -0.2), 0xffffff),
+    paintGeo(B(0.05, 0.3, 0.03).translate(0.11, 1.3, 0.122), 0x2a2a30),
+    paintGeo(B(0.05, 0.3, 0.03).translate(-0.11, 1.3, 0.122), 0x2a2a30),
+  ], false);
+  // 雨伞（伞面实例色 + 深色伞杆和手柄）
+  const pedUmbGeo = mergeGeometries([
+    paintGeo(new THREE.SphereGeometry(0.66, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.42).scale(1, 0.62, 1).translate(0, 0.68, 0), 0xffffff),
+    paintGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.74, 6).translate(0, 0.37, 0), 0x2c2c30),
+    paintGeo(B(0.032, 0.1, 0.032).translate(0, 0.0, 0), 0x4a3020),
+  ], false);
   const pedTorso = new THREE.InstancedMesh(pedTorsoGeo, pedMat(), MAXPEDS);
   const pedHead = new THREE.InstancedMesh(pedHeadGeo, pedMat(), MAXPEDS);
+  const pedHairS = new THREE.InstancedMesh(pedHairSGeo, pedMat(), MAXPEDS);
+  const pedHairL = new THREE.InstancedMesh(pedHairLGeo, pedMat(), MAXPEDS);
+  const pedArmUL = new THREE.InstancedMesh(pedArmUGeo, pedMat(), MAXPEDS);
+  const pedArmUR = new THREE.InstancedMesh(pedArmUGeo, pedMat(), MAXPEDS);
+  const pedArmFL = new THREE.InstancedMesh(pedArmFGeo, pedMat(), MAXPEDS);
+  const pedArmFR = new THREE.InstancedMesh(pedArmFGeo, pedMat(), MAXPEDS);
   const pedLegL = new THREE.InstancedMesh(pedLegGeo, pedMat(), MAXPEDS);
   const pedLegR = new THREE.InstancedMesh(pedLegGeo, pedMat(), MAXPEDS);
-  const pedArmL = new THREE.InstancedMesh(pedArmGeo, pedMat(), MAXPEDS);
-  const pedArmR = new THREE.InstancedMesh(pedArmGeo, pedMat(), MAXPEDS);
-  const pedMeshes = [pedTorso, pedHead, pedLegL, pedLegR, pedArmL, pedArmR];
+  const pedBag = new THREE.InstancedMesh(pedBagGeo, pedMat(), MAXPEDS);
+  const pedPack = new THREE.InstancedMesh(pedPackGeo, pedMat(), MAXPEDS);
+  const pedUmb = new THREE.InstancedMesh(pedUmbGeo, pedMat(THREE.DoubleSide), MAXPEDS);
+  const pedMeshes = [pedTorso, pedHead, pedHairS, pedHairL, pedArmUL, pedArmUR, pedArmFL, pedArmFR, pedLegL, pedLegR, pedBag, pedPack, pedUmb];
   for (const m of pedMeshes) {
     m.frustumCulled = false;
     m.castShadow = true;
@@ -741,10 +792,17 @@ export function createView(container) {
   const PED_SKIN = [0xf3cdaa, 0xe8b890, 0xd39a6c, 0xb07a52, 0x8a5a3c, 0xf7dcc2, 0xe3b08a];
   const PED_SHIRT = [0xf4f4f2, 0xd8443a, 0x2f6fd0, 0x1f2a44, 0x3f8f5c, 0x6c8a3d, 0xf0c040, 0xe98aa8, 0x8d949e, 0x22262b, 0xe07a2e, 0x2a9da8, 0x6f4fa8, 0x9b3b3b, 0x4a6fa5, 0xdfd8c8, 0xb8c6d8, 0x39424e];
   const PED_PANTS = [0x2b3445, 0x1c1f24, 0x4a5058, 0x7a6a4f, 0x3b3f2f, 0x545c6b, 0x24303f, 0x6b5a48, 0x8c8f96];
+  const PED_HAIR = [0x1b1614, 0x2a1d15, 0x3b2a1c, 0x14110f, 0x6b4a2a, 0x8f6a44, 0x9a9a96, 0x4a3524];
+  const PED_BAG = [0x2a2d33, 0x5a3b28, 0x8a2f2f, 0x2f4a6b, 0x3d3a36, 0xb08a4a, 0x6b6f78];
+  const PED_UMB = [0x1f232b, 0x263a5a, 0x7a2430, 0x2d5a45, 0xd8b23a, 0x3a3f48, 0x8a3d6a, 0x2a7a8a, 0xd8d8d4];
   const pedParent = new THREE.Object3D();
   const pedChild = new THREE.Object3D();
-  const pedMat4 = new THREE.Matrix4();
+  const pedZero = new THREE.Matrix4().makeScale(0, 0, 0);
+  const mTmp = new THREE.Matrix4(), mTmp2 = new THREE.Matrix4();
+  const mTorsoM = new THREE.Matrix4(), mArmLM = new THREE.Matrix4(), mArmRM = new THREE.Matrix4();
+  const mForeLM = new THREE.Matrix4(), mForeRM = new THREE.Matrix4();
   let peds = [];
+  let rainFCur = 0;
   function rightOf(dx, dz) { return [-dz, dx]; }
 
   // ---------------- 悬停高亮 ----------------
@@ -756,6 +814,25 @@ export function createView(container) {
   hover.renderOrder = 2;
   hover.visible = false;
   scene.add(hover);
+
+  // ---------------- 雨：雨丝粒子（跟随相机目标的斜向短线） ----------------
+  const RAIN_N = 2200;
+  const RAIN_W = 150, RAIN_H = 62, RAIN_D = 150;
+  const rainDrops = new Float32Array(RAIN_N * 3);
+  const rainPos = new Float32Array(RAIN_N * 6);
+  for (let i = 0; i < RAIN_N; i++) {
+    rainDrops[i * 3] = (Math.random() - 0.5) * RAIN_W;
+    rainDrops[i * 3 + 1] = Math.random() * RAIN_H;
+    rainDrops[i * 3 + 2] = (Math.random() - 0.5) * RAIN_D;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  const rainMat = new THREE.LineBasicMaterial({ color: 0xbccde0, transparent: true, opacity: 0, depthWrite: false });
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.frustumCulled = false;
+  rainLines.visible = false;
+  rainLines.renderOrder = 6;
+  scene.add(rainLines);
 
   // ---------------- 后期处理：SSAO → 泛光 → 色调映射输出 → 调色暗角 → SMAA ----------------
   const RT_W = Math.max(1, Math.floor(container.clientWidth * DPR));
@@ -1358,15 +1435,23 @@ export function createView(container) {
     if (!dirs.length) return null;
     const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
     const [rx, rz] = rightOf(dx, dz);
+    const bt = Math.random();
     return {
       fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
       rx, rz,
       v: 0.2 + Math.random() * 0.13,
       phase: Math.random() * Math.PI * 2,
       sc: 0.9 + Math.random() * 0.2,
+      str: 0.9 + Math.random() * 0.25,
       shirt: PED_SHIRT[(Math.random() * PED_SHIRT.length) | 0],
       pants: PED_PANTS[(Math.random() * PED_PANTS.length) | 0],
       skin: PED_SKIN[(Math.random() * PED_SKIN.length) | 0],
+      hair: Math.random() < 0.42 ? 1 : 0,
+      hairCol: PED_HAIR[(Math.random() * PED_HAIR.length) | 0],
+      bagType: bt < 0.26 ? 1 : bt < 0.5 ? 2 : 0,
+      bagCol: PED_BAG[(Math.random() * PED_BAG.length) | 0],
+      umb: Math.random() < 0.76,
+      umbCol: PED_UMB[(Math.random() * PED_UMB.length) | 0],
     };
   }
 
@@ -1448,32 +1533,84 @@ export function createView(container) {
       const yB = pedSideY(s, p.tx, p.tz, rxT, rzT);
       const py = yA + (yB - yA) * p.t;
 
-      const sw = Math.sin(p.phase) * 0.55;
-      const bob = Math.abs(Math.sin(p.phase)) * 0.035;
+      const sw = Math.sin(p.phase) * 0.56 * p.str;
+      const bob = Math.abs(Math.sin(p.phase)) * 0.032;
       pedParent.position.set(px, py + bob, pz);
       pedParent.rotation.set(0, Math.atan2(dx, dz), 0);
       pedParent.scale.setScalar(p.sc);
       pedParent.updateMatrix();
-      const part = (mesh, lx, ly, lz, rx, rz) => {
+      const P = pedParent.matrix;
+      // 通用：以 P 为父，在局部 (lx,ly,lz) 处带 (rx,rz) 旋转，把结果写进 out 矩阵
+      const at = (out, lx, ly, lz, rx, rz) => {
         pedChild.position.set(lx, ly, lz);
         pedChild.rotation.set(rx || 0, 0, rz || 0);
         pedChild.updateMatrix();
-        pedMat4.multiplyMatrices(pedParent.matrix, pedChild.matrix);
-        mesh.setMatrixAt(k, pedMat4);
+        return out.multiplyMatrices(P, pedChild.matrix);
       };
-      part(pedTorso, 0, 0, 0, 0.05, Math.sin(p.phase) * 0.03);
-      part(pedHead, 0, -bob * 0.6, 0, -0.03, 0);
-      part(pedLegL, 0.1, 0.86, 0, sw, 0);
-      part(pedLegR, -0.1, 0.86, 0, -sw, 0);
-      part(pedArmL, 0.275, 1.41, 0, -sw * 0.75, 0);
-      part(pedArmR, -0.275, 1.41, 0, sw * 0.75, 0);
+      const rainy = rainFCur > 0.15 && p.umb;
+      const holdStrap = p.bagType === 2 && !rainy;
+
+      // 躯干（随步伐轻微摇摆与前倾）
+      at(mTorsoM, 0, 0, 0, 0.045, Math.sin(p.phase) * 0.03);
+      pedTorso.setMatrixAt(k, mTorsoM);
+
+      // 头（行走时轻微点头）
+      at(mTmp, 0, -bob * 0.6, 0, -0.03, 0);
+      pedHead.setMatrixAt(k, mTmp);
+      if (p.hair === 1) { pedHairL.setMatrixAt(k, mTmp); pedHairS.setMatrixAt(k, pedZero); }
+      else { pedHairS.setMatrixAt(k, mTmp); pedHairL.setMatrixAt(k, pedZero); }
+
+      // 腿（髋部摆动，膝盖处鞋随腿胶囊一起摆）
+      at(mTmp, 0.095, 0.86, 0, sw, 0); pedLegL.setMatrixAt(k, mTmp);
+      at(mTmp, -0.095, 0.86, 0, -sw, 0); pedLegR.setMatrixAt(k, mTmp);
+
+      // 手臂：持伞者右臂抬起握杆，背双肩包者双手扶带，其余自然摆动
+      const aUxL = holdStrap ? -0.42 : -sw * 0.72;
+      const aFxL = holdStrap ? -1.12 : -0.24 - Math.max(0, sw * 0.72) * 0.5;
+      const aUxR = rainy ? -0.62 : holdStrap ? -0.42 : sw * 0.72;
+      const aFxR = rainy ? -1.26 : holdStrap ? -1.12 : -0.24 - Math.max(0, -sw * 0.72) * 0.5;
+      // 左上臂
+      pedChild.position.set(0.222, 1.395, 0); pedChild.rotation.set(aUxL, 0, 0.06); pedChild.updateMatrix();
+      mArmLM.multiplyMatrices(P, pedChild.matrix); pedArmUL.setMatrixAt(k, mArmLM);
+      // 左前臂
+      pedChild.position.set(0, -0.255, 0); pedChild.rotation.set(aFxL, 0, 0); pedChild.updateMatrix();
+      mForeLM.multiplyMatrices(mArmLM, pedChild.matrix); pedArmFL.setMatrixAt(k, mForeLM);
+      // 右上臂
+      pedChild.position.set(-0.222, 1.395, 0); pedChild.rotation.set(aUxR, 0, -0.06); pedChild.updateMatrix();
+      mArmRM.multiplyMatrices(P, pedChild.matrix); pedArmUR.setMatrixAt(k, mArmRM);
+      // 右前臂
+      pedChild.position.set(0, -0.255, 0); pedChild.rotation.set(aFxR, 0, 0); pedChild.updateMatrix();
+      mForeRM.multiplyMatrices(mArmRM, pedChild.matrix); pedArmFR.setMatrixAt(k, mForeRM);
+
+      // 手提包（挂在左手）
+      if (p.bagType === 1) {
+        pedChild.position.set(0, -0.06, 0); pedChild.rotation.set(-aFxL * 0.75, 0, 0); pedChild.updateMatrix();
+        mTmp.multiplyMatrices(mForeLM, pedChild.matrix); pedBag.setMatrixAt(k, mTmp);
+      } else pedBag.setMatrixAt(k, pedZero);
+      // 双肩包（挂在躯干背后）
+      if (p.bagType === 2) {
+        pedChild.position.set(0, 0, 0); pedChild.rotation.set(0, 0, 0); pedChild.updateMatrix();
+        mTmp.multiplyMatrices(mTorsoM, pedChild.matrix); pedPack.setMatrixAt(k, mTmp);
+      } else pedPack.setMatrixAt(k, pedZero);
+      // 雨伞（右下方的伞杆 + 头顶伞面；雨停则收起不可见）
+      if (rainy) {
+        pedChild.position.set(0.05, 0.99 + bob * 0.5, 0.1); pedChild.rotation.set(0.07 + Math.sin(p.phase) * 0.015, 0, -0.07); pedChild.updateMatrix();
+        mTmp.multiplyMatrices(P, pedChild.matrix); pedUmb.setMatrixAt(k, mTmp);
+      } else pedUmb.setMatrixAt(k, pedZero);
 
       pedTorso.setColorAt(k, tmpColor.setHex(p.shirt));
-      pedArmL.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.9));
-      pedArmR.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.9));
+      pedArmUL.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.93));
+      pedArmUR.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.93));
+      pedArmFL.setColorAt(k, tmpColor.setHex(p.skin));
+      pedArmFR.setColorAt(k, tmpColor.setHex(p.skin));
       pedLegL.setColorAt(k, tmpColor.setHex(p.pants));
       pedLegR.setColorAt(k, tmpColor.setHex(p.pants));
       pedHead.setColorAt(k, tmpColor.setHex(p.skin));
+      pedHairS.setColorAt(k, tmpColor.setHex(p.hairCol));
+      pedHairL.setColorAt(k, tmpColor.setHex(p.hairCol));
+      pedBag.setColorAt(k, tmpColor.setHex(p.bagCol));
+      pedPack.setColorAt(k, tmpColor.setHex(p.bagCol));
+      pedUmb.setColorAt(k, tmpColor.setHex(p.umbCol));
     }
     for (const m of pedMeshes) {
       m.count = peds.length;
@@ -1503,6 +1640,11 @@ export function createView(container) {
       cloudLit: new THREE.Color(0x1c2538), cloudShade: new THREE.Color(0x0c1220),
     },
   };
+  const RAIN = {
+    top: new THREE.Color(0x4c5661), hor: new THREE.Color(0x808a94), bot: new THREE.Color(0x5e666e),
+    cloudLit: new THREE.Color(0x9aa3ac), cloudShade: new THREE.Color(0x4b525a),
+    hemi: new THREE.Color(0x9fb0c6), hemiGround: new THREE.Color(0x3a4038),
+  };
   const cA = new THREE.Color(), cB = new THREE.Color();
   const sunDirV = new THREE.Vector3();
 
@@ -1521,15 +1663,24 @@ export function createView(container) {
     const dusk = Math.max(0, 1 - Math.abs(elev - 0.05) / 0.28);
     const lampF = 1 - smoothstep(0.02, 0.22, elev);
 
+    // 小雨 ~ 大雨：用日期做确定性周期（15 天一轮，第 10.0~14.4 天为雨天）
+    const dd = (((s.day + (s._dayAcc || 0)) % 15) + 15) % 15;
+    const rainF = smoothstep(10.0, 10.8, dd) * (1 - smoothstep(13.6, 14.4, dd));
+    rainFCur = rainF;
+
     sunDirV.set(Math.cos(a) * 0.88, Math.sin(a), 0.42).normalize();
     if (elev > -0.02) sun.position.copy(sunDirV).multiplyScalar(560).add(sun.target.position);
-    sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4;
+    sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4 * (1 - 0.74 * rainF);
     sun.color.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.32, 0, 1));
-    moon.intensity = (1 - day) * 0.5;
+    moon.intensity = (1 - day) * 0.5 * (1 - 0.4 * rainF);
 
-    hemi.intensity = 0.2 + 0.4 * day + 0.12 * dusk;
+    hemi.intensity = (0.2 + 0.4 * day + 0.12 * dusk) * (1 + 0.12 * rainF);
     hemi.color.copy(mixPal('hemiSky', day, dusk, cA));
     hemi.groundColor.copy(mixPal('hemiGround', day, dusk, cB));
+    if (rainF > 0.001) {
+      hemi.color.lerp(RAIN.hemi, rainF * 0.7);
+      hemi.groundColor.lerp(RAIN.hemiGround, rainF * 0.5);
+    }
 
     const u = skyMat.uniforms;
     u.topColor.value.copy(mixPal('top', day, dusk * 0.8, cA));
@@ -1540,23 +1691,67 @@ export function createView(container) {
     cA.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.3, 0, 1)).multiplyScalar(glow * 1.8);
     u.sunGlow.value.copy(cA);
     u.nightMix.value = 1 - day;
-    // 云：白天中等覆盖、黄昏偏多且染橙、夜里若隐若现
+    // 云：白天中等覆盖、黄昏偏多且染橙、夜里若隐若现；雨天乌云压满
     u.cloudAmount.value = 0.14 + 0.42 * day + 0.26 * dusk;
+    u.cloudAmount.value += (0.96 - u.cloudAmount.value) * rainF;
     u.cloudLit.value.copy(mixPal('cloudLit', day, dusk, cA));
     u.cloudShade.value.copy(mixPal('cloudShade', day, dusk, cB));
+    if (rainF > 0.001) {
+      const rf = rainF * (0.35 + 0.6 * day);
+      u.topColor.value.lerp(RAIN.top, rf);
+      u.horizonColor.value.lerp(RAIN.hor, rf);
+      u.bottomColor.value.lerp(RAIN.bot, rainF * 0.7);
+      u.cloudLit.value.lerp(RAIN.cloudLit, rf * 0.85);
+      u.cloudShade.value.lerp(RAIN.cloudShade, rf * 0.9);
+      u.sunGlow.value.multiplyScalar(1 - 0.8 * rainF);
+    }
     u.time.value += dt || 0.016;
     lampFCur = lampF;
 
     scene.fog.color.copy(u.horizonColor.value);
+    scene.fog.near = 820 - 520 * rainF;
+    scene.fog.far = 2500 - 1350 * rainF;
+    renderer.toneMappingExposure = 1.04 - 0.12 * rainF;
+
+    // 雨天：湿润路面（粗糙度降低、颜色压暗、带一点镜面反射）+ 雨丝粒子
+    const wet = rainF;
+    ground.material.roughness = 0.95 - 0.46 * wet;
+    ground.material.color.setRGB(1 - 0.36 * wet, 1 - 0.34 * wet, 1 - 0.28 * wet);
+    asphaltMat.roughness = 0.92 - 0.6 * wet;
+    asphaltMat.metalness = 0.24 * wet;
+    asphaltMat.color.setRGB(1 - 0.32 * wet, 1 - 0.29 * wet, 1 - 0.22 * wet);
+    walkMat.roughness = 0.9 - 0.5 * wet;
+    walkMat.color.setRGB(0.847 * (1 - 0.3 * wet), 0.831 * (1 - 0.29 * wet), 0.792 * (1 - 0.25 * wet));
+    rainMat.opacity = 0.46 * Math.min(1, rainF * 1.5);
+    rainLines.visible = rainF > 0.02;
+    if (rainLines.visible) {
+      const dtR = dt || 0.016;
+      const fall = 24 * dtR;
+      const SL = 0.17, LEN = 1.15;
+      rainLines.position.set(controls.target.x, 0, controls.target.z);
+      for (let i = 0; i < RAIN_N; i++) {
+        let y = rainDrops[i * 3 + 1] - fall;
+        if (y < 0) y += RAIN_H;
+        let x = rainDrops[i * 3] - SL * fall;
+        if (x < -RAIN_W / 2) x += RAIN_W;
+        const z = rainDrops[i * 3 + 2];
+        rainDrops[i * 3] = x; rainDrops[i * 3 + 1] = y;
+        const j = i * 6;
+        const l = LEN * (0.7 + ((i * 37) % 13) / 22);
+        rainPos[j] = x; rainPos[j + 1] = y; rainPos[j + 2] = z;
+        rainPos[j + 3] = x + SL * l; rainPos[j + 4] = y + l; rainPos[j + 5] = z - 0.05 * l;
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+    }
 
     // 夜景：亮灯窗户 + 路灯 + 泛光
-    for (const m of wallMats) m.emissiveIntensity = lampF * 1.15;
-    lampHeadMat.emissiveIntensity = lampF * 4.5 + 0.04;
-    bloom.strength = 0.18 + lampF * 0.3;
-    scene.environmentIntensity = 0.22 + 0.78 * day;
-    waterMat.color.copy(mixPal('water', day, dusk, cA));
+    for (const m of wallMats) m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF);
+    lampHeadMat.emissiveIntensity = (lampF * 4.5 + 0.04) * (1 - 0.15 * rainF);
+    bloom.strength = 0.18 + lampF * 0.3 + rainF * 0.06;
+    scene.environmentIntensity = (0.22 + 0.78 * day) * (1 - 0.25 * rainF);
+    waterMat.color.copy(mixPal('water', day, dusk, cA)).multiplyScalar(1 - 0.3 * rainF);
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
-    riverMat.color.copy(mixPal('river', day, dusk, cA));
+    riverMat.color.copy(mixPal('river', day, dusk, cA)).multiplyScalar(1 - 0.28 * rainF);
     riverMat.envMapIntensity = 0.4 + 0.7 * day;
     if (dt) waterNormal.offset.y -= dt * 0.16;
     updateIcons(s, performance.now() / 1000);

@@ -56,15 +56,56 @@ function gable(w, d, rh, hex, ox = 0, oy = 0, oz = 0) {
 
 // ---------------------------------------------------------------------------
 // 成对立面贴图：主贴图（白天颜色）+ 自发光贴图（夜晚亮灯窗户）
+// 同时绘制高度图与粗糙度/金属度图，运行时生成法线贴图 → 整套 PBR 贴图
 // ---------------------------------------------------------------------------
+function heightToNormal(hCanvas, W, H, strength = 5.0) {
+  // 半分辨率生成法线（法线本身低对比，半分辨率足够且省内存/时间）
+  const W2 = Math.max(1, W >> 1), H2 = Math.max(1, H >> 1);
+  const src = hCanvas.getContext('2d').getImageData(0, 0, W, H).data;
+  const c = document.createElement('canvas'); c.width = W2; c.height = H2;
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(W2, H2);
+  const d = out.data;
+  const at = (x, y) => {
+    if (x < 0) x = 0; else if (x >= W) x = W - 1;
+    if (y < 0) y = 0; else if (y >= H) y = H - 1;
+    return src[(y * W + x) * 4];
+  };
+  for (let y = 0; y < H2; y++) {
+    const sy = y * 2;
+    for (let x = 0; x < W2; x++) {
+      const sx = x * 2;
+      const dx = (at(sx + 1, sy) - at(sx - 1, sy)) / 255;
+      const dy = (at(sx, sy + 1) - at(sx, sy - 1)) / 255;
+      // 画布 y 向下 = 贴图 v 向下取反，因此 ny 取 +dy
+      const nx = -dx * strength, ny = dy * strength, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      const i = (y * W2 + x) * 4;
+      d[i] = Math.round((nx / l * 0.5 + 0.5) * 255);
+      d[i + 1] = Math.round((ny / l * 0.5 + 0.5) * 255);
+      d[i + 2] = Math.round((nz / l * 0.5 + 0.5) * 255);
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+}
+
 function canvasPair(W, H, draw) {
-  const c1 = document.createElement('canvas'); c1.width = W; c1.height = H;
-  const c2 = document.createElement('canvas'); c2.width = W; c2.height = H;
+  const mk = (fill) => {
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    if (fill) { x.fillStyle = fill; x.fillRect(0, 0, W, H); }
+    return c;
+  };
+  const c1 = mk(null), c2 = mk('#000000'), ch = mk('#808080'), cm = mk('#00e100');
   const g = c1.getContext('2d');
   const e = c2.getContext('2d');
-  e.fillStyle = '#000';
-  e.fillRect(0, 0, W, H);
-  draw(g, e, W, H);
+  const aux = { h: ch.getContext('2d'), mr: cm.getContext('2d') };
+  draw(g, e, W, H, aux);
   const map = new THREE.CanvasTexture(c1);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 8;
@@ -73,11 +114,28 @@ function canvasPair(W, H, draw) {
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
   emissiveMap.anisotropy = 8;
   emissiveMap.needsUpdate = true;
-  return { map, emissiveMap };
+  const normalMap = heightToNormal(ch, W, H);
+  // 粗糙度（G 通道）/ 金属度（B 通道）合并贴图
+  const mrMap = new THREE.CanvasTexture(cm);
+  mrMap.anisotropy = 4;
+  mrMap.needsUpdate = true;
+  return { map, emissiveMap, normalMap, mrMap };
+}
+
+// 同时往高度图和粗糙度/金属度图上画一块矩形
+function auxRect(aux, x, y, w, h, hv, rough, metal = 0) {
+  if (!aux) return;
+  const v = Math.max(0, Math.min(255, Math.round(hv)));
+  aux.h.fillStyle = `rgb(${v},${v},${v})`;
+  aux.h.fillRect(x, y, w, h);
+  aux.mr.fillStyle = `rgb(0,${Math.round(rough * 255)},${Math.round(metal * 255)})`;
+  aux.mr.fillRect(x, y, w, h);
 }
 
 // 玻璃：天空渐变 + 斜向反光条 + 室内暗部 + 窗帘/百叶
-function drawGlass(g, x, y, w, h, rnd, { curtains = 0.38, blinds = 0.16 } = {}) {
+function drawGlass(g, x, y, w, h, rnd, { curtains = 0.38, blinds = 0.16, aux = null } = {}) {
+  // 玻璃：凹进墙面、光滑、高金属度（反射环境贴图）
+  auxRect(aux, x, y, w, h, 100, 0.07, 0.5);
   const pal = [
     ['#b7d0e6', '#7ea1c1', '#4a6a8b', '#2f4a68'],
     ['#c5d8e5', '#89a6bb', '#54708a', '#344a5f'],
@@ -156,23 +214,29 @@ function drawLit(e, x, y, w, h, rnd, { cool = false, dim = 1 } = {}) {
 function drawWindow(g, e, wx, wy, ww, wh, rnd, opts = {}) {
   const {
     frame = '#efebe2', litP = 0.42, coolP = 0.22, curtainP = 0.42,
-    sill = true, frameW = 3, mullion = true, cross = 0.42,
+    sill = true, frameW = 3, mullion = true, cross = 0.42, aux = null,
   } = opts;
   // 过梁阴影
   g.fillStyle = 'rgba(24,21,17,0.34)'; g.fillRect(wx - frameW - 2, wy - frameW - 2, ww + frameW * 2 + 4, 4);
   // 窗框（外框略亮）
   g.fillStyle = frame; g.fillRect(wx - frameW, wy - frameW, ww + frameW * 2, wh + frameW * 2);
   g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(wx - 1, wy - 1, ww + 2, wh + 2);
+  // 凸出的窗框 + 凹进去的玻璃
+  auxRect(aux, wx - frameW, wy - frameW, ww + frameW * 2, wh + frameW * 2, 178, 0.45, 0.3);
+  auxRect(aux, wx - frameW - 2, wy - frameW - 2, ww + frameW * 2 + 4, 4, 110, 0.8, 0);
   // 玻璃
-  drawGlass(g, wx, wy, ww, wh, rnd, { curtains: curtainP, blinds: 0.18 });
+  drawGlass(g, wx, wy, ww, wh, rnd, { curtains: curtainP, blinds: 0.18, aux });
   // 窗扇分隔
   g.fillStyle = frame;
   if (mullion) g.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
   if (cross) g.fillRect(wx, wy + wh * cross, ww, 2.5);
+  if (mullion) auxRect(aux, wx + ww * 0.5 - 1.5, wy, 3, wh, 170, 0.45, 0.3);
+  if (cross) auxRect(aux, wx, wy + wh * cross, ww, 2.5, 170, 0.45, 0.3);
   // 窗台（浅色石材 + 下方投影）
   if (sill) {
     g.fillStyle = 'rgba(255,255,250,0.6)'; g.fillRect(wx - frameW - 3, wy + wh + frameW, ww + frameW * 2 + 6, 5);
     g.fillStyle = 'rgba(18,16,14,0.32)'; g.fillRect(wx - frameW - 2, wy + wh + frameW + 5, ww + frameW * 2 + 4, 3);
+    auxRect(aux, wx - frameW - 3, wy + wh + frameW, ww + frameW * 2 + 6, 5, 215, 0.62, 0.04);
   }
   // 夜景亮灯
   if (rnd() < litP) {
@@ -185,7 +249,8 @@ function drawWindow(g, e, wx, wy, ww, wh, rnd, opts = {}) {
 }
 
 // 空调外机（画在墙面上，立面细节）
-function drawAC(g, x, y, w = 26, h = 17) {
+function drawAC(g, x, y, w = 26, h = 17, aux = null) {
+  auxRect(aux, x, y, w, h, 225, 0.42, 0.55);
   g.fillStyle = 'rgba(16,14,12,0.35)'; g.fillRect(x - 2, y + 2, w + 4, h + 4);
   g.fillStyle = '#d7d8d4'; g.fillRect(x, y, w, h);
   g.fillStyle = '#b9bbb7'; g.fillRect(x, y + h - 3, w, 3);
@@ -231,7 +296,7 @@ function edgeShade(g, W, H) {
 // ---------------------------------------------------------------------------
 function paintResidential(rnd, floors, bays, level) {
   const W = 512, H = 1024;
-  return canvasPair(W, H, (g, e) => {
+  return canvasPair(W, H, (g, e, _W, _H, aux) => {
     const palettes = [
       ['#ddd1bf', '#b9ab96'], ['#d2c5b2', '#ab9b83'], ['#e3d9ca', '#c1b49f'],
       ['#cbbba7', '#a28f78'], ['#c2b4a1', '#9d8b75'], ['#d7cab7', '#b29f86'],
@@ -259,11 +324,18 @@ function paintResidential(rnd, floors, bays, level) {
       g.fillStyle = trim; g.fillRect(0, y0 + fh - 5, W, 5);
       g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, y0 + fh, W, 3);
       g.fillStyle = 'rgba(255,255,250,0.18)'; g.fillRect(0, y0 + fh - 7, W, 2);
+      auxRect(aux, 0, y0 + fh - 7, W, 7, 158, 0.82, 0);
+      auxRect(aux, 0, y0 + fh, W, 3, 108, 0.86, 0);
       for (let b = 0; b < bays; b++) {
         const cx = b * bw + bw / 2;
         if (f === 0 && b === doorBay) {
           // 单元门厅：门套 + 木门 + 玻璃 + 台阶 + 雨棚 + 壁灯
           const dw = bw * 0.4, dh = fh * 0.76, dx = cx - dw / 2, dy = y0 + fh - dh - 6;
+          auxRect(aux, dx - 7, dy - 5, dw + 14, dh + 5, 164, 0.7, 0);       // 门套
+          auxRect(aux, dx - 2, dy - 1, dw + 4, dh + 3, 104, 0.35, 0.1);    // 门洞（凹）
+          auxRect(aux, dx + 7, dy + 8, dw - 14, dh * 0.36, 92, 0.08, 0.5); // 门上玻璃
+          auxRect(aux, cx - bw * 0.42, dy - 14, bw * 0.84, 7, 190, 0.7, 0); // 雨棚
+          auxRect(aux, cx - bw * 0.3, y0 + fh - 8, bw * 0.6, 8, 168, 0.78, 0); // 台阶
           g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(dx - 8, dy - 10, dw + 16, 10);
           g.fillStyle = '#b9b2a4'; g.fillRect(dx - 7, dy - 5, dw + 14, dh + 5);
           g.fillStyle = '#3c3026'; g.fillRect(dx - 2, dy - 1, dw + 4, dh + 3);
@@ -286,15 +358,18 @@ function paintResidential(rnd, floors, bays, level) {
         }
         const ww = bw * (0.42 + rnd() * 0.08), wh = fh * 0.5;
         const wx = cx - ww / 2, wy = y0 + fh * 0.16;
-        drawWindow(g, e, wx, wy, ww, wh, rnd, { litP: 0.42, coolP: 0.16, curtainP: 0.48 });
+        drawWindow(g, e, wx, wy, ww, wh, rnd, { litP: 0.42, coolP: 0.16, curtainP: 0.48, aux });
         // 随机空调外机（在窗侧或窗下）
         if (f > 0 && rnd() < 0.32) {
-          drawAC(g, cx + ww * 0.5 + 4, wy + wh - 16, 24, 16);
+          drawAC(g, cx + ww * 0.5 + 4, wy + wh - 16, 24, 16, aux);
         }
         // 阳台（高密度更多），画成带投影的楼板 + 栏杆
         if (f >= 1 && rnd() < (level >= 2 ? 0.62 : 0.42)) {
           const bwid = bw * 0.9, bh = fh * 0.30;
           const slabY = y0 + fh - 5;
+          auxRect(aux, cx - bwid / 2, slabY, bwid, 8, 205, 0.72, 0);            // 阳台楼板
+          auxRect(aux, cx - bwid / 2 + 3, slabY - bh + 2, bwid - 6, bh - 2, 150, 0.14, 0.35); // 玻璃栏板
+          auxRect(aux, cx - bwid / 2, slabY - bh, bwid, 3, 185, 0.45, 0.4);     // 扶手
           g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(cx - bwid / 2 + 2, slabY + 5, bwid - 4, 6);
           g.fillStyle = '#ddd8ce'; g.fillRect(cx - bwid / 2, slabY, bwid, 6);
           g.fillStyle = '#f0ece2'; g.fillRect(cx - bwid / 2, slabY, bwid, 2);
@@ -313,11 +388,14 @@ function paintResidential(rnd, floors, bays, level) {
       }
     }
     // 顶部檐口
+    auxRect(aux, 0, 0, W, 17, 150, 0.82, 0);
+    auxRect(aux, 0, 0, W, 4, 200, 0.75, 0);
     g.fillStyle = trim; g.fillRect(0, 0, W, 12);
     g.fillStyle = 'rgba(255,255,250,0.35)'; g.fillRect(0, 0, W, 3);
     g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(0, 12, W, 5);
     // 底部勒脚（石材基座）
     const plinth = Math.max(26, H * 0.035);
+    auxRect(aux, 0, H - plinth, W, plinth, 138, 0.8, 0);
     g.fillStyle = 'rgba(86,80,70,0.82)'; g.fillRect(0, H - plinth, W, plinth);
     g.fillStyle = 'rgba(255,255,250,0.10)'; g.fillRect(0, H - plinth, W, 2);
     for (let x = 0; x < W; x += 42) { g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(x, H - plinth, 1.5, plinth); }
@@ -331,7 +409,7 @@ function paintResidential(rnd, floors, bays, level) {
 // ---------------------------------------------------------------------------
 function paintCommercial(rnd, floors, bays, level) {
   const W = 512, H = 1024;
-  return canvasPair(W, H, (g, e) => {
+  return canvasPair(W, H, (g, e, _W, _H, aux) => {
     if (level === 1) {
       const pal = [['#d2cbc0', '#aea594'], ['#c4c9ce', '#95a0aa'], ['#d9cfc0', '#b3a48c'], ['#c6bdb2', '#9e9286'], ['#bdb5aa', '#93897c']][Math.floor(rnd() * 5)];
       const wall = pal[0], trim = pal[1];
@@ -344,6 +422,7 @@ function paintCommercial(rnd, floors, bays, level) {
       const fh = H / floors;
       const gy = H - fh;
       // 一层石材基座
+      auxRect(aux, 0, gy, W, fh, 150, 0.62, 0.04);
       g.fillStyle = '#5d6268'; g.fillRect(0, gy, W, fh);
       const sg = g.createLinearGradient(0, gy, 0, H);
       sg.addColorStop(0, 'rgba(255,255,255,0.14)'); sg.addColorStop(0.1, 'rgba(255,255,255,0)'); sg.addColorStop(1, 'rgba(0,0,0,0.25)');
@@ -355,8 +434,9 @@ function paintCommercial(rnd, floors, bays, level) {
         const sx = i * sw;
         // 橱窗
         const x = sx + 16, w = sw - 32, y = gy + fh * 0.2, h = fh * 0.62;
+        auxRect(aux, x - 6, y - 6, w + 12, h + 12, 172, 0.45, 0.45); // 橱窗框（凸）
         g.fillStyle = '#1d2228'; g.fillRect(x - 6, y - 6, w + 12, h + 12);
-        drawGlass(g, x, y, w, h, rnd, { curtains: 0, blinds: 0 });
+        drawGlass(g, x, y, w, h, rnd, { curtains: 0, blinds: 0, aux });
         // 橱窗里的暖色陈列（白天也透出室内）
         g.fillStyle = 'rgba(244,210,150,0.22)'; g.fillRect(x + 4, y + h * 0.45, w - 8, h * 0.5);
         g.fillStyle = 'rgba(70,52,34,0.45)';
@@ -365,9 +445,11 @@ function paintCommercial(rnd, floors, bays, level) {
         g.fillStyle = '#262b31';
         g.fillRect(x + w * 0.5 - 2, y, 4, h);
         g.fillRect(x, y + h * 0.28, w, 3);
+        auxRect(aux, x + w * 0.5 - 2, y, 4, h, 176, 0.4, 0.5);
+        auxRect(aux, x, y + h * 0.28, w, 3, 176, 0.4, 0.5);
         // 玻璃门
         g.fillStyle = '#2b3036'; g.fillRect(x + w * 0.5 - 26, y + h * 0.34, 52, h * 0.66);
-        drawGlass(g, x + w * 0.5 - 22, y + h * 0.38, 44, h * 0.56, rnd, { curtains: 0, blinds: 0 });
+        drawGlass(g, x + w * 0.5 - 22, y + h * 0.38, 44, h * 0.56, rnd, { curtains: 0, blinds: 0, aux });
         // 夜晚橱窗几乎全亮（暖光，带陈列剪影）
         const lit = e.createLinearGradient(0, y, 0, y + h);
         lit.addColorStop(0, '#fff0cc'); lit.addColorStop(0.55, '#f0c078'); lit.addColorStop(1, '#a06a30');
@@ -378,6 +460,7 @@ function paintCommercial(rnd, floors, bays, level) {
         for (let k = 0; k < 4; k++) e.fillRect(x + 10 + k * (w - 20) / 4, y + h * 0.62 + rnd() * 10, (w - 20) / 4 - 8, h * 0.3);
         // 招牌：底色 + 抽象字块
         const signCol = ['#a8372f', '#28568f', '#2a6a4a', '#b07424', '#5c4480', '#2a6d76'][Math.floor(rnd() * 6)];
+        auxRect(aux, sx + 12, gy + fh * 0.02, sw - 24, fh * 0.13, 186, 0.5, 0.1);
         g.fillStyle = signCol; g.fillRect(sx + 12, gy + fh * 0.02, sw - 24, fh * 0.13);
         g.fillStyle = 'rgba(255,255,255,0.9)';
         let tx = sx + 26;
@@ -389,6 +472,7 @@ function paintCommercial(rnd, floors, bays, level) {
         e.fillStyle = 'rgba(255,240,210,0.55)'; e.fillRect(sx + 12, gy + fh * 0.02, sw - 24, fh * 0.13);
         // 遮阳棚
         const awn = ['#8f3a34', '#2c5a48', '#2f4f7a', '#9a6a28', '#54467a'][Math.floor(rnd() * 5)];
+        auxRect(aux, sx + 4, gy + fh * 0.155, sw - 8, fh * 0.09 + 6, 196, 0.78, 0.02); // 遮阳棚（挑出）
         g.fillStyle = 'rgba(0,0,0,0.32)'; g.fillRect(sx + 8, gy + fh * 0.155 + 4, sw - 16, 8);
         g.fillStyle = awn; g.fillRect(sx + 8, gy + fh * 0.155, sw - 16, fh * 0.09);
         g.fillStyle = 'rgba(255,255,255,0.26)';
@@ -401,10 +485,11 @@ function paintCommercial(rnd, floors, bays, level) {
         g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, y0 + fh, W, 3);
         for (let b = 0; b < bays * 2; b++) {
           const bw = W / (bays * 2), cx = b * bw + bw / 2, ww = bw * 0.58, wh = fh * 0.5;
-          drawWindow(g, e, cx - ww / 2, y0 + fh * 0.2, ww, wh, rnd, { litP: 0.3, coolP: 0.4, curtainP: 0.35 });
-          if (rnd() < 0.25) drawAC(g, cx + ww * 0.5 + 2, y0 + fh * 0.68, 22, 15);
+          drawWindow(g, e, cx - ww / 2, y0 + fh * 0.2, ww, wh, rnd, { litP: 0.3, coolP: 0.4, curtainP: 0.35, aux });
+          if (rnd() < 0.25) drawAC(g, cx + ww * 0.5 + 2, y0 + fh * 0.68, 22, 15, aux);
         }
       }
+      auxRect(aux, 0, 0, W, 18, 152, 0.8, 0);
       g.fillStyle = trim; g.fillRect(0, 0, W, 14);
       g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(0, 14, W, 4);
       edgeShade(g, W, H);
@@ -424,7 +509,8 @@ function paintCommercial(rnd, floors, bays, level) {
     const winTop = 0.10, winBot = 0.80;
     for (let r = 0; r < rows; r++) {
       const y = r * rh;
-      // 层间墙
+      // 层间墙（凸出于玻璃面）
+      auxRect(aux, 0, y + rh * winBot, W, rh * (1 - winBot), 146, 0.48, 0.28);
       const sg = g.createLinearGradient(0, y + rh * winBot, 0, y + rh);
       sg.addColorStop(0, st.sp); sg.addColorStop(0.75, st.spD); sg.addColorStop(1, st.sp);
       g.fillStyle = sg; g.fillRect(0, y + rh * winBot, W, rh * (1 - winBot));
@@ -432,6 +518,7 @@ function paintCommercial(rnd, floors, bays, level) {
       g.fillStyle = 'rgba(255,255,255,0.28)'; g.fillRect(0, y + rh * winBot + 2.5, W, 1.5);
       for (let c = 0; c < cols; c++) {
         const x = c * cw, wy = y + rh * winTop, wh = rh * (winBot - winTop);
+        auxRect(aux, x + 1, wy, cw - 2, wh, 96, 0.05, 0.62); // 玻璃片：凹、光滑、高金属
         const grd = g.createLinearGradient(x, wy, x + cw * 0.3, wy + wh);
         grd.addColorStop(0, st.top); grd.addColorStop(0.5, st.mid); grd.addColorStop(1, st.bot);
         g.fillStyle = grd; g.fillRect(x + 1, wy, cw - 2, wh);
@@ -441,6 +528,7 @@ function paintCommercial(rnd, floors, bays, level) {
         // 百叶 / 室内吊顶
         if (rnd() < 0.2) {
           const bh = wh * (0.25 + rnd() * 0.4);
+          auxRect(aux, x + 2, wy + 1, cw - 4, bh, 130, 0.55, 0.05);
           g.fillStyle = 'rgba(226,228,226,0.5)'; g.fillRect(x + 2, wy + 1, cw - 4, bh);
           g.fillStyle = 'rgba(96,100,104,0.32)';
           for (let yy = wy + 3; yy < wy + bh; yy += 3.5) g.fillRect(x + 2, yy, cw - 4, 1);
@@ -471,10 +559,12 @@ function paintCommercial(rnd, floors, bays, level) {
     for (let c = 0; c <= cols; c++) {
       const x = c * cw;
       if (c % 2 === 0) {
+        auxRect(aux, x - 3, 0, 6, H, 194, 0.4, 0.6);
         g.fillStyle = st.mull; g.fillRect(x - 3, 0, 6, H);
         g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(x - 3, 0, 1.5, H);
         e.fillStyle = '#000'; e.fillRect(x - 3, 0, 6, H);
       } else {
+        auxRect(aux, x - 1.5, 0, 3, H, 186, 0.42, 0.6);
         g.fillStyle = st.mull; g.fillRect(x - 1.5, 0, 3, H);
         e.fillStyle = '#000'; e.fillRect(x - 1.5, 0, 3, H);
       }
@@ -482,6 +572,8 @@ function paintCommercial(rnd, floors, bays, level) {
     // 横向层线
     for (let r = 0; r <= rows; r++) {
       const y = r * rh;
+      auxRect(aux, 0, y + rh * winBot - 2, W, 5, 198, 0.4, 0.6);
+      auxRect(aux, 0, y, W, 6, 172, 0.46, 0.35);
       g.fillStyle = 'rgba(20,28,38,0.65)'; g.fillRect(0, y + rh * winBot - 2, W, 3);
       g.fillStyle = 'rgba(235,240,246,0.6)'; g.fillRect(0, y, W, 4);
       g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, y + 4, W, 2);
@@ -499,6 +591,7 @@ function paintCommercial(rnd, floors, bays, level) {
     // 裙房 / 大堂（底层，双倍层高）
     const gh = rh * 1.7;
     const gy = H - gh;
+    auxRect(aux, 0, gy, W, gh, 170, 0.42, 0.5);
     g.fillStyle = '#39414b'; g.fillRect(0, gy, W, gh);
     const dg = g.createLinearGradient(0, gy, 0, H);
     dg.addColorStop(0, 'rgba(255,255,255,0.16)'); dg.addColorStop(0.15, 'rgba(255,255,255,0)'); dg.addColorStop(1, 'rgba(0,0,0,0.3)');
@@ -513,7 +606,7 @@ function paintCommercial(rnd, floors, bays, level) {
     }
     for (let c = 0; c < pillars; c++) {
       const x = c * (W / pillars) + 16, w = W / pillars - 32, y = gy + gh * 0.16, h = gh * 0.72;
-      drawGlass(g, x, y, w, h, rnd, { curtains: 0, blinds: 0 });
+      drawGlass(g, x, y, w, h, rnd, { curtains: 0, blinds: 0, aux });
       g.fillStyle = 'rgba(250,220,160,0.30)'; g.fillRect(x + 2, y + h * 0.35, w - 4, h * 0.62);
       g.fillStyle = '#232930';
       g.fillRect(x + w * 0.5 - 2, y, 4, h);
@@ -527,6 +620,7 @@ function paintCommercial(rnd, floors, bays, level) {
     }
     g.fillStyle = '#dde2e8'; g.fillRect(0, gy - 8, W, 6);
     // 顶部女儿墙
+    auxRect(aux, 0, 0, W, 20, 156, 0.55, 0.2);
     g.fillStyle = st.sp; g.fillRect(0, 0, W, 16);
     g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(0, 0, W, 3);
     g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, 16, W, 4);
@@ -539,13 +633,15 @@ function paintCommercial(rnd, floors, bays, level) {
 // ---------------------------------------------------------------------------
 function paintIndustrial(rnd, floors, bays, level) {
   const W = 384, H = 768;
-  return canvasPair(W, H, (g, e) => {
+  return canvasPair(W, H, (g, e, _W, _H, aux) => {
     const pal = [['#9aa0a6', '#7e848b'], ['#a4a79e', '#878b82'], ['#8f959d', '#747a82'], ['#b0aa9c', '#948d7f'], ['#97948d', '#7a776f']][Math.floor(rnd() * 5)];
     g.fillStyle = pal[0]; g.fillRect(0, 0, W, H);
-    // 压型钢板竖肋：亮肋 + 暗槽
+    // 压型钢板竖肋：亮肋 + 暗槽（凹槽 + 凸肋写入高度/粗糙度）
     for (let x = 0; x < W; x += 8) {
       g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(x, 0, 2.5, H);
       g.fillStyle = 'rgba(255,255,255,0.13)'; g.fillRect(x + 4, 0, 2, H);
+      auxRect(aux, x, 0, 2.5, H, 96, 0.52, 0.55);
+      auxRect(aux, x + 4, 0, 2, H, 164, 0.46, 0.55);
     }
     wallGrain(g, rnd, W, H, 2200);
     // 锈迹（从板缝往下流）
@@ -562,11 +658,16 @@ function paintIndustrial(rnd, floors, bays, level) {
       const y = H * 0.09 + r * (H * 0.28 / rows);
       for (let b = 0; b < bays; b++) {
         const bw = W / bays, x = b * bw + bw * 0.15, w = bw * 0.7, wh = 30;
+        auxRect(aux, x - 4, y - 4, w + 8, wh + 8, 176, 0.45, 0.5);
         g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x - 4, y - 4, w + 8, wh + 8);
         g.fillStyle = '#3d4853'; g.fillRect(x - 3, y - 3, w + 6, wh + 6);
-        drawGlass(g, x, y, w, wh, rnd, { curtains: 0, blinds: 0.2 });
+        drawGlass(g, x, y, w, wh, rnd, { curtains: 0, blinds: 0.2, aux });
         g.fillStyle = '#3d4853';
-        for (let k = 1; k < 4; k++) g.fillRect(x + (w * k) / 4 - 1.5, y, 3, wh);
+        for (let k = 1; k < 4; k++) {
+          g.fillRect(x + (w * k) / 4 - 1.5, y, 3, wh);
+          auxRect(aux, x + (w * k) / 4 - 1.5, y, 3, wh, 178, 0.42, 0.5);
+        }
+        auxRect(aux, x - 4, y + wh + 3, w + 8, 3, 196, 0.6, 0.05);
         g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(x - 4, y + wh + 3, w + 8, 3);
         if (rnd() < 0.32) {
           e.fillStyle = '#b8c8e8'; e.fillRect(x, y, w, wh * 0.75);
@@ -577,6 +678,8 @@ function paintIndustrial(rnd, floors, bays, level) {
     }
     // 墙裙（下部混凝土 + 污渍）
     const skirtY = H * 0.74;
+    auxRect(aux, 0, skirtY, W, H - skirtY, 150, 0.78, 0.04);
+    auxRect(aux, 0, skirtY, W, 5, 104, 0.85, 0);
     g.fillStyle = pal[1]; g.fillRect(0, skirtY, W, H - skirtY);
     g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, skirtY, W, 4);
     for (let x = 0; x < W; x += 72) { g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(x, skirtY, 2, H - skirtY); }
@@ -587,8 +690,11 @@ function paintIndustrial(rnd, floors, bays, level) {
     }
     // 卷帘门 + 门套 + 防撞条
     const dw = W * 0.44, dh = H * 0.2, dx = W * 0.5 - dw / 2, dy = H - dh;
+    auxRect(aux, dx - 9, dy - 8, dw + 18, dh + 8, 190, 0.42, 0.5);
     g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(dx - 9, dy - 8, dw + 18, dh + 8);
     g.fillStyle = '#596068'; g.fillRect(dx - 6, dy - 6, dw + 12, dh + 6);
+    // 卷帘门片（每片独立高度，形成阶梯状凹凸）
+    for (let y = dy; y < dy + dh; y += 8) auxRect(aux, dx, y, dw, 7, 116, 0.36, 0.7);
     const mg = g.createLinearGradient(0, dy, 0, dy + dh);
     mg.addColorStop(0, '#9aa1aa'); mg.addColorStop(1, '#7c848d');
     g.fillStyle = mg; g.fillRect(dx, dy, dw, dh);
@@ -596,6 +702,7 @@ function paintIndustrial(rnd, floors, bays, level) {
     for (let y = dy + 6; y < dy + dh; y += 8) { g.beginPath(); g.moveTo(dx, y); g.lineTo(dx + dw, y); g.stroke(); }
     // 门两侧黄黑警示柱
     for (const px of [dx - 13, dx + dw + 5]) {
+      auxRect(aux, px, dy - 4, 8, dh + 4, 208, 0.42, 0.5);
       g.fillStyle = '#d8b22a'; g.fillRect(px, dy - 4, 8, dh + 4);
       g.fillStyle = '#23262a';
       for (let y = dy; y < dy + dh; y += 16) g.fillRect(px, y, 8, 8);
@@ -607,6 +714,7 @@ function paintIndustrial(rnd, floors, bays, level) {
     g.fillStyle = '#343b42'; g.fillRect(dx + dw * 0.04, dy - 28, dw * 0.92, 6);
     // 外墙管道（竖管 + 卡箍）
     const px0 = rnd() < 0.5 ? W * 0.08 : W * 0.9;
+    auxRect(aux, px0, H * 0.06, 10, H * 0.9, 214, 0.38, 0.72);
     g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(px0 + 4, H * 0.06, 10, H * 0.9);
     g.fillStyle = '#8c949c'; g.fillRect(px0, H * 0.06, 10, H * 0.9);
     g.fillStyle = 'rgba(255,255,255,0.3)'; g.fillRect(px0 + 1.5, H * 0.06, 2.5, H * 0.9);
@@ -777,7 +885,7 @@ function makeResidential(level, idx) {
     type: 1, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roofGeo: roofParts.length ? mergeGeometries(roofParts, false) : null,
-    roughness: 0.86, metalness: 0.0,
+    roughness: 1.0, metalness: 1.0,
   };
 }
 
@@ -836,7 +944,7 @@ function makeCommercial(level, idx) {
     type: 2, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roofGeo: null,
-    roughness: 0.34, metalness: 0.38,
+    roughness: 1.0, metalness: 1.0,
   };
 }
 
@@ -893,7 +1001,7 @@ function makeIndustrial(level, idx) {
     type: 3, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roofGeo: null,
-    roughness: 0.62, metalness: 0.3,
+    roughness: 1.0, metalness: 1.0,
   };
 }
 
