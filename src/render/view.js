@@ -6,9 +6,10 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp } from '../core/config.js';
-import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture } from './textures.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth } from '../core/config.js';
+import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture } from './textures.js';
 import { createBuildingKit } from './buildings.js';
+import { createUtilityKit } from './utilities.js';
 
 const HALF = WORLD / 2;
 const MAXCARS = 320;
@@ -17,6 +18,8 @@ const VARIANT_CAP = 3000;
 const MAX_LAMPS = 1600;
 const MAX_ZEBRA = 40000;
 const MAX_PADS = 6000;
+const MAX_PLANTS = 64;
+const MAX_ICONS = 3000;
 
 export function cellToWorld(x, z) {
   return [(x + 0.5) * CELL - HALF, (z + 0.5) * CELL - HALF];
@@ -187,13 +190,78 @@ export function createView(container) {
   const grassTex = makeGrassTexture();
   grassTex.repeat.set(N, N);
   grassTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  // 地面按河道起伏：河心下挖 RIVER.depth 米，河岸缓坡过渡；顶点色区分草地 / 河岸沙土 / 水下淤泥
+  const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, 192, 192);
+  groundGeo.rotateX(-Math.PI / 2);
+  {
+    const gp = groundGeo.attributes.position;
+    const gcol = new Float32Array(gp.count * 3);
+    for (let i = 0; i < gp.count; i++) {
+      const wx = gp.getX(i), wz = gp.getZ(i);
+      const d = riverDepth(wx, wz);
+      gp.setY(i, -RIVER.depth * d);
+      // 沙滩 → 水下
+      let r = 1, g = 1, b = 1;
+      if (d > 0) {
+        const t = clamp(d / 0.32, 0, 1);            // 岸边沙土（略偏暖黄）
+        r = 1 - 0.06 * t; g = 1 - 0.12 * t; b = 1 - 0.30 * t;
+        const u = clamp((d - 0.3) / 0.5, 0, 1);     // 水下深色淤泥
+        r = r + (0.30 - r) * u; g = g + (0.36 - g) * u; b = b + (0.36 - b) * u;
+      }
+      gcol[i * 3] = r; gcol[i * 3 + 1] = g; gcol[i * 3 + 2] = b;
+    }
+    groundGeo.setAttribute('color', new THREE.BufferAttribute(gcol, 3));
+    groundGeo.computeVertexNormals();
+  }
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(WORLD, WORLD),
-    new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.96, metalness: 0.0 })
+    groundGeo,
+    new THREE.MeshStandardMaterial({ map: grassTex, vertexColors: true, roughness: 0.96, metalness: 0.0 })
   );
-  ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
+
+  // ---------------- 河道水面 ----------------
+  const waterNormal = makeWaterNormalTexture();
+  waterNormal.repeat.set(3, 1);
+  const riverMat = new THREE.MeshStandardMaterial({
+    color: 0x2e6f96,
+    roughness: 0.08,
+    metalness: 0.18,
+    normalMap: waterNormal,
+    normalScale: new THREE.Vector2(0.36, 0.36),
+    transparent: true,
+    opacity: 0.92,
+    envMapIntensity: 1.1,
+  });
+  const river = (() => {
+    const zs = [];
+    for (let z = -HALF - 70; z <= HALF + 70; z += 3) zs.push(z);
+    const HW = RIVER.bank - 2.5; // 水面比河岸坡略宽，边缘埋在坡面以下不露缝
+    const pos = [], uv = [], index = [];
+    for (let i = 0; i < zs.length; i++) {
+      const z = zs[i];
+      const cx = riverCenter(z);
+      let y = RIVER.waterY;
+      const over = Math.abs(z) - HALF;
+      if (over > 0) y -= Math.min(1, over / 60) * 0.34; // 流出地图后缓缓降入外海
+      pos.push(cx - HW, y, z, cx + HW, y, z);
+      uv.push(0, z * 0.06, 1, z * 0.06);
+      if (i > 0) {
+        const a = (i - 1) * 2, b = a + 1, c = i * 2, d = c + 1;
+        index.push(a, c, b, b, c, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, riverMat);
+    m.receiveShadow = true;
+    m.renderOrder = 2;
+    scene.add(m);
+    return m;
+  })();
 
   // ---------------- 道路 / 人行道 / 标线 / 斑马线 ----------------
   const asphaltTex = makeAsphaltTexture();
@@ -288,7 +356,7 @@ export function createView(container) {
         wall.castShadow = true; wall.receiveShadow = true; wall.frustumCulled = false; wall.count = 0;
         trim.castShadow = true; trim.receiveShadow = true; trim.frustumCulled = false; trim.count = 0;
         scene.add(wall, trim);
-        const entry = { wall, trim, n: 0, w: v.w, d: v.d };
+        const entry = { wall, trim, n: 0, w: v.w, d: v.d, h: v.h || 10 };
         entries.push(entry);
         matrixGrid[type][level - 1].push(entry);
       }
@@ -304,6 +372,37 @@ export function createView(container) {
   padMesh.frustumCulled = false;
   padMesh.count = 0;
   scene.add(padMesh);
+
+  // ---------------- 公共设施（电厂 / 水站） ----------------
+  const utilKit = createUtilityKit();
+  const utilMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.22, side: THREE.DoubleSide });
+  const powerMesh = new THREE.InstancedMesh(utilKit.powerGeo, utilMat, MAX_PLANTS);
+  const waterMesh = new THREE.InstancedMesh(utilKit.waterGeo, utilMat, MAX_PLANTS);
+  for (const m of [powerMesh, waterMesh]) {
+    m.frustumCulled = false;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.count = 0;
+    scene.add(m);
+  }
+  // 缺电 / 缺水提示图标（始终面向镜头的公告牌）
+  const iconPower = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(3.6, 3.6),
+    new THREE.MeshBasicMaterial({ map: makeIconTexture('power'), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, fog: false }),
+    MAX_ICONS
+  );
+  const iconWater = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(3.6, 3.6),
+    new THREE.MeshBasicMaterial({ map: makeIconTexture('water'), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, fog: false }),
+    MAX_ICONS
+  );
+  for (const m of [iconPower, iconWater]) {
+    m.frustumCulled = false;
+    m.renderOrder = 4;
+    m.count = 0;
+    scene.add(m);
+  }
+  const bTops = []; // 每栋建筑的顶部高度（给图标定位）
 
   // ---------------- 树木 ----------------
   const treeGeo = (() => {
@@ -547,10 +646,12 @@ export function createView(container) {
   function syncBuildings(s) {
     dummy.rotation.set(0, 0, 0);
     for (const e of entries) e.n = 0;
+    bTops.length = 0;
     let padN = 0;
     const bs = s.buildings;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
+      bTops[k] = 10;
       const grid = matrixGrid[b.type] && matrixGrid[b.type][b.level - 1];
       if (!grid) continue;
       const vi = Math.floor(hashRnd(b.seed, 51) * 3) % 3;
@@ -567,12 +668,23 @@ export function createView(container) {
       entry.wall.setMatrixAt(entry.n, dummy.matrix);
       entry.trim.setMatrixAt(entry.n, dummy.matrix);
       entry.n++;
+      bTops[k] = entry.h + 2.2;
       if (padN < MAX_PADS) {
         dummy.position.set(cx + jx, 0.03, cz + jz);
         dummy.scale.set(entry.w + 1.1, 1, entry.d + 1.1);
         dummy.updateMatrix();
         padMesh.setMatrixAt(padN++, dummy.matrix);
       }
+    }
+    // 电厂 / 水站脚下的大块水泥地
+    dummy.rotation.set(0, 0, 0);
+    for (const p of (s.plants || [])) {
+      if (padN >= MAX_PADS) break;
+      const [cx, cz] = cellToWorld(p.x, p.z);
+      dummy.position.set(cx, 0.04, cz);
+      dummy.scale.set(8.8, 1, 8.8);
+      dummy.updateMatrix();
+      padMesh.setMatrixAt(padN++, dummy.matrix);
     }
     for (const e of entries) {
       e.wall.count = e.n;
@@ -583,6 +695,64 @@ export function createView(container) {
     padMesh.count = padN;
     padMesh.instanceMatrix.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
+  }
+
+  // ---------------- 公共设施摆放 ----------------
+  const PLANT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  function syncUtilities(s) {
+    let np = 0, nw = 0;
+    for (const p of (s.plants || [])) {
+      const [cx, cz] = cellToWorld(p.x, p.z);
+      // 朝向：电厂正面朝旁边的道路，水站正面朝河
+      let fx = 0, fz = 1;
+      if (p.kind === 'water') {
+        fx = riverCenter(cz) > cx ? 1 : -1; fz = 0;
+      } else {
+        for (const [dx, dz] of PLANT_DIRS) {
+          const nx = p.x + dx, nz = p.z + dz;
+          if (inBounds(nx, nz) && s.roads[idx(nx, nz)] === 1) { fx = dx; fz = dz; break; }
+        }
+      }
+      dummy.position.set(cx, 0, cz);
+      dummy.rotation.set(0, Math.atan2(fx, fz), 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      if (p.kind === 'power') { if (np < MAX_PLANTS) powerMesh.setMatrixAt(np++, dummy.matrix); }
+      else if (nw < MAX_PLANTS) waterMesh.setMatrixAt(nw++, dummy.matrix);
+    }
+    powerMesh.count = np; powerMesh.instanceMatrix.needsUpdate = true;
+    waterMesh.count = nw; waterMesh.instanceMatrix.needsUpdate = true;
+    dummy.rotation.set(0, 0, 0);
+  }
+
+  // ---------------- 缺电/缺水提示图标 ----------------
+  function updateIcons(s, t) {
+    let np = 0, nw = 0;
+    const bs = s.buildings;
+    for (let k = 0; k < bs.length; k++) {
+      const b = bs[k];
+      const noP = b.powered === false, noW = b.watered === false;
+      if (!noP && !noW) continue;
+      const [wx, wz] = cellToWorld(b.x, b.z);
+      const top = (bTops[k] || 10) + Math.sin(t * 3 + k) * 0.35;
+      const off = noP && noW ? 1.9 : 0;
+      if (noP && np < MAX_ICONS) {
+        dummy.position.set(wx - off, top, wz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        iconPower.setMatrixAt(np++, dummy.matrix);
+      }
+      if (noW && nw < MAX_ICONS) {
+        dummy.position.set(wx + off, top, wz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        iconWater.setMatrixAt(nw++, dummy.matrix);
+      }
+    }
+    iconPower.count = np; iconPower.instanceMatrix.needsUpdate = true;
+    iconWater.count = nw; iconWater.instanceMatrix.needsUpdate = true;
   }
 
   // ---------------- 树木 ----------------
@@ -596,6 +766,7 @@ export function createView(container) {
         if (hashRnd(i, 777) > 0.05) continue;
         const [wx, wz] = cellToWorld(x, z);
         const ox = (hashRnd(i, 778) - 0.5) * 5.2, oz = (hashRnd(i, 779) - 0.5) * 5.2;
+        if (riverDepth(wx + ox, wz + oz) > 0.0) continue; // 河岸和河里不长树
         const sc = 0.75 + hashRnd(i, 780) * 0.65;
         dummy.position.set(wx + ox, 0, wz + oz);
         dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
@@ -842,17 +1013,17 @@ export function createView(container) {
     day: {
       top: new THREE.Color(0x3475c8), hor: new THREE.Color(0xdcebf8), bot: new THREE.Color(0x9fb7c9),
       sun: new THREE.Color(0xfff1dc), hemiSky: new THREE.Color(0xcfe3ff), hemiGround: new THREE.Color(0x4f5b3c),
-      water: new THREE.Color(0x33638c),
+      water: new THREE.Color(0x33638c), river: new THREE.Color(0x2c6f99),
     },
     dusk: {
       top: new THREE.Color(0x3d4f8f), hor: new THREE.Color(0xff9055), bot: new THREE.Color(0x6b5960),
       sun: new THREE.Color(0xffa257), hemiSky: new THREE.Color(0xf2b58f), hemiGround: new THREE.Color(0x4a3f3a),
-      water: new THREE.Color(0x3a4a68),
+      water: new THREE.Color(0x3a4a68), river: new THREE.Color(0x4a5680),
     },
     night: {
       top: new THREE.Color(0x050a18), hor: new THREE.Color(0x152340), bot: new THREE.Color(0x0a101c),
       sun: new THREE.Color(0x000000), hemiSky: new THREE.Color(0x2c3f66), hemiGround: new THREE.Color(0x0c0f14),
-      water: new THREE.Color(0x0a1626),
+      water: new THREE.Color(0x0a1626), river: new THREE.Color(0x0a1a2e),
     },
   };
   const cA = new THREE.Color(), cB = new THREE.Color();
@@ -863,7 +1034,7 @@ export function createView(container) {
     return out;
   }
 
-  function updateEnv(s) {
+  function updateEnv(s, dt) {
     // 昼夜循环：120 个游戏日 = 一个完整昼夜（1x 速度下约 84 秒），从上午 9 点左右开始
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
@@ -904,6 +1075,12 @@ export function createView(container) {
     scene.environmentIntensity = 0.22 + 0.78 * day;
     waterMat.color.copy(mixPal('water', day, dusk, cA));
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
+    // 河面：颜色随昼夜变化，法线贴图滚动模拟流水
+    riverMat.color.copy(mixPal('river', day, dusk, cA));
+    riverMat.envMapIntensity = 0.4 + 0.7 * day;
+    if (dt) waterNormal.offset.y -= dt * 0.16;
+    // 缺电 / 缺水提示图标
+    updateIcons(s, performance.now() / 1000);
   }
 
   function setHover(cell, colorHex) {
@@ -942,7 +1119,7 @@ export function createView(container) {
 
   return {
     renderer, scene, camera, controls, sun, ground,
-    syncRoads, syncZones, syncBuildings, syncTrees, updateCars, updatePeds, resetCars,
+    syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize,
     render() { composer.render(); },
   };

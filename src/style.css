@@ -30,6 +30,7 @@ html, body {
 #money.negative { color: #ff6b6b; }
 #budget.pos { color: #7ee08a; }
 #budget.neg { color: #ff8a7a; }
+.stat .value.warn { color: #ffb454; }
 
 /* 右上按钮 */
 #right-top {
@@ -75,6 +76,7 @@ button.active {
 #toolbar {
   bottom: 16px; left: 50%; transform: translateX(-50%);
   display: flex; gap: 6px; padding: 8px;
+  flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 16px);
 }
 .tool {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -107,5 +109,9 @@ button.active {
   #topbar { max-width: 176px; gap: 4px 14px; padding: 8px 10px; }
   .stat { min-width: 64px; }
   .stat .value { font-size: 15px; }
-  #demand { top: 200px; }
+  #demand { top: 232px; }
+  .toolbar, #toolbar { gap: 4px; padding: 6px; bottom: 8px; }
+  .tool { width: 54px; padding: 6px 2px 4px; }
+  .tool b { font-size: 16px; }
+  .tool span { font-size: 10px; }
 }

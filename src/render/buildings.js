@@ -394,7 +394,7 @@ function makeResidential(level, idx) {
     }
   }
   return {
-    type: 1, level, w, d, wallGeo, ...tex,
+    type: 1, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roughness: 0.84, metalness: 0.0,
   };
@@ -445,7 +445,7 @@ function makeCommercial(level, idx) {
     }
   }
   return {
-    type: 2, level, w, d, wallGeo, ...tex,
+    type: 2, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roughness: 0.3, metalness: 0.4,
   };
@@ -487,7 +487,7 @@ function makeIndustrial(level, idx) {
     parts.push(box(1.8, 0.8, 1.1, -w * 0.16, h + 0.6, -d * 0.2, TRIM.metal));
   }
   return {
-    type: 3, level, w, d, wallGeo, ...tex,
+    type: 3, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roughness: 0.66, metalness: 0.28,
   };

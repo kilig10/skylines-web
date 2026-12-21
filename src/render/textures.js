@@ -81,6 +81,52 @@ export function makeAsphaltTexture() {
   }, { repeat: true, anisotropy: 8 });
 }
 
+// 河面法线贴图：几组不同方向的波叠加，滚动 offset 就有流动的水纹
+export function makeWaterNormalTexture() {
+  const S = 128;
+  const data = new Uint8Array(S * S * 4);
+  const height = (x, y) =>
+    Math.sin(x * 0.11 + y * 0.045) +
+    0.6 * Math.sin(x * 0.05 - y * 0.16 + 1.3) +
+    0.45 * Math.sin((x + y) * 0.21 + 0.5) +
+    0.3 * Math.sin(x * 0.31 - y * 0.27);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const dx = height(x + 1, y) - height(x - 1, y);
+      const dy = height(x, y + 1) - height(x, y - 1);
+      const nx = -dx * 1.4, ny = -dy * 1.4, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      const i = (y * S + x) * 4;
+      data[i] = Math.round(((nx / l) * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round(((ny / l) * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round(((nz / l) * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+// 缺电 ⚡ / 缺水 💧 的提示图标（带圆形底，远看也醒目）
+export function makeIconTexture(kind) {
+  return canvasTex(96, 96, (g, w, h) => {
+    const cx = w / 2, cy = h / 2;
+    g.beginPath(); g.arc(cx, cy, 42, 0, Math.PI * 2);
+    g.fillStyle = kind === 'power' ? 'rgba(34,40,54,0.94)' : 'rgba(240,248,255,0.96)';
+    g.fill();
+    g.lineWidth = 5; g.strokeStyle = kind === 'power' ? '#ffd23f' : '#2a8fe0'; g.stroke();
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '54px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+    g.fillStyle = '#ffffff';
+    g.fillText(kind === 'power' ? '⚡' : '💧', cx, cy + 3);
+  });
+}
+
 export function makeConcreteTexture() {
   return canvasTex(128, 128, (g, w, h) => {
     g.fillStyle = '#b9b6ae';

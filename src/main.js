@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp } from './core/config.js';
-import { createState, buildRoad, zoneAt, bulldozeAt } from './core/city.js';
+import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
 import { simStep, advanceDays } from './core/sim.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData } from './core/save.js';
 import { createView } from './render/view.js';
@@ -13,7 +13,14 @@ const canvas = view.renderer.domElement;
 let state = createState();
 let tool = 'none';
 // 调试入口：控制台可用 __skylines.state 查看/修改游戏状态
-window.__skylines = { get state() { return state; }, view, advanceDays: (n) => advanceDays(state, n) };
+window.__skylines = {
+  get state() { return state; }, view, advanceDays: (n) => advanceDays(state, n),
+  // 调试用：按格子坐标直接调用游戏操作
+  buildRoad: (x, z) => buildRoad(state, x, z),
+  zoneAt: (x, z, t) => zoneAt(state, x, z, t),
+  placePlant: (x, z, kind) => placePlant(state, x, z, kind),
+  bulldozeAt: (x, z) => bulldozeAt(state, x, z),
+};
 let painting = false;
 let lastPaintKey = '';
 let lastPaintCell = null;
@@ -30,8 +37,17 @@ function paintLine(from, to) {
     applyToolAt(x0, z0);
     if (x0 === x1 && z0 === z1) break;
     const e2 = 2 * err;
-    if (e2 > -dz) { err -= dz; x0 += sx; }
-    if (e2 < dx) { err += dx; z0 += sz; }
+    let stepX = 0, stepZ = 0;
+    if (e2 > -dz) { err -= dz; stepX = sx; }
+    if (e2 < dx) { err += dx; stepZ = sz; }
+    if (stepX && stepZ) {
+      // 四连通：斜向走时拆成两小步（先横后纵），避免道路/道路网只在角上相接
+      x0 += stepX;
+      applyToolAt(x0, z0);
+      z0 += stepZ;
+    } else {
+      x0 += stepX; z0 += stepZ;
+    }
   }
 }
 
@@ -42,7 +58,10 @@ const TOOL_COLOR = {
   zone2: 0x2f8fe6,
   zone3: 0xf2b632,
   bulldoze: 0xf44336,
+  power: 0xffd23f,
+  water: 0x35c4f0,
 };
+const isPlantTool = (t) => t === 'power' || t === 'water';
 
 // ---------- 工具 ----------
 function setTool(t) {
@@ -61,6 +80,8 @@ function applyToolAt(x, z) {
   else if (tool === 'zone2') err = zoneAt(state, x, z, ZONE_C);
   else if (tool === 'zone3') err = zoneAt(state, x, z, ZONE_I);
   else if (tool === 'bulldoze') bulldozeAt(state, x, z);
+  else if (tool === 'power') err = placePlant(state, x, z, 'power');
+  else if (tool === 'water') err = placePlant(state, x, z, 'water');
   if (err) hud.toast(err);
 }
 
@@ -71,7 +92,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || tool === 'none') return;
   const cell = view.pickCell(e.clientX, e.clientY);
   if (!cell) return;
-  painting = true;
+  painting = !isPlantTool(tool); // 电厂/水站只单击放置一座，不随拖动连建
   lastPaintKey = cell[0] + ',' + cell[1];
   lastPaintCell = cell;
   applyToolAt(cell[0], cell[1]);
@@ -219,14 +240,14 @@ function frame() {
   const roadsDirty = state.dirtyRoads, zonesDirty = state.dirtyZones, bDirty = state.dirtyBuildings;
   if (roadsDirty) { view.syncRoads(state); state.dirtyRoads = false; }
   if (zonesDirty) { view.syncZones(state); state.dirtyZones = false; }
-  if (bDirty) { view.syncBuildings(state); state.dirtyBuildings = false; }
+  if (bDirty) { view.syncBuildings(state); view.syncUtilities(state); state.dirtyBuildings = false; }
   if (roadsDirty || zonesDirty || bDirty) view.syncTrees(state);
 
   view.updateCars(dt, state);
   view.updatePeds(dt, state);
   updateCameraPan(dt);
   view.controls.update();
-  view.updateEnv(state);
+  view.updateEnv(state, dt);
   view.render();
 
   hudAcc += dt;

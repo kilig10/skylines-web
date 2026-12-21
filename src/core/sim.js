@@ -1,5 +1,5 @@
 import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds } from './config.js';
-import { computeStats, computeCap, adjacentToRoad, hasRoad } from './city.js';
+import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices } from './city.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -50,9 +50,10 @@ function onDay(s) {
   growBuildings(s);
   levelUpBuildings(s);
 
-  // 满意度
-  const employ = workforce > 0 ? Math.min(1, st.jobCap / workforce) : 1;
-  let hap = 45 + employ * 40 + (s.money >= 0 ? 12 : -20);
+  // 满意度：缺电/缺水（电或水没通到的建筑占比）扣分
+  const employ = workforce > 0 ? Math.min(1, st.jobCap / Math.max(workforce, 0.001)) : 1;
+  const unserved = st.total > 0 ? (st.total - Math.min(st.powered, st.watered)) / st.total : 0;
+  let hap = 45 + employ * 40 - unserved * 32 + (s.money >= 0 ? 12 : -20);
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -70,6 +71,8 @@ function growBuildings(s) {
       const d = demandOf(s, t);
       if (d < 12) continue;
       if (!adjacentToRoad(s, x, z)) continue;
+      // 新建筑只会长在“通电 + 通水”的道路旁（先修路 → 建电厂/水站 → 再规划）
+      if (!roadServices(s, x, z)) continue;
       if (Math.random() < d * 0.0008) {
         bs.push({ x, z, type: t, level: 1, seed: (Math.random() * 1e9) | 0, born: s.day });
         s.bGrid[i] = bs.length - 1;
@@ -85,6 +88,7 @@ function levelUpBuildings(s) {
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
     if (b.level >= 3) continue;
+    if (!b.powered || !b.watered) continue; // 缺电或缺水的楼不会升级
     if (s.day - b.born < 18) continue;
     const d = demandOf(s, b.type);
     if (d < 35) continue;
@@ -108,7 +112,10 @@ function levelUpBuildings(s) {
 
 function settleMonth(s, st) {
   const income = s.pop * ECO.taxPop + s.jobsFilled * ECO.taxJob;
-  const expense = s.roadCount * ECO.roadUpkeep + s.buildings.length * ECO.buildingUpkeep;
+  const plants = s.plants || [];
+  let pPow = 0, pWat = 0;
+  for (const p of plants) { if (p.kind === 'power') pPow++; else pWat++; }
+  const expense = s.roadCount * ECO.roadUpkeep + s.buildings.length * ECO.buildingUpkeep + pPow * ECO.powerUpkeep + pWat * ECO.waterUpkeep;
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;

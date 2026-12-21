@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 export function createHud() {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget');
+  const powerEl = $('power'), waterEl = $('water');
   const bars = { r: $('bar-r'), c: $('bar-c'), i: $('bar-i') };
   const vals = { r: $('val-r'), c: $('val-c'), i: $('val-i') };
   const toastEl = $('toast');
@@ -39,6 +40,15 @@ export function createHud() {
     budgetEl.textContent = (net >= 0 ? '+' : '-') + '¥' + fmt(Math.abs(net));
     budgetEl.classList.toggle('pos', net >= 0);
     budgetEl.classList.toggle('neg', net < 0);
+
+    // 电力 / 供水：显示 "已用/总容量"，缺电、缺水或超负荷时变橙色
+    const st = s.stats;
+    if (st) {
+      powerEl.textContent = `${fmt(st.powerUsed)}/${fmt(st.powerCap)}`;
+      powerEl.classList.toggle('warn', st.powered < st.total || st.powerDemand > st.powerCap);
+      waterEl.textContent = `${fmt(st.waterUsed)}/${fmt(st.waterCap)}`;
+      waterEl.classList.toggle('warn', st.watered < st.total || st.waterDemand > st.waterCap);
+    }
 
     for (const k of ['r', 'c', 'i']) {
       const v = Math.round(s.demand[k]);

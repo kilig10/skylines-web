@@ -18,6 +18,8 @@
     <div class="stat"><span class="label">满意度</span><span id="happy" class="value">75%</span></div>
     <div class="stat"><span class="label">日期</span><span id="date" class="value">2026年1月1日</span></div>
     <div class="stat"><span class="label">月收支</span><span id="budget" class="value">¥0</span></div>
+    <div class="stat"><span class="label">电力 MW</span><span id="power" class="value">0/0</span></div>
+    <div class="stat"><span class="label">供水</span><span id="water" class="value">0/0</span></div>
   </div>
 
   <!-- 右上：时间控制 + 存档 -->
@@ -54,13 +56,16 @@
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
+    <button class="tool" data-tool="power"><b>⚡</b><span>电厂 ¥2.5万</span></button>
+    <button class="tool" data-tool="water"><b>💧</b><span>水站 ¥1.2万</span></button>
     <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
   </div>
 
   <!-- 左下：操作提示 -->
   <div id="hint" class="panel">
     左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
-    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时（看昼夜变化）
+    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时（看昼夜变化）<br />
+    城市要通电、通水才能运转：⚡电厂挨着道路建，💧水站要建在河边且挨着道路；沿道路自动铺设管网，缺电/缺水的楼头上会出现图标。
   </div>
 
   <div id="toast"></div>
