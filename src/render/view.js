@@ -6,8 +6,9 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, DENS_INFO, PLANT_SPECS, codeType, codeDens } from '../core/config.js';
-import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture } from './textures.js';
+import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
 import { createUtilityKit } from './utilities.js';
 
@@ -71,8 +72,23 @@ uniform vec3 bottomColor;
 uniform vec3 sunDir;
 uniform vec3 sunGlow;
 uniform float nightMix;
+uniform float cloudAmount;
+uniform vec3 cloudLit;
+uniform vec3 cloudShade;
+uniform float time;
 varying vec3 vWorldPos;
 float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
+  return s;
+}
 void main() {
   vec3 dir = normalize(vWorldPos);
   float h = dir.y;
@@ -80,6 +96,21 @@ void main() {
   col = mix(col, bottomColor, smoothstep(0.02, -0.25, h));
   float sd = max(dot(dir, sunDir), 0.0);
   col += sunGlow * (pow(sd, 1500.0) * 7.0 + pow(sd, 48.0) * 0.42 + pow(sd, 6.0) * 0.09);
+  // 云层：视线投影到高空平面上的分形噪声，靠太阳一侧的云更亮
+  if (h > 0.012 && cloudAmount > 0.01) {
+    vec2 cp = dir.xz / (h + 0.14) * 1.15 + vec2(time * 0.004, time * 0.0016);
+    float n = fbm(cp);
+    float n2 = fbm(cp * 2.6 + vec2(4.0, 1.5));
+    float d = n * 0.74 + n2 * 0.26;
+    float cov = smoothstep(1.0 - cloudAmount * 0.78, 1.04 - cloudAmount * 0.34, d);
+    vec2 flatDir = normalize(dir.xz + vec2(1e-5));
+    vec2 flatSun = normalize(sunDir.xz + vec2(1e-5));
+    float sunSide = pow(max(dot(flatDir, flatSun), 0.0), 3.0);
+    float lit = clamp(n2 * 1.25 + sunSide * 0.5 - 0.08 + (d - 0.55) * 0.9, 0.0, 1.0);
+    vec3 ccol = mix(cloudShade, cloudLit, lit);
+    float fade = smoothstep(0.012, 0.16, h);
+    col = mix(col, ccol, cov * fade * clamp(cloudAmount * 1.5, 0.0, 1.0) * 0.88);
+  }
   if (nightMix > 0.01 && h > 0.02) {
     vec3 ip = floor(dir * 230.0);
     float n = hash(ip);
@@ -101,11 +132,114 @@ function makeSkyMaterial() {
       sunDir: { value: new THREE.Vector3(0.45, 0.75, 0.35).normalize() },
       sunGlow: { value: new THREE.Color(0xfff0d0) },
       nightMix: { value: 0 },
+      cloudAmount: { value: 0.55 },
+      cloudLit: { value: new THREE.Color(0xffffff) },
+      cloudShade: { value: new THREE.Color(0xb6c4d6) },
+      time: { value: 0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
   });
 }
+
+// ---------------------------------------------------------------------------
+// 屏幕空间环境光遮蔽（SSAO）：用深度纹理重建视空间坐标，在半球内采样
+// 直接乘到颜色上，让建筑根部、路缘、车底有接触阴影
+// ---------------------------------------------------------------------------
+const AO_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tDepth: { value: null },
+    uProjInv: { value: new THREE.Matrix4() },
+    uProjScale: { value: new THREE.Vector2(1, 1) },
+    uRadius: { value: 2.1 },
+    uIntensity: { value: 2.25 },
+    uMaxDist: { value: 900 },
+  },
+  vertexShader: `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+  fragmentShader: `
+uniform sampler2D tDiffuse;
+uniform sampler2D tDepth;
+uniform mat4 uProjInv;
+uniform vec2 uProjScale;
+uniform float uRadius;
+uniform float uIntensity;
+uniform float uMaxDist;
+varying vec2 vUv;
+vec3 viewPos(vec2 uv, float d) {
+  vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  return p.xyz / p.w;
+}
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  vec4 col = texture2D(tDiffuse, vUv);
+  float d = texture2D(tDepth, vUv).x;
+  if (d >= 0.99999) { gl_FragColor = col; return; }
+  vec3 P = viewPos(vUv, d);
+  float lin = -P.z;
+  float fade = 1.0 - smoothstep(uMaxDist * 0.55, uMaxDist, lin);
+  if (fade <= 0.002) { gl_FragColor = col; return; }
+  vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+  float ang = ign(gl_FragCoord.xy) * 6.2831853;
+  float radius = uRadius * (1.0 + lin * 0.0015);
+  float occ = 0.0;
+  for (int i = 0; i < 14; i++) {
+    float t = (float(i) + 0.5) / 14.0;
+    float a = ang + float(i) * 2.39996323;
+    float rr = sqrt(t) * radius;
+    vec2 off = vec2(cos(a), sin(a)) * rr;
+    vec2 uv2 = vUv + vec2(off.x * uProjScale.x, off.y * uProjScale.y) / (2.0 * lin);
+    if (uv2.x < 0.0 || uv2.x > 1.0 || uv2.y < 0.0 || uv2.y > 1.0) continue;
+    float d2 = texture2D(tDepth, uv2).x;
+    if (d2 >= 0.99999) continue;
+    vec3 Q = viewPos(uv2, d2);
+    vec3 v = Q - P;
+    float dist = length(v);
+    if (dist < 0.03) continue;
+    float nd = dot(v / dist, N);
+    occ += max(0.0, nd - 0.1) * (1.0 - smoothstep(0.0, radius, dist));
+  }
+  float ao = clamp(occ / 14.0 * uIntensity, 0.0, 0.8) * fade;
+  gl_FragColor = vec4(col.rgb * (1.0 - ao), col.a);
+}`,
+};
+
+// 调色 + 暗角（在 sRGB 输出之后做）
+const GRADE_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uVignette: { value: 0.42 },
+    uSat: { value: 1.06 },
+    uContrast: { value: 0.14 },
+  },
+  vertexShader: `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+  fragmentShader: `
+uniform sampler2D tDiffuse;
+uniform float uVignette;
+uniform float uSat;
+uniform float uContrast;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tDiffuse, vUv).rgb;
+  c = mix(c, c * c * (3.0 - 2.0 * c), uContrast);
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(l), c, uSat);
+  vec2 q = vUv - 0.5;
+  float v = 1.0 - dot(q, q) * uVignette - q.y * q.y * uVignette * 0.6;
+  c *= clamp(v, 0.0, 1.0);
+  gl_FragColor = vec4(c, 1.0);
+}`,
+};
 
 export function createView(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -225,9 +359,11 @@ export function createView(container) {
     groundGeo.setAttribute('color', new THREE.BufferAttribute(gcol, 3));
     groundGeo.computeVertexNormals();
   }
+  const grassNrm = makeGrassNormalTexture();
+  grassNrm.repeat.set(N, N);
   const ground = new THREE.Mesh(
     groundGeo,
-    new THREE.MeshStandardMaterial({ map: grassTex, vertexColors: true, roughness: 0.96, metalness: 0.0 })
+    new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassNrm, normalScale: new THREE.Vector2(0.5, 0.5), vertexColors: true, roughness: 0.95, metalness: 0.0 })
   );
   ground.receiveShadow = true;
   scene.add(ground);
@@ -236,13 +372,13 @@ export function createView(container) {
   const waterNormal = makeWaterNormalTexture();
   waterNormal.repeat.set(3, 1);
   const riverMat = new THREE.MeshStandardMaterial({
-    color: 0x2e6f96,
-    roughness: 0.08,
-    metalness: 0.18,
+    color: 0x23628f,
+    roughness: 0.05,
+    metalness: 0.24,
     normalMap: waterNormal,
-    normalScale: new THREE.Vector2(0.36, 0.36),
+    normalScale: new THREE.Vector2(0.48, 0.48),
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.94,
     envMapIntensity: 1.1,
   });
   (() => {
@@ -285,7 +421,7 @@ export function createView(container) {
   const concreteTex = makeConcreteTexture();
   const walkMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd6d2c8, roughness: 0.9, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd8d4ca, roughness: 0.9, metalness: 0.0 }),
     N * N * 4
   );
   walkMesh.receiveShadow = true;
@@ -378,10 +514,21 @@ export function createView(container) {
 
   // ---------------- 建筑 ----------------
   const kit = createBuildingKit();
+  const trimNoise = makeNoiseTexture('#ffffff', 0.09, 11);
+  trimNoise.repeat.set(2, 2);
   const trimMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    map: trimNoise,
     roughness: 0.8,
     metalness: 0.1,
+    side: THREE.DoubleSide,
+  });
+  const roofTileTex = makeRoofTileTexture();
+  const roofMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: roofTileTex,
+    roughness: 0.86,
+    metalness: 0.04,
     side: THREE.DoubleSide,
   });
   const wallMats = [];
@@ -404,7 +551,13 @@ export function createView(container) {
         wall.castShadow = true; wall.receiveShadow = true; wall.frustumCulled = false; wall.count = 0;
         trim.castShadow = true; trim.receiveShadow = true; trim.frustumCulled = false; trim.count = 0;
         scene.add(wall, trim);
-        const entry = { wall, trim, n: 0, w: v.w, d: v.d, h: v.h || 10 };
+        let roof = null;
+        if (v.roofGeo) {
+          roof = new THREE.InstancedMesh(v.roofGeo, roofMat, VARIANT_CAP);
+          roof.castShadow = true; roof.receiveShadow = true; roof.frustumCulled = false; roof.count = 0;
+          scene.add(roof);
+        }
+        const entry = { wall, trim, roof, n: 0, w: v.w, d: v.d, h: v.h || 10 };
         entries.push(entry);
         matrixGrid[type][level - 1].push(entry);
       }
@@ -452,60 +605,105 @@ export function createView(container) {
   }
   const bTops = []; // 每栋建筑的顶部高度（给图标定位）
 
-  // ---------------- 树木（两种树形 + 颜色变化） ----------------
+  // ---------------- 树木（多团簇阔叶 / 多层针叶 + 秋色变化） ----------------
   const treeGeo = (() => {
-    const trunk = paintGeo(new THREE.CylinderGeometry(0.18, 0.28, 2.6, 6).translate(0, 1.3, 0), 0x6a4a30);
-    const f1 = paintGeo(new THREE.IcosahedronGeometry(1.75, 1).scale(1, 1.15, 1).translate(0, 3.9, 0), 0x4c8340);
-    const f2 = paintGeo(new THREE.IcosahedronGeometry(1.15, 1).translate(0.55, 4.9, 0.25), 0x578f45);
-    const f3 = paintGeo(new THREE.IcosahedronGeometry(1.0, 1).translate(-0.6, 4.6, -0.3), 0x437a3a);
-    return mergeGeometries([trunk, f1, f2, f3], false);
+    const parts = [
+      paintGeo(new THREE.CylinderGeometry(0.15, 0.3, 2.8, 7).translate(0, 1.4, 0), 0x5e4632),
+      paintGeo(new THREE.CylinderGeometry(0.07, 0.1, 1.3, 5).rotateZ(0.55).translate(0.38, 2.9, 0.1), 0x5e4632),
+      paintGeo(new THREE.IcosahedronGeometry(1.6, 1).scale(1.1, 1.0, 1.05).translate(0, 4.0, 0), 0x3f6b39),
+      paintGeo(new THREE.IcosahedronGeometry(1.2, 1).scale(1.05, 0.95, 1.05).translate(0.85, 4.55, 0.3), 0x4a7a40),
+      paintGeo(new THREE.IcosahedronGeometry(1.15, 1).translate(-0.8, 4.35, -0.35), 0x37602f),
+      paintGeo(new THREE.IcosahedronGeometry(1.0, 1).translate(0.15, 5.2, -0.5), 0x4e8043),
+      paintGeo(new THREE.IcosahedronGeometry(0.95, 1).translate(-0.25, 3.55, 0.85), 0x447039),
+      paintGeo(new THREE.IcosahedronGeometry(0.9, 1).translate(0.3, 4.2, -0.9), 0x3a6533),
+    ];
+    return mergeGeometries(parts, false);
   })();
   const pineGeo = (() => {
-    const trunk = paintGeo(new THREE.CylinderGeometry(0.15, 0.24, 2.2, 6).translate(0, 1.1, 0), 0x5d4330);
-    const c1 = paintGeo(new THREE.ConeGeometry(1.55, 2.6, 8, 1).translate(0, 3.1, 0), 0x2f5f3a);
-    const c2 = paintGeo(new THREE.ConeGeometry(1.2, 2.2, 8, 1).translate(0, 4.55, 0), 0x366a40);
-    const c3 = paintGeo(new THREE.ConeGeometry(0.82, 1.8, 8, 1).translate(0, 5.85, 0), 0x3d7447);
-    return mergeGeometries([trunk, c1, c2, c3], false);
+    const parts = [
+      paintGeo(new THREE.CylinderGeometry(0.13, 0.24, 2.2, 6).translate(0, 1.1, 0), 0x553d2c),
+      paintGeo(new THREE.ConeGeometry(1.6, 2.3, 9, 1).translate(0, 2.9, 0), 0x2a5636),
+      paintGeo(new THREE.ConeGeometry(1.3, 2.1, 9, 1).translate(0, 4.15, 0), 0x31623c),
+      paintGeo(new THREE.ConeGeometry(1.0, 1.9, 9, 1).translate(0, 5.35, 0), 0x386d43),
+      paintGeo(new THREE.ConeGeometry(0.66, 1.7, 9, 1).translate(0, 6.5, 0), 0x3f7849),
+    ];
+    return mergeGeometries(parts, false);
   })();
-  const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0 });
+  const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 });
   const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, MAXTREES);
   const pineMesh = new THREE.InstancedMesh(pineGeo, treeMat, MAXTREES);
   for (const m of [treeMesh, pineMesh]) {
     m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.count = 0;
     scene.add(m);
   }
-  const TREE_TINTS = [0xffffff, 0xffffff, 0xe6f0cf, 0xcfdcc0, 0xf2e2b8, 0xd8e8b8, 0xffd9a0];
+  const TREE_TINTS = [0xffffff, 0xf3f6ec, 0xe6efd8, 0xd6e2c0, 0xeadfc0, 0xc9dcae, 0xf0d2a0, 0xb9cf9c];
 
-  // ---------------- 车辆 ----------------
-  const carBodyGeo = new THREE.BoxGeometry(1.75, 0.58, 3.7).translate(0, 0.92, 0);
-  const carTopGeo = (() => {
-    const parts = [paintGeo(new THREE.BoxGeometry(1.55, 0.52, 1.9).translate(0, 1.46, -0.2), 0x20262e)];
-    for (const [wx, wz] of [[-0.82, 1.15], [0.82, 1.15], [-0.82, -1.15], [0.82, -1.15]]) {
-      const wheel = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10);
-      wheel.rotateZ(Math.PI / 2);
-      wheel.translate(wx, 0.62, wz);
-      parts.push(paintGeo(wheel, 0x15181c));
-    }
+  // ---------------- 车辆（多部件低模：车漆 / 玻璃轮胎保险杠 / 前灯 / 尾灯） ----------------
+  const carBodyGeo = (() => {
+    const g = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+    const parts = [
+      g(1.8, 0.5, 4.35, 0, 0.72, 0),          // 车身主体
+      g(1.68, 0.15, 1.3, 0, 1.0, 1.42),       // 引擎盖
+      g(1.68, 0.17, 0.95, 0, 1.01, -1.65),    // 后备箱
+      g(1.5, 0.08, 1.62, 0, 1.5, -0.18),      // 车顶
+      // 车柱（勾出座舱轮廓）
+      g(0.1, 0.46, 0.14, 0.74, 1.24, 0.86), g(0.1, 0.46, 0.14, -0.74, 1.24, 0.86),
+      g(0.1, 0.46, 0.14, 0.74, 1.24, -1.14), g(0.1, 0.46, 0.14, -0.74, 1.24, -1.14),
+      g(0.09, 0.46, 0.12, 0.78, 1.24, -0.18), g(0.09, 0.46, 0.12, -0.78, 1.24, -0.18),
+      // 后视镜
+      g(0.2, 0.1, 0.16, 0.97, 1.14, 0.86), g(0.2, 0.1, 0.16, -0.97, 1.14, 0.86),
+      // 轮拱上沿的腰线饰条
+      g(0.04, 0.06, 4.0, 0.91, 0.9, 0), g(0.04, 0.06, 4.0, -0.91, 0.9, 0),
+    ];
     return mergeGeometries(parts, false);
   })();
+  const carDarkGeo = (() => {
+    const parts = [paintGeo(new THREE.BoxGeometry(1.56, 0.5, 2.0).translate(0, 1.245, -0.15), 0x16212c)];
+    for (const [wx, wz] of [[-0.82, 1.34], [0.82, 1.34], [-0.82, -1.34], [0.82, -1.34]]) {
+      const wheel = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14);
+      wheel.rotateZ(Math.PI / 2); wheel.translate(wx, 0.37, wz);
+      parts.push(paintGeo(wheel, 0x111316));
+      const hub = new THREE.CylinderGeometry(0.2, 0.2, 0.27, 10);
+      hub.rotateZ(Math.PI / 2); hub.translate(wx, 0.37, wz);
+      parts.push(paintGeo(hub, 0x9aa1a8));
+    }
+    parts.push(paintGeo(new THREE.BoxGeometry(1.86, 0.24, 0.22).translate(0, 0.58, 2.2), 0x1a1d21));
+    parts.push(paintGeo(new THREE.BoxGeometry(1.86, 0.24, 0.22).translate(0, 0.58, -2.2), 0x1a1d21));
+    parts.push(paintGeo(new THREE.BoxGeometry(0.95, 0.2, 0.08).translate(0, 0.82, 2.17), 0x121518));
+    parts.push(paintGeo(new THREE.BoxGeometry(1.2, 0.14, 0.06).translate(0, 0.78, -2.19), 0x14171a));
+    return mergeGeometries(parts, false);
+  })();
+  const carHeadGeo = mergeGeometries([
+    new THREE.BoxGeometry(0.36, 0.13, 0.1).translate(0.58, 0.9, 2.16),
+    new THREE.BoxGeometry(0.36, 0.13, 0.1).translate(-0.58, 0.9, 2.16),
+  ], false);
+  const carTailGeo = mergeGeometries([
+    new THREE.BoxGeometry(0.34, 0.12, 0.1).translate(0.6, 0.92, -2.17),
+    new THREE.BoxGeometry(0.34, 0.12, 0.1).translate(-0.6, 0.92, -2.17),
+  ], false);
   const carMesh = new THREE.InstancedMesh(
     carBodyGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.6 }),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.26, metalness: 0.55, envMapIntensity: 1.2 }),
     MAXCARS
   );
-  const carTopMesh = new THREE.InstancedMesh(
-    carTopGeo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.25 }),
+  const carDarkMesh = new THREE.InstancedMesh(
+    carDarkGeo,
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.45, envMapIntensity: 1.3 }),
     MAXCARS
   );
-  for (const m of [carMesh, carTopMesh]) {
+  const carHeadMat = new THREE.MeshStandardMaterial({ color: 0xdedcd4, emissive: 0xfff0c8, emissiveIntensity: 0, roughness: 0.2, metalness: 0.2 });
+  const carTailMat = new THREE.MeshStandardMaterial({ color: 0x8a1d16, emissive: 0xff2a14, emissiveIntensity: 0, roughness: 0.25, metalness: 0.2 });
+  const carHeadMesh = new THREE.InstancedMesh(carHeadGeo, carHeadMat, MAXCARS);
+  const carTailMesh = new THREE.InstancedMesh(carTailGeo, carTailMat, MAXCARS);
+  for (const m of [carMesh, carDarkMesh, carHeadMesh, carTailMesh]) {
     m.frustumCulled = false;
-    m.castShadow = true;
+    if (m !== carHeadMesh && m !== carTailMesh) m.castShadow = true;
     m.count = 0;
     scene.add(m);
   }
-  const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xcf3d3d, 0x2f66c4, 0xdfb32e, 0x3f8f5c, 0x8a5a3c, 0x9c3b9a, 0x4f8f9c, 0x1f2429, 0xd9d2c0];
+  const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xb63838, 0x2f66c4, 0xdfb32e, 0x3a8054, 0x7a563e, 0x8c3a8a, 0x4a8794, 0x1f2429, 0xd9d2c0, 0xa8adb5, 0x5a1f1f, 0x26476b];
   let cars = [];
+  let lampFCur = 0;
 
   // ---------------- 行人（小人） ----------------
   const MAXPEDS = 700;
@@ -559,19 +757,43 @@ export function createView(container) {
   hover.visible = false;
   scene.add(hover);
 
-  // ---------------- 后期处理：泛光 + 色调映射输出 + SMAA ----------------
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
-    Math.max(1, Math.floor(container.clientWidth * DPR)),
-    Math.max(1, Math.floor(container.clientHeight * DPR)),
-    { type: THREE.HalfFloatType, samples: 4 }
-  ));
+  // ---------------- 后期处理：SSAO → 泛光 → 色调映射输出 → 调色暗角 → SMAA ----------------
+  const RT_W = Math.max(1, Math.floor(container.clientWidth * DPR));
+  const RT_H = Math.max(1, Math.floor(container.clientHeight * DPR));
+  const makeDepthTex = () => {
+    const d = new THREE.DepthTexture(RT_W, RT_H);
+    d.type = THREE.UnsignedIntType;
+    d.minFilter = THREE.NearestFilter;
+    d.magFilter = THREE.NearestFilter;
+    return d;
+  };
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(RT_W, RT_H, { type: THREE.HalfFloatType }));
+  composer.renderTarget1.depthTexture = makeDepthTex();
+  composer.renderTarget2.depthTexture = makeDepthTex();
   composer.setPixelRatio(DPR);
   composer.setSize(container.clientWidth, container.clientHeight);
   composer.addPass(new RenderPass(scene, camera));
+  // SSAO：读取当前 readBuffer 的深度纹理；两个缓冲各有独立深度贴图，避免采样反馈环
+  const aoPass = new ShaderPass(AO_SHADER);
+  aoPass.material.depthTest = false;
+  aoPass.material.depthWrite = false;
+  const aoOrigRender = aoPass.render.bind(aoPass);
+  aoPass.render = function (r, writeBuffer, readBuffer, deltaTime, maskActive) {
+    const u = this.uniforms;
+    u.tDepth.value = readBuffer.depthTexture;
+    u.uProjInv.value.copy(camera.projectionMatrixInverse);
+    u.uProjScale.value.set(camera.projectionMatrix.elements[0], camera.projectionMatrix.elements[5]);
+    aoOrigRender(r, writeBuffer, readBuffer, deltaTime, maskActive);
+  };
+  composer.addPass(aoPass);
   const W0 = container.clientWidth, H0 = container.clientHeight;
   const bloom = new UnrealBloomPass(new THREE.Vector2(W0, H0), 0.3, 0.55, 0.85);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+  const gradePass = new ShaderPass(GRADE_SHADER);
+  gradePass.material.depthTest = false;
+  gradePass.material.depthWrite = false;
+  composer.addPass(gradePass);
   const smaa = new SMAAPass(W0, H0);
   composer.addPass(smaa);
 
@@ -607,11 +829,13 @@ export function createView(container) {
         pedCells.push(i);
         const [wx, wz] = cellToWorld(x, z);
 
-        // 路面
+        // 路面（逐格轻微色差，破除贴图重复感）
         dummy.position.set(wx, 0.15, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        roadMesh.setMatrixAt(nRoad++, dummy.matrix);
+        roadMesh.setMatrixAt(nRoad, dummy.matrix);
+        roadMesh.setColorAt(nRoad, tmpColor.setScalar(0.88 + hashRnd(i, 31) * 0.2));
+        nRoad++;
 
         const w = isGround(x - 1, z), e = isGround(x + 1, z);
         const up = isGround(x, z - 1), dn2 = isGround(x, z + 1);
@@ -734,7 +958,9 @@ export function createView(container) {
       dummy.position.set(wx, ELEVATED_Y - 0.275, wz);
       dummy.scale.set(hx * 2, 1, hz * 2);
       dummy.updateMatrix();
-      deckMesh.setMatrixAt(dn++, dummy.matrix);
+      deckMesh.setMatrixAt(dn, dummy.matrix);
+      deckMesh.setColorAt(dn, tmpColor.setScalar(0.86 + hashRnd(x * 131 + z, 47) * 0.2));
+      dn++;
 
       // 护栏：没有高架邻居的一侧封起来
       if (!up && rn < MAX_RAILS) { dummy.position.set(wx, ELEVATED_Y + 0.45, wz - hz + 0.13); dummy.scale.set(hx * 2, 0.9, 0.26); dummy.updateMatrix(); railMesh.setMatrixAt(rn++, dummy.matrix); }
@@ -776,12 +1002,14 @@ export function createView(container) {
     }
 
     roadMesh.count = nRoad; roadMesh.instanceMatrix.needsUpdate = true;
+    if (roadMesh.instanceColor) roadMesh.instanceColor.needsUpdate = true;
     walkMesh.count = wn; walkMesh.instanceMatrix.needsUpdate = true;
     markMesh.count = mn; markMesh.instanceMatrix.needsUpdate = true;
     yellowMarkMesh.count = yn; yellowMarkMesh.instanceMatrix.needsUpdate = true;
     zebraMesh.count = zn; zebraMesh.instanceMatrix.needsUpdate = true;
     arrowMesh.count = an; arrowMesh.instanceMatrix.needsUpdate = true;
     deckMesh.count = dn; deckMesh.instanceMatrix.needsUpdate = true;
+    if (deckMesh.instanceColor) deckMesh.instanceColor.needsUpdate = true;
     railMesh.count = rn; railMesh.instanceMatrix.needsUpdate = true;
     pierMesh.count = pn; pierMesh.instanceMatrix.needsUpdate = true;
     lampPole.count = ln; lampPole.instanceMatrix.needsUpdate = true;
@@ -841,6 +1069,7 @@ export function createView(container) {
       dummy.updateMatrix();
       entry.wall.setMatrixAt(entry.n, dummy.matrix);
       entry.trim.setMatrixAt(entry.n, dummy.matrix);
+      if (entry.roof) entry.roof.setMatrixAt(entry.n, dummy.matrix);
       entry.n++;
       bTops[k] = entry.h * scale + 2.2;
       if (padN < MAX_PADS) {
@@ -865,6 +1094,7 @@ export function createView(container) {
       e.trim.count = e.n;
       e.wall.instanceMatrix.needsUpdate = true;
       e.trim.instanceMatrix.needsUpdate = true;
+      if (e.roof) { e.roof.count = e.n; e.roof.instanceMatrix.needsUpdate = true; }
     }
     padMesh.count = padN;
     padMesh.instanceMatrix.needsUpdate = true;
@@ -1019,6 +1249,9 @@ export function createView(container) {
       fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
       v: 0.5 + Math.random() * 0.45,
       color: CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0],
+      sx: 0.93 + Math.random() * 0.14,
+      sl: 0.86 + Math.random() * 0.32,
+      sh: 0.92 + Math.random() * 0.2,
     };
   }
 
@@ -1092,18 +1325,28 @@ export function createView(container) {
       const ya = carY(s, c.fx, c.fz), yb = carY(s, c.tx, c.tz);
       dummy.position.set(ax + (bx - ax) * c.t, ya + (yb - ya) * c.t, az + (bz - az) * c.t);
       dummy.rotation.set(0, Math.atan2(bx - ax, bz - az), 0);
-      dummy.scale.set(1, 1, 1);
+      dummy.scale.set(c.sx, c.sh, c.sl);
       dummy.updateMatrix();
       carMesh.setMatrixAt(k, dummy.matrix);
-      carTopMesh.setMatrixAt(k, dummy.matrix);
+      carDarkMesh.setMatrixAt(k, dummy.matrix);
+      carHeadMesh.setMatrixAt(k, dummy.matrix);
+      carTailMesh.setMatrixAt(k, dummy.matrix);
       carMesh.setColorAt(k, tmpColor.setHex(c.color));
     }
-    carMesh.count = cars.length;
-    carTopMesh.count = cars.length;
+    const nc = cars.length;
+    carMesh.count = nc;
+    carDarkMesh.count = nc;
+    carHeadMesh.count = nc;
+    carTailMesh.count = nc;
     carMesh.instanceMatrix.needsUpdate = true;
-    carTopMesh.instanceMatrix.needsUpdate = true;
+    carDarkMesh.instanceMatrix.needsUpdate = true;
+    carHeadMesh.instanceMatrix.needsUpdate = true;
+    carTailMesh.instanceMatrix.needsUpdate = true;
     if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
+    carHeadMat.emissiveIntensity = lampFCur * 3.4;
+    carTailMat.emissiveIntensity = lampFCur * 2.2;
     dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
   }
 
   // ---------------- 行人更新 ----------------
@@ -1242,19 +1485,22 @@ export function createView(container) {
   // ---------------- 昼夜环境更新 ----------------
   const PAL = {
     day: {
-      top: new THREE.Color(0x3475c8), hor: new THREE.Color(0xdcebf8), bot: new THREE.Color(0x9fb7c9),
+      top: new THREE.Color(0x2f6fc4), hor: new THREE.Color(0xd6e7f6), bot: new THREE.Color(0x9fb7c9),
       sun: new THREE.Color(0xfff1dc), hemiSky: new THREE.Color(0xcfe3ff), hemiGround: new THREE.Color(0x4f5b3c),
-      water: new THREE.Color(0x33638c), river: new THREE.Color(0x2c6f99),
+      water: new THREE.Color(0x2a5f8a), river: new THREE.Color(0x22608d),
+      cloudLit: new THREE.Color(0xffffff), cloudShade: new THREE.Color(0xb3c1d4),
     },
     dusk: {
       top: new THREE.Color(0x3d4f8f), hor: new THREE.Color(0xff9055), bot: new THREE.Color(0x6b5960),
       sun: new THREE.Color(0xffa257), hemiSky: new THREE.Color(0xf2b58f), hemiGround: new THREE.Color(0x4a3f3a),
-      water: new THREE.Color(0x3a4a68), river: new THREE.Color(0x4a5680),
+      water: new THREE.Color(0x3a4a68), river: new THREE.Color(0x46527c),
+      cloudLit: new THREE.Color(0xffc496), cloudShade: new THREE.Color(0x6a587e),
     },
     night: {
       top: new THREE.Color(0x050a18), hor: new THREE.Color(0x152340), bot: new THREE.Color(0x0a101c),
       sun: new THREE.Color(0x000000), hemiSky: new THREE.Color(0x2c3f66), hemiGround: new THREE.Color(0x0c0f14),
       water: new THREE.Color(0x0a1626), river: new THREE.Color(0x0a1a2e),
+      cloudLit: new THREE.Color(0x1c2538), cloudShade: new THREE.Color(0x0c1220),
     },
   };
   const cA = new THREE.Color(), cB = new THREE.Color();
@@ -1294,13 +1540,19 @@ export function createView(container) {
     cA.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.3, 0, 1)).multiplyScalar(glow * 1.8);
     u.sunGlow.value.copy(cA);
     u.nightMix.value = 1 - day;
+    // 云：白天中等覆盖、黄昏偏多且染橙、夜里若隐若现
+    u.cloudAmount.value = 0.14 + 0.42 * day + 0.26 * dusk;
+    u.cloudLit.value.copy(mixPal('cloudLit', day, dusk, cA));
+    u.cloudShade.value.copy(mixPal('cloudShade', day, dusk, cB));
+    u.time.value += dt || 0.016;
+    lampFCur = lampF;
 
     scene.fog.color.copy(u.horizonColor.value);
 
     // 夜景：亮灯窗户 + 路灯 + 泛光
     for (const m of wallMats) m.emissiveIntensity = lampF * 1.15;
     lampHeadMat.emissiveIntensity = lampF * 4.5 + 0.04;
-    bloom.strength = 0.2 + lampF * 0.3;
+    bloom.strength = 0.18 + lampF * 0.3;
     scene.environmentIntensity = 0.22 + 0.78 * day;
     waterMat.color.copy(mixPal('water', day, dusk, cA));
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
@@ -1329,7 +1581,8 @@ export function createView(container) {
   }
 
   function resetCars() {
-    cars = []; carMesh.count = 0; carTopMesh.count = 0;
+    cars = [];
+    carMesh.count = 0; carDarkMesh.count = 0; carHeadMesh.count = 0; carTailMesh.count = 0;
     peds = []; for (const m of pedMeshes) m.count = 0;
   }
 
@@ -1345,7 +1598,7 @@ export function createView(container) {
   window.addEventListener('resize', resize);
 
   return {
-    renderer, scene, camera, controls, sun, ground,
+    renderer, scene, camera, controls, sun, ground, aoPass, bloom, gradePass,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize,
     render() { composer.render(); },

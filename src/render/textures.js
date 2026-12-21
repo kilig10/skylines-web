@@ -25,58 +25,120 @@ export function canvasTex(w, h, draw, { repeat = false, anisotropy = 8 } = {}) {
   return t;
 }
 
+// 草地：多尺度色斑 + 细碎草叶笔触，低饱和的自然绿
 export function makeGrassTexture() {
   return canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#6f9d54';
+    g.fillStyle = '#6d8f55';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(7);
-    // 大块深浅斑
-    for (let i = 0; i < 46; i++) {
-      const x = rnd() * w, y = rnd() * h, r = 24 + rnd() * 60;
+    // 大块干湿/明暗斑（四方向回绕，避免接缝）
+    for (let i = 0; i < 70; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 22 + rnd() * 64;
+      const dark = rnd() < 0.52;
+      const col = dark ? [70, 100, 56] : [150, 168, 92];
+      for (const [ox, oy] of [[0, 0], [w, 0], [-w, 0], [0, h], [0, -h]]) {
+        const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+        grd.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${dark ? 0.26 : 0.2})`);
+        grd.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = grd;
+        g.beginPath(); g.arc(x + ox, y + oy, r, 0, Math.PI * 2); g.fill();
+      }
+    }
+    // 细碎草点与草叶笔触
+    for (let i = 0; i < 16000; i++) {
+      const x = rnd() * w, y = rnd() * h;
+      const s = 0.8 + rnd() * 1.8;
+      const light = rnd() < 0.5;
+      g.fillStyle = light
+        ? `rgba(156,186,108,${0.05 + rnd() * 0.11})`
+        : `rgba(50,80,42,${0.05 + rnd() * 0.12})`;
+      g.fillRect(x, y, s, s * (0.9 + rnd() * 2.2));
+    }
+    // 草叶短划线（略带角度）
+    g.lineWidth = 1;
+    for (let i = 0; i < 5200; i++) {
+      const x = rnd() * w, y = rnd() * h;
+      const a = (rnd() - 0.5) * 1.4, len = 2 + rnd() * 4;
+      g.strokeStyle = rnd() < 0.45
+        ? `rgba(168,196,112,${0.10 + rnd() * 0.16})`
+        : `rgba(42,72,38,${0.08 + rnd() * 0.14})`;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * len, y - Math.cos(a) * len); g.stroke();
+    }
+  }, { repeat: true, anisotropy: 8 });
+}
+
+// 草地法线贴图：周期函数叠加做可平铺的高度场
+export function makeGrassNormalTexture() {
+  const S = 256;
+  const data = new Uint8Array(S * S * 4);
+  const T = Math.PI * 2;
+  const c1 = T / S;
+  const hgt = (x, y) =>
+    Math.sin(x * c1 * 3 + Math.sin(y * c1 * 2) * 1.2) * 0.5 +
+    Math.sin(y * c1 * 5 + Math.cos(x * c1 * 3) * 1.1) * 0.35 +
+    Math.sin((x + y) * c1 * 9 + 0.7) * 0.22 +
+    Math.sin((x - y * 2) * c1 * 13 + 1.9) * 0.12 +
+    Math.sin(x * c1 * 23 + y * c1 * 17) * 0.08;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const dx = hgt(x + 1, y) - hgt(x - 1, y);
+      const dy = hgt(x, y + 1) - hgt(x, y - 1);
+      const nx = -dx * 2.2, ny = -dy * 2.2, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      const i = (y * S + x) * 4;
+      data[i] = Math.round(((nx / l) * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round(((ny / l) * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round(((nz / l) * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+// 沥青：均匀的骨料颗粒 + 轻微补丁与细裂纹，低对比避免逐格重复显眼
+export function makeAsphaltTexture() {
+  return canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#34373d';
+    g.fillRect(0, 0, w, h);
+    const rnd = mulberry32(21);
+    // 大块色差（回绕）
+    for (let i = 0; i < 26; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 40 + rnd() * 90;
       const grd = g.createRadialGradient(x, y, 0, x, y, r);
       const dark = rnd() < 0.5;
-      grd.addColorStop(0, dark ? 'rgba(78,112,58,0.28)' : 'rgba(152,186,105,0.22)');
+      grd.addColorStop(0, dark ? 'rgba(18,20,24,0.16)' : 'rgba(120,126,136,0.10)');
       grd.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = grd;
       g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
-    // 细碎草点
-    for (let i = 0; i < 14000; i++) {
-      const x = rnd() * w, y = rnd() * h, s = 1 + rnd() * 2.2;
-      g.fillStyle = rnd() < 0.5 ? `rgba(52,86,40,${0.06 + rnd() * 0.12})` : `rgba(150,188,104,${0.05 + rnd() * 0.12})`;
-      g.fillRect(x, y, s, s * (0.8 + rnd()));
-    }
-    // 很淡的格子边界，方便规划时辨认
-    g.strokeStyle = 'rgba(38,66,32,0.14)';
-    g.lineWidth = 2;
-    g.strokeRect(1, 1, w - 2, h - 2);
-  }, { repeat: true, anisotropy: 8 });
-}
-
-export function makeAsphaltTexture() {
-  return canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = '#3c4047';
-    g.fillRect(0, 0, w, h);
-    const rnd = mulberry32(21);
-    for (let i = 0; i < 6000; i++) {
+    // 骨料颗粒
+    for (let i = 0; i < 26000; i++) {
       const x = rnd() * w, y = rnd() * h;
-      g.fillStyle = rnd() < 0.5 ? `rgba(20,22,26,${0.08 + rnd() * 0.16})` : `rgba(130,136,145,${0.05 + rnd() * 0.10})`;
-      g.fillRect(x, y, 1 + rnd() * 1.6, 1 + rnd() * 1.6);
+      const s = 0.8 + rnd() * 1.6;
+      g.fillStyle = rnd() < 0.55
+        ? `rgba(16,18,22,${0.1 + rnd() * 0.2})`
+        : `rgba(150,156,166,${0.05 + rnd() * 0.12})`;
+      g.fillRect(x, y, s, s);
     }
-    // 补丁与轮迹
-    for (let i = 0; i < 4; i++) {
-      const x = rnd() * w, y = rnd() * h;
-      g.fillStyle = `rgba(0,0,0,${0.06 + rnd() * 0.06})`;
-      g.fillRect(x, y, 30 + rnd() * 60, 18 + rnd() * 40);
-    }
-    g.strokeStyle = 'rgba(15,16,18,0.35)';
-    g.lineWidth = 1.5;
-    for (let i = 0; i < 3; i++) {
-      g.beginPath();
+    // 细裂纹
+    g.strokeStyle = 'rgba(12,13,15,0.32)';
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 5; i++) {
       let x = rnd() * w, y = rnd() * h;
-      g.moveTo(x, y);
-      for (let k = 0; k < 5; k++) { x += (rnd() - 0.5) * 60; y += 10 + rnd() * 30; g.lineTo(x, y); }
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 7; k++) { x += (rnd() - 0.5) * 46; y += 8 + rnd() * 26; g.lineTo(x, y); }
       g.stroke();
+    }
+    // 浅色补丁
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = `rgba(88,92,100,${0.07 + rnd() * 0.05})`;
+      g.fillRect(rnd() * w, rnd() * h, 50 + rnd() * 70, 30 + rnd() * 40);
     }
   }, { repeat: true, anisotropy: 8 });
 }
@@ -154,7 +216,42 @@ export function makeArrowTexture() {
   return t;
 }
 
-// 建筑用的小贴图：玻璃幕墙 / 工业屋顶等噪点（可选，用于墙面质感）
+// 屋面瓦片：灰度底（由顶点色染色），横向成排、错缝铺贴，带瓦片下沿阴影与明暗差
+export function makeRoofTileTexture() {
+  return canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#d9d9d9';
+    g.fillRect(0, 0, w, h);
+    const rnd = mulberry32(91);
+    const rowH = 32, tileW = 32;
+    for (let r = 0; r < h / rowH; r++) {
+      const off = (r % 2) * (tileW / 2);
+      for (let c = -1; c < w / tileW + 1; c++) {
+        const x = c * tileW + off, y = r * rowH;
+        const v = 200 + Math.floor((rnd() - 0.5) * 46);
+        g.fillStyle = `rgb(${v},${v},${v})`;
+        g.fillRect(x + 1, y, tileW - 2, rowH - 2);
+        // 左缘受光、右缘略暗，形成瓦片微立体
+        const grd = g.createLinearGradient(x, 0, x + tileW, 0);
+        grd.addColorStop(0, 'rgba(255,255,255,0.14)');
+        grd.addColorStop(0.5, 'rgba(255,255,255,0)');
+        grd.addColorStop(1, 'rgba(0,0,0,0.14)');
+        g.fillStyle = grd; g.fillRect(x, y, tileW, rowH - 2);
+        // 每排瓦片的下沿阴影
+        g.fillStyle = 'rgba(0,0,0,0.34)';
+        g.fillRect(x, y + rowH - 4, tileW, 4);
+        g.fillStyle = 'rgba(255,255,255,0.22)';
+        g.fillRect(x, y, tileW, 2);
+      }
+    }
+    // 风化污渍
+    for (let i = 0; i < 500; i++) {
+      g.fillStyle = rnd() < 0.5 ? `rgba(0,0,0,${rnd() * 0.07})` : `rgba(255,255,255,${rnd() * 0.06})`;
+      g.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 3, 1 + rnd() * 6);
+    }
+  }, { repeat: true, anisotropy: 8 });
+}
+
+// 建筑用的小贴图：噪点（可选，用于墙面质感）
 export function makeNoiseTexture(base = '#ffffff', strength = 0.06, seed = 5) {
   return canvasTex(128, 128, (g, w, h) => {
     g.fillStyle = base;
@@ -168,19 +265,33 @@ export function makeNoiseTexture(base = '#ffffff', strength = 0.06, seed = 5) {
   }, { repeat: true, anisotropy: 4 });
 }
 
+// 混凝土 / 人行道铺砖
 export function makeConcreteTexture() {
-  return canvasTex(128, 128, (g, w, h) => {
-    g.fillStyle = '#b9b6ae';
+  return canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#bcb8ae';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(33);
-    for (let i = 0; i < 1400; i++) {
-      g.fillStyle = rnd() < 0.5 ? `rgba(60,60,60,${rnd() * 0.08})` : `rgba(255,255,255,${rnd() * 0.08})`;
+    // 每块砖轻微色差
+    const step = 64;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const v = Math.floor((rnd() - 0.5) * 16);
+        g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v) / 190})`;
+        g.fillRect(x, y, step, step);
+      }
+    }
+    for (let i = 0; i < 4200; i++) {
+      g.fillStyle = rnd() < 0.5 ? `rgba(50,50,46,${rnd() * 0.10})` : `rgba(255,255,250,${rnd() * 0.10})`;
       g.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2, 1 + rnd() * 2);
     }
-    // 铺砖缝
-    g.strokeStyle = 'rgba(70,68,62,0.35)';
-    g.lineWidth = 2;
-    for (let x = 0; x <= w; x += 32) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
-    for (let y = 0; y <= h; y += 32) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    // 铺砖缝：砖缝灰色 + 靠上高光
+    for (let p = 0; p <= w; p += step) {
+      g.fillStyle = 'rgba(74,72,66,0.55)';
+      g.fillRect(p - 1.5, 0, 3, h);
+      g.fillRect(0, p - 1.5, w, 3);
+      g.fillStyle = 'rgba(255,255,250,0.20)';
+      g.fillRect(p + 1.5, 0, 1.5, h);
+      g.fillRect(0, p + 1.5, w, 1.5);
+    }
   }, { repeat: true, anisotropy: 8 });
 }
