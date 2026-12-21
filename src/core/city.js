@@ -3,6 +3,7 @@ import {
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO,
 } from './config.js';
+import { updateTraffic } from './traffic.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const COV_KINDS = ['garbage', 'fire', 'health', 'edu'];
@@ -31,6 +32,9 @@ export function createState() {
     lastEvent: null,
     income: 0,
     expense: 0,
+    traffic: new Float32Array(N * N), // 每条道路的流量饱和度（每日由 core/traffic.js 重算）
+    congestion: 0,
+    congestionBase: 0,
     dirtyRoads: true,
     dirtyZones: true,
     dirtyBuildings: true,
@@ -341,13 +345,16 @@ export function computeStats(s) {
       else if (b.type === ZONE_I) iJobs += cap;
     }
   }
-  return {
+  const out = {
     resCap, cJobs, iJobs, jobCap: cJobs + iJobs,
     powerCap: caps.power, waterCap: caps.water, sewageCap: caps.sewage, garbageCap: caps.garbage,
     powerDemand: Math.round(pDem), waterDemand: Math.round(wDem), sewageDemand: Math.round(sDem), garbageDemand: Math.round(gDem),
     powerUsed: Math.round(pCum), waterUsed: Math.round(wCum), sewageUsed: Math.round(sCum), garbageUsed: Math.round(gCum),
     powered, watered, sewered, garbaged, coveredFire, coveredHealth, coveredEdu, total: bs.length,
   };
+  // 道路或建筑变化后立刻重算交通流量，界面和路面颜色不用等到第二天
+  updateTraffic(s);
+  return out;
 }
 
 export { clamp, ZONE_R, ZONE_C, ZONE_I, codeType, codeDens, plantKind };

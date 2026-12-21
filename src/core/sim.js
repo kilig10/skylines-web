@@ -1,5 +1,6 @@
 import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
+import { updateTraffic, rushFactor } from './traffic.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -51,8 +52,11 @@ function onDay(s) {
   growBuildings(s);
   levelUpBuildings(s);
   fireRisk(s);
+  // 交通：按最新建筑分布重算每条路的流量与拥堵
+  updateTraffic(s);
+  const cong = Math.min(1.2, (s.congestionBase || 0) * rushFactor(s));
 
-  // 满意度：就业、财政 + 各项市政服务覆盖率 − 缺电缺水 − 税负
+  // 满意度：就业、财政 + 各项市政服务覆盖率 − 缺电缺水 − 税负 − 交通拥堵
   const employ = Math.min(1, st.jobCap / Math.max(workforce, 0.001));
   const total = st.total || 0;
   const ratio = (k) => (total ? k / total : 1);
@@ -62,7 +66,8 @@ function onDay(s) {
     - unserved * 30
     + ratio(st.sewered) * 6 + ratio(st.garbaged) * 6
     + ratio(st.coveredFire) * 3 + ratio(st.coveredHealth) * 7 + ratio(st.coveredEdu) * 5
-    - (avgTax - ECO.baseTax) * 2.2;
+    - (avgTax - ECO.baseTax) * 2.2
+    - cong * 9;
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);

@@ -1,5 +1,6 @@
 import { N, isBankCell, PLANT_SPECS, ECO, clamp } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
+import { updateTraffic } from './traffic.js';
 
 const KEY = 'skylines-web-autosave-v1';
 
@@ -70,6 +71,7 @@ export function applyData(s, data) {
   recountRoads(s);
   rebuildBGrid(s);
   s.stats = computeStats(s);
+  updateTraffic(s);
   s.dirtyRoads = true;
   s.dirtyZones = true;
   s.dirtyBuildings = true;

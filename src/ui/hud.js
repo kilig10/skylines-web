@@ -1,11 +1,12 @@
 import { getDate } from '../core/sim.js';
+import { rushFactor } from '../core/traffic.js';
 
 const $ = (id) => document.getElementById(id);
 
 export function createHud({ onTax } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget');
-  const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage');
+  const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
   const bars = { r: $('bar-r'), c: $('bar-c'), i: $('bar-i') };
   const vals = { r: $('val-r'), c: $('val-c'), i: $('val-i') };
   const taxVals = { r: $('tax-r'), c: $('tax-c'), i: $('tax-i') };
@@ -75,6 +76,11 @@ export function createHud({ onTax } = {}) {
       waterEl.classList.toggle('warn', st.watered < st.total || st.waterDemand > st.waterCap);
       sewageEl.textContent = `${fmt(st.sewageUsed)}/${fmt(st.sewageCap)}`;
       sewageEl.classList.toggle('warn', st.sewered < st.total || st.sewageDemand > st.sewageCap);
+      // 交通：平峰拥堵度 × 当前时段高峰系数
+      const cong = Math.min(1, (s.congestionBase || 0) * rushFactor(s));
+      const label = cong < 0.22 ? '畅通' : cong < 0.45 ? '缓行' : cong < 0.7 ? '拥堵' : '严重拥堵';
+      trafficEl.textContent = `${label} ${Math.round(cong * 100)}%`;
+      trafficEl.classList.toggle('warn', cong >= 0.45);
     }
 
     for (const k of ['r', 'c', 'i']) {

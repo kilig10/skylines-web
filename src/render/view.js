@@ -7,13 +7,15 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, DENS_INFO, PLANT_SPECS, codeType, codeDens } from '../core/config.js';
+import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
 import { createUtilityKit } from './utilities.js';
 
 const HALF = WORLD / 2;
-const MAXCARS = 360;
+const MAXCARS = 620;
 const MAXTREES = 1600;
 const VARIANT_CAP = 3000;
 const MAX_LAMPS = 1600;
@@ -241,6 +243,98 @@ void main() {
 }`,
 };
 
+// ---------------------------------------------------------------------------
+// 屏幕空间反射（SSR）：在 AO 之后执行。材质的反射权重被写进了颜色缓冲的 alpha 通道
+// （见 injectSsrMask：河水 / 雨天湿路面 / 人行道），这里对 alpha > 0 的像素用深度重建
+// 视空间位置与法线，沿反射方向在屏幕空间里步进，命中场景颜色后按菲涅尔权重混合回去
+// ---------------------------------------------------------------------------
+function injectSsrMask(mat, value = 0) {
+  const u = { value };
+  mat.userData.ssrMask = u;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSsrMask = u;
+    shader.fragmentShader = 'uniform float uSsrMask;\n' + shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      '#include <opaque_fragment>\n\tgl_FragColor.a = uSsrMask;'
+    );
+  };
+  mat.customProgramCacheKey = () => 'ssr-mask';
+  return u;
+}
+
+const SSR_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tDepth: { value: null },
+    uProj: { value: new THREE.Matrix4() },
+    uProjInv: { value: new THREE.Matrix4() },
+    uStrength: { value: 1.0 },
+    uFrame: { value: 0 },
+  },
+  vertexShader: `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+  fragmentShader: `
+uniform sampler2D tDiffuse;
+uniform sampler2D tDepth;
+uniform mat4 uProj;
+uniform mat4 uProjInv;
+uniform float uStrength;
+uniform float uFrame;
+varying vec2 vUv;
+vec3 viewPos(vec2 uv, float d) {
+  vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  return p.xyz / p.w;
+}
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  vec4 base = texture2D(tDiffuse, vUv);
+  float mask = base.a;
+  float d = texture2D(tDepth, vUv).x;
+  if (d >= 0.99999 || mask < 0.02) { gl_FragColor = vec4(base.rgb, 1.0); return; }
+  vec3 P = viewPos(vUv, d);
+  float dist = -P.z;
+  if (dist > 1500.0) { gl_FragColor = vec4(base.rgb, 1.0); return; }
+  vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+  vec3 V = normalize(P);
+  if (dot(N, V) > 0.0) N = -N;
+  float ndv = clamp(dot(N, -V), 0.0, 1.0);
+  float fres = 0.05 + 0.95 * pow(1.0 - ndv, 4.0);
+  vec3 R = reflect(V, N);
+  float jitter = ign(gl_FragCoord.xy + vec2(uFrame * 7.0, uFrame * 3.0));
+  vec3 pos = P + N * 0.35;
+  float stepL = max(0.35, dist * 0.012) * (0.8 + 0.4 * jitter);
+  float hit = 0.0;
+  vec2 hitUv = vec2(0.0);
+  for (int i = 0; i < 26; i++) {
+    pos += R * stepL;
+    if (pos.z > -0.6) break;
+    vec4 clip = uProj * vec4(pos, 1.0);
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+    float ds = texture2D(tDepth, uv).x;
+    if (ds >= 0.99999) { stepL *= 1.16; continue; }
+    vec3 Q = viewPos(uv, ds);
+    float diff = Q.z - pos.z;
+    if (diff > 0.15 && diff < stepL * 2.4 + 1.6) { hit = 1.0; hitUv = uv; break; }
+    stepL *= 1.16;
+  }
+  vec3 outc = base.rgb;
+  if (hit > 0.5) {
+    vec2 e = smoothstep(vec2(0.02), vec2(0.09), hitUv) * (vec2(1.0) - smoothstep(vec2(0.91), vec2(0.98), hitUv));
+    float edge = e.x * e.y;
+    vec3 hitCol = texture2D(tDiffuse, hitUv).rgb;
+    float fadeDist = 1.0 - smoothstep(950.0, 1500.0, dist);
+    float w = clamp(mask * uStrength * (fres * 1.55 + 0.1), 0.0, 0.9) * edge * fadeDist;
+    outc = mix(base.rgb, hitCol, w);
+  }
+  gl_FragColor = vec4(outc, 1.0);
+}`,
+};
+
 export function createView(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -361,10 +455,9 @@ export function createView(container) {
   }
   const grassNrm = makeGrassNormalTexture();
   grassNrm.repeat.set(N, N);
-  const ground = new THREE.Mesh(
-    groundGeo,
-    new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassNrm, normalScale: new THREE.Vector2(0.5, 0.5), vertexColors: true, roughness: 0.95, metalness: 0.0 })
-  );
+  const groundMat = new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassNrm, normalScale: new THREE.Vector2(0.5, 0.5), vertexColors: true, roughness: 0.95, metalness: 0.0 });
+  const groundSsr = injectSsrMask(groundMat, 0);
+  const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.receiveShadow = true;
   scene.add(ground);
 
@@ -377,10 +470,12 @@ export function createView(container) {
     metalness: 0.24,
     normalMap: waterNormal,
     normalScale: new THREE.Vector2(0.48, 0.48),
-    transparent: true,
-    opacity: 0.94,
+    transparent: false,
+    opacity: 1,
     envMapIntensity: 1.1,
   });
+  // 河面是 SSR 的主要反射面（不透明渲染 + alpha 写反射权重）
+  const riverSsr = injectSsrMask(riverMat, 0.95);
   (() => {
     const zs = [];
     for (let z = -HALF - 70; z <= HALF + 70; z += 3) zs.push(z);
@@ -413,6 +508,7 @@ export function createView(container) {
   // ---------------- 道路 / 人行道 / 标线 / 斑马线 / 箭头 / 高架桥 ----------------
   const asphaltTex = makeAsphaltTexture();
   const asphaltMat = new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92, metalness: 0.0 });
+  const asphaltSsr = injectSsrMask(asphaltMat, 0);
   const roadMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, 0.3, CELL), asphaltMat, N * N);
   roadMesh.receiveShadow = true;
   roadMesh.frustumCulled = false;
@@ -420,6 +516,7 @@ export function createView(container) {
 
   const concreteTex = makeConcreteTexture();
   const walkMat = new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd8d4ca, roughness: 0.9, metalness: 0.0 });
+  const walkSsr = injectSsrMask(walkMat, 0);
   const walkMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     walkMat,
@@ -454,9 +551,11 @@ export function createView(container) {
   scene.add(arrowMesh);
 
   // 高架桥：桥面 / 护栏 / 桥墩（桥墩从桥面下一直伸进地里/水里）
+  const deckMat = new THREE.MeshStandardMaterial({ map: asphaltTex, color: 0xcfd2d6, roughness: 0.9, metalness: 0.0 });
+  const deckSsr = injectSsrMask(deckMat, 0);
   const deckMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 0.55, 1),
-    new THREE.MeshStandardMaterial({ map: asphaltTex, color: 0xcfd2d6, roughness: 0.9, metalness: 0.0 }),
+    deckMat,
     N * N
   );
   deckMesh.castShadow = true; deckMesh.receiveShadow = true; deckMesh.frustumCulled = false; deckMesh.count = 0;
@@ -495,6 +594,70 @@ export function createView(container) {
   lampHead.frustumCulled = false;
   lampHead.count = 0;
   scene.add(lampHead);
+  // 路灯光源池：只给离镜头最近的若干盏灯挂真实点光源，在夜里 / 雨天把路面照出光斑
+  const LAMP_LIGHT_N = 14;
+  const lampLights = [];
+  for (let i = 0; i < LAMP_LIGHT_N; i++) {
+    const l = new THREE.PointLight(0xffc78a, 0, 30, 2.0);
+    l.position.set(0, -80, 0);
+    scene.add(l);
+    lampLights.push(l);
+  }
+  let lampPosArr = []; // 每盏路灯灯头的世界坐标 [x,y,z,...]
+  let lampPool = new Int16Array(LAMP_LIGHT_N).fill(-1);
+  let lampPoolAcc = 1;
+
+  // ---------------- 红绿灯（三岔及以上地面路口的信号灯） ----------------
+  const MAX_SIG = 220;
+  const sigPoleGeo = mergeGeometries([
+    paintGeo(new THREE.CylinderGeometry(0.075, 0.1, 3.7, 6).translate(0, 1.85, 0), 0x3d4248),
+    paintGeo(new THREE.BoxGeometry(1.7, 0.08, 0.08).translate(0.85, 3.6, 0), 0x3d4248),
+    paintGeo(new THREE.BoxGeometry(0.4, 1.0, 0.3).translate(1.62, 3.2, 0), 0x1e2125),
+  ], false);
+  const sigPole = new THREE.InstancedMesh(sigPoleGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.4 }), MAX_SIG);
+  sigPole.castShadow = true; sigPole.frustumCulled = false; sigPole.count = 0; scene.add(sigPole);
+  const mkSigLamp = (dy) => new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.115, 8, 6).translate(1.62, 3.2 + dy, 0.17),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    MAX_SIG
+  );
+  const sigR = mkSigLamp(0.3), sigY = mkSigLamp(0.0), sigG = mkSigLamp(-0.3);
+  for (const m of [sigR, sigY, sigG]) { m.frustumCulled = false; m.count = 0; scene.add(m); }
+  const sigGrid = new Int16Array(N * N).fill(-1); // 格子 → 信号灯编号（-1 无）
+  let sigList = []; // { phase }
+  let sigClock = 0;
+  // 相位：0 EW绿 / 1 EW黄 / 2 NS绿 / 3 NS黄
+  function sigPhaseState(sig, t) {
+    const p = ((t * 0.115 + sig.phase) % 1 + 1) % 1;
+    if (p < 0.42) return 0;
+    if (p < 0.5) return 1;
+    if (p < 0.92) return 2;
+    return 3;
+  }
+  function updateSignals() {
+    const n = sigList.length;
+    if (!n) return;
+    for (let k = 0; k < n; k++) {
+      const st = sigPhaseState(sigList[k], sigClock);
+      const onR = st === 2 ? 1 : 0, onY = (st === 1 || st === 3) ? 1 : 0, onG = st === 0 ? 1 : 0;
+      sigR.setColorAt(k, tmpColor.setRGB(onR ? 1.0 : 0.12, onR ? 0.12 : 0.05, onR ? 0.06 : 0.05));
+      sigY.setColorAt(k, tmpColor.setRGB(onY ? 1.0 : 0.1, onY ? 0.72 : 0.08, onY ? 0.1 : 0.04));
+      sigG.setColorAt(k, tmpColor.setRGB(onG ? 0.12 : 0.04, onG ? 1.0 : 0.09, onG ? 0.32 : 0.05));
+    }
+    for (const m of [sigR, sigY, sigG]) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }
+
+  // ---------------- 车灯照明池：离镜头最近的几辆车的车头聚光灯 ----------------
+  const CAR_LIGHT_N = 6; // 3 辆车 × 左右灯
+  const carLights = [];
+  for (let i = 0; i < CAR_LIGHT_N; i++) {
+    const sp = new THREE.SpotLight(0xfff0cf, 0, 38, 0.42, 0.78, 1.8);
+    sp.position.set(0, -80, 0);
+    sp.target.position.set(0, -80, 0);
+    scene.add(sp);
+    scene.add(sp.target);
+    carLights.push(sp);
+  }
 
   // ---------------- 规划色块（颜色按类型，亮度按密度） ----------------
   const zoneMeshes = {};
@@ -710,6 +873,11 @@ export function createView(container) {
   const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xb63838, 0x2f66c4, 0xdfb32e, 0x3a8054, 0x7a563e, 0x8c3a8a, 0x4a8794, 0x1f2429, 0xd9d2c0, 0xa8adb5, 0x5a1f1f, 0x26476b];
   let cars = [];
   let lampFCur = 0;
+  let rushCur = 1;
+  let wetCur = 0;
+  let roadCellsOrder = [], roadBase = [];
+  let deckCellsOrder = [], deckBase = [];
+  let trafficSig = '';
 
   // ---------------- 行人（写实小人：胶囊体型 + 分节四肢 + 发型 + 包 / 雨伞） ----------------
   const MAXPEDS = 700;
@@ -863,6 +1031,52 @@ export function createView(container) {
     aoOrigRender(r, writeBuffer, readBuffer, deltaTime, maskActive);
   };
   composer.addPass(aoPass);
+  // 屏幕空间反射（河水 / 雨天湿路面），跟在 AO 后面：
+  // 此时 readBuffer = AO 结果（颜色 + alpha 反射遮罩），场景真实深度还留在 writeBuffer 的深度贴图上。
+  // 直接画进 writeBuffer 会「边采样它的深度贴图边写它」，触发 WebGL 反馈环，
+  // 所以先画进独立的 ssrRT（无深度附件），再用一个拷贝 quad 把结果写回 writeBuffer。
+  const ssrRT = new THREE.WebGLRenderTarget(RT_W, RT_H, { type: THREE.HalfFloatType, depthBuffer: false });
+  const ssrMat = new THREE.ShaderMaterial({
+    uniforms: SSR_SHADER.uniforms,
+    vertexShader: SSR_SHADER.vertexShader,
+    fragmentShader: SSR_SHADER.fragmentShader,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const ssrQuad = new FullScreenQuad(ssrMat);
+  const ssrCopyMat = new THREE.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(tDiffuse, vUv).rgb, 1.0); }',
+    depthTest: false,
+    depthWrite: false,
+  });
+  const ssrCopyQuad = new FullScreenQuad(ssrCopyMat);
+  const ssrPass = {
+    enabled: true, needsSwap: true, clear: false, renderToScreen: false,
+    uniforms: SSR_SHADER.uniforms,
+    setSize(w, h) { ssrRT.setSize(Math.max(1, w), Math.max(1, h)); },
+    render(r, writeBuffer, readBuffer) {
+      const u = SSR_SHADER.uniforms;
+      u.tDiffuse.value = readBuffer.texture;
+      u.tDepth.value = writeBuffer.depthTexture || readBuffer.depthTexture;
+      u.uProjInv.value.copy(camera.projectionMatrixInverse);
+      u.uProj.value.copy(camera.projectionMatrix);
+      u.uFrame.value = (u.uFrame.value + 1) % 256;
+      const prevRT = r.getRenderTarget();
+      const prevAuto = r.autoClear;
+      r.autoClear = false;
+      r.setRenderTarget(ssrRT);
+      r.clear(true, false, false);
+      ssrQuad.render(r);
+      ssrCopyMat.uniforms.tDiffuse.value = ssrRT.texture;
+      r.setRenderTarget(writeBuffer);
+      ssrCopyQuad.render(r);
+      r.autoClear = prevAuto;
+      r.setRenderTarget(prevRT);
+    },
+  };
+  composer.addPass(ssrPass);
   const W0 = container.clientWidth, H0 = container.clientHeight;
   const bloom = new UnrealBloomPass(new THREE.Vector2(W0, H0), 0.3, 0.55, 0.85);
   composer.addPass(bloom);
@@ -893,7 +1107,11 @@ export function createView(container) {
     carCells = [];
     pedCells = [];
     let nRoad = 0, wn = 0, mn = 0, yn = 0, zn = 0, an = 0, ln = 0;
-    let dn = 0, rn = 0, pn = 0;
+    let dn = 0, rn = 0, pn = 0, sn = 0;
+    roadCellsOrder.length = 0; roadBase.length = 0;
+    deckCellsOrder.length = 0; deckBase.length = 0;
+    sigList.length = 0; sigGrid.fill(-1);
+    lampPosArr.length = 0;
 
     const elevCells = [];
     for (let z = 0; z < N; z++) {
@@ -911,7 +1129,10 @@ export function createView(container) {
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         roadMesh.setMatrixAt(nRoad, dummy.matrix);
-        roadMesh.setColorAt(nRoad, tmpColor.setScalar(0.88 + hashRnd(i, 31) * 0.2));
+        const rb = 0.88 + hashRnd(i, 31) * 0.2;
+        roadBase.push(rb);
+        roadCellsOrder.push(i);
+        roadMesh.setColorAt(nRoad, tmpColor.setScalar(rb));
         nRoad++;
 
         const w = isGround(x - 1, z), e = isGround(x + 1, z);
@@ -1015,9 +1236,29 @@ export function createView(container) {
             dummy.updateMatrix();
             lampPole.setMatrixAt(ln, dummy.matrix);
             lampHead.setMatrixAt(ln, dummy.matrix);
+            // 记下灯头的世界坐标（供点光源池使用）
+            const ryL = dummy.rotation.y;
+            lampPosArr.push(px + Math.cos(ryL) * 1.78, 5.55, pz - Math.sin(ryL) * 1.78);
             ln++;
             dummy.rotation.set(0, 0, 0);
           }
+        }
+
+        // 红绿灯：三岔及以上的地面路口立一根信号灯（灯头朝路口中心）
+        const armCount = (w ? 1 : 0) + (e ? 1 : 0) + (up ? 1 : 0) + (dn2 ? 1 : 0);
+        if (armCount >= 3 && sn < MAX_SIG) {
+          dummy.position.set(wx + 3.15, 0.42, wz + 3.15);
+          dummy.rotation.set(0, Math.PI * 0.75, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          sigPole.setMatrixAt(sn, dummy.matrix);
+          sigR.setMatrixAt(sn, dummy.matrix);
+          sigY.setMatrixAt(sn, dummy.matrix);
+          sigG.setMatrixAt(sn, dummy.matrix);
+          dummy.rotation.set(0, 0, 0);
+          sigGrid[i] = sn;
+          sigList.push({ phase: ((x * 7 + z * 13) % 11) / 11 * 0.5 });
+          sn++;
         }
       }
     }
@@ -1036,7 +1277,10 @@ export function createView(container) {
       dummy.scale.set(hx * 2, 1, hz * 2);
       dummy.updateMatrix();
       deckMesh.setMatrixAt(dn, dummy.matrix);
-      deckMesh.setColorAt(dn, tmpColor.setScalar(0.86 + hashRnd(x * 131 + z, 47) * 0.2));
+      const db = 0.86 + hashRnd(x * 131 + z, 47) * 0.2;
+      deckBase.push(db);
+      deckCellsOrder.push(idx(x, z));
+      deckMesh.setColorAt(dn, tmpColor.setScalar(db));
       dn++;
 
       // 护栏：没有高架邻居的一侧封起来
@@ -1091,6 +1335,35 @@ export function createView(container) {
     pierMesh.count = pn; pierMesh.instanceMatrix.needsUpdate = true;
     lampPole.count = ln; lampPole.instanceMatrix.needsUpdate = true;
     lampHead.count = ln; lampHead.instanceMatrix.needsUpdate = true;
+    sigPole.count = sn; sigPole.instanceMatrix.needsUpdate = true;
+    for (const m of [sigR, sigY, sigG]) { m.count = sn; m.instanceMatrix.needsUpdate = true; }
+    updateSignals();
+    trafficSig = ''; // 强制下一帧重刷路面色
+  }
+
+  // ---------------- 交通拥堵着色（路面由灰 → 橙 → 红） ----------------
+  function updateTrafficColors(s) {
+    const tr = s.traffic;
+    if (!tr || !roadCellsOrder.length) return;
+    const sig = `${s.trafficVersion || 0}|${Math.round(rushCur * 30)}|${s.roadCount}|${roadCellsOrder.length}`;
+    if (sig === trafficSig) return;
+    trafficSig = sig;
+    for (let k = 0; k < roadCellsOrder.length; k++) {
+      const j = jamOfLoad(tr[roadCellsOrder[k]] || 0, rushCur);
+      const b = roadBase[k];
+      tmpColor.setRGB(b * (1 + 0.55 * j), b * (1 - 0.32 * j), b * (1 - 0.50 * j));
+      roadMesh.setColorAt(k, tmpColor);
+    }
+    if (roadMesh.instanceColor) roadMesh.instanceColor.needsUpdate = true;
+    if (deckCellsOrder.length) {
+      for (let k = 0; k < deckCellsOrder.length; k++) {
+        const j = jamOfLoad(tr[deckCellsOrder[k]] || 0, rushCur);
+        const b = deckBase[k];
+        tmpColor.setRGB(b * (1 + 0.55 * j), b * (1 - 0.32 * j), b * (1 - 0.50 * j));
+        deckMesh.setColorAt(k, tmpColor);
+      }
+      if (deckMesh.instanceColor) deckMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   // ---------------- 规划色块 ----------------
@@ -1312,7 +1585,16 @@ export function createView(container) {
 
   function spawnCar(s) {
     if (!carCells.length) return null;
-    const ci = carCells[(Math.random() * carCells.length) | 0];
+    // 流量越大的路段越容易刷出车（多抽几个候选，取流量最大的）
+    let ci = carCells[(Math.random() * carCells.length) | 0];
+    if (s.traffic) {
+      let best = s.traffic[ci] || 0;
+      for (let t = 0; t < 2; t++) {
+        const c2 = carCells[(Math.random() * carCells.length) | 0];
+        const w = s.traffic[c2] || 0;
+        if (w > best) { best = w; ci = c2; }
+      }
+    }
     const x = ci % N, z = (ci / N) | 0;
     const curT = s.roads[ci];
     let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => canEnter(s, x + dx, z + dz, dx, dz));
@@ -1333,7 +1615,11 @@ export function createView(container) {
   }
 
   function syncCarPopulation(s) {
-    const target = Math.min(MAXCARS, Math.floor(s.roadCount * 1.4));
+    // 车辆数随人口 + 岗位增长，并乘上高峰系数（早晚高峰车更多、深夜变少）；受道路长度上限约束
+    const people = s.pop * 0.06 + s.jobsFilled * 0.08;
+    const byDemand = Math.floor(people * (0.35 + 0.35 * rushCur));
+    const byRoad = Math.floor(s.roadCount * 1.1);
+    const target = Math.max(0, Math.min(MAXCARS, byDemand, byRoad));
     let guard = 0;
     while (cars.length < target && guard++ < 50) {
       const c = spawnCar(s);
@@ -1361,6 +1647,7 @@ export function createView(container) {
       if (dx === pdx && dz === pdz) weight = 4;
       else if (dx === -pdz && dz === pdx) weight = 1.5;
       else if (dx === pdz && dz === -pdx) weight = 0.8;
+      if (s.traffic) weight *= 1 + Math.min(0.8, (s.traffic[idx(nx, nz)] || 0) * 0.35);
       opts.push({ nx, nz, weight });
     }
     if (opts.length) {
@@ -1375,12 +1662,31 @@ export function createView(container) {
 
   function updateCars(dt, s) {
     const mult = s.paused ? 0 : Math.min(s.speed, 2.5);
+    rushCur = rushFactor(s);
+    const tr = s.traffic;
+    const rush = rushCur;
     let write = 0;
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
       if (!inBounds(c.tx, c.tz) || !inBounds(c.fx, c.fz) || s.roads[idx(c.tx, c.tz)] === 0 || s.roads[idx(c.fx, c.fz)] === 0) continue;
-      const ri = ROAD_INFO[s.roads[idx(c.fx, c.fz)]];
-      c.t += dt * mult * c.v * 1.15 * (ri ? ri.speed : 1);
+      const fi = idx(c.fx, c.fz);
+      const ri = ROAD_INFO[s.roads[fi]];
+      // 拥堵减速：所在路段流量越大开得越慢
+      const jam = tr ? jamOfLoad(tr[fi] || 0, rush) : 0;
+      let adv = dt * mult * c.v * 1.15 * (ri ? ri.speed : 1) * (1 - 0.62 * jam);
+      // 红绿灯：下一格是信号灯路口且本方向是红灯 → 在路口前停住等绿灯
+      const ti = idx(c.tx, c.tz);
+      const sg = sigGrid[ti];
+      if (sg >= 0) {
+        const st = sigPhaseState(sigList[sg], sigClock);
+        const ew = c.tx !== c.fx;
+        const go = ew ? (st === 0 || st === 1) : (st === 2 || st === 3);
+        if (!go) {
+          const stopT = 0.84;
+          adv = c.t < stopT ? Math.min(adv, stopT - c.t) : 0;
+        }
+      }
+      c.t += adv;
       let hop = 0;
       while (c.t >= 1 && hop++ < 4) {
         c.t -= 1;
@@ -1395,12 +1701,16 @@ export function createView(container) {
     cars.length = write;
     syncCarPopulation(s);
 
+    const ctr = controls.target;
+    const headOn = Math.max(lampFCur, wetCur * 0.85);
+    const near = [];
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
       const [ax, az] = cellToWorld(c.fx, c.fz);
       const [bx, bz] = cellToWorld(c.tx, c.tz);
       const ya = carY(s, c.fx, c.fz), yb = carY(s, c.tx, c.tz);
-      dummy.position.set(ax + (bx - ax) * c.t, ya + (yb - ya) * c.t, az + (bz - az) * c.t);
+      const pxw = ax + (bx - ax) * c.t, pzw = az + (bz - az) * c.t, pyw = ya + (yb - ya) * c.t;
+      dummy.position.set(pxw, pyw, pzw);
       dummy.rotation.set(0, Math.atan2(bx - ax, bz - az), 0);
       dummy.scale.set(c.sx, c.sh, c.sl);
       dummy.updateMatrix();
@@ -1409,6 +1719,28 @@ export function createView(container) {
       carHeadMesh.setMatrixAt(k, dummy.matrix);
       carTailMesh.setMatrixAt(k, dummy.matrix);
       carMesh.setColorAt(k, tmpColor.setHex(c.color));
+      if (headOn > 0.04) {
+        const d2 = (pxw - ctr.x) * (pxw - ctr.x) + (pzw - ctr.z) * (pzw - ctr.z);
+        if (near.length < 3 || d2 < near[near.length - 1].d2) {
+          near.push({ d2, pxw, pzw, pyw, dxw: bx - ax, dzw: bz - az });
+          near.sort((a, b) => a.d2 - b.d2);
+          if (near.length > 3) near.pop();
+        }
+      }
+    }
+    // 车灯照明：最近 3 辆车各给左右两盏聚光灯，照亮前方路面（夜间 / 雨天点亮）
+    for (let i = 0; i < CAR_LIGHT_N; i++) {
+      const sp = carLights[i];
+      const c = near[i >> 1];
+      if (!c || headOn <= 0.04) { sp.intensity = 0; continue; }
+      const side = (i & 1) ? 1 : -1;
+      const len = Math.hypot(c.dxw, c.dzw) || 1;
+      const fx = c.dxw / len, fz = c.dzw / len;
+      const rx = -fz, rz = fx;
+      sp.position.set(c.pxw + fx * 2.2 + rx * side * 0.58, c.pyw + 0.95, c.pzw + fz * 2.2 + rz * side * 0.58);
+      sp.target.position.set(c.pxw + fx * 15 + rx * side * 0.45, c.pyw - 0.65, c.pzw + fz * 15 + rz * side * 0.45);
+      sp.target.updateMatrixWorld();
+      sp.intensity = headOn * 55;
     }
     const nc = cars.length;
     carMesh.count = nc;
@@ -1420,8 +1752,8 @@ export function createView(container) {
     carHeadMesh.instanceMatrix.needsUpdate = true;
     carTailMesh.instanceMatrix.needsUpdate = true;
     if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
-    carHeadMat.emissiveIntensity = lampFCur * 3.4;
-    carTailMat.emissiveIntensity = lampFCur * 2.2;
+    carHeadMat.emissiveIntensity = headOn * 3.4;
+    carTailMat.emissiveIntensity = Math.max(lampFCur, wetCur * 0.6) * 2.2;
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
   }
@@ -1667,6 +1999,9 @@ export function createView(container) {
     const dd = (((s.day + (s._dayAcc || 0)) % 15) + 15) % 15;
     const rainF = smoothstep(10.0, 10.8, dd) * (1 - smoothstep(13.6, 14.4, dd));
     rainFCur = rainF;
+    wetCur = rainF;
+    rushCur = rushFactor(s);
+    sigClock += Math.min(dt || 0.016, 0.05);
 
     sunDirV.set(Math.cos(a) * 0.88, Math.sin(a), 0.42).normalize();
     if (elev > -0.02) sun.position.copy(sunDirV).multiplyScalar(560).add(sun.target.position);
@@ -1722,6 +2057,14 @@ export function createView(container) {
     asphaltMat.color.setRGB(1 - 0.32 * wet, 1 - 0.29 * wet, 1 - 0.22 * wet);
     walkMat.roughness = 0.9 - 0.5 * wet;
     walkMat.color.setRGB(0.847 * (1 - 0.3 * wet), 0.831 * (1 - 0.29 * wet), 0.792 * (1 - 0.25 * wet));
+    deckMat.roughness = 0.9 - 0.6 * wet;
+    deckMat.metalness = 0.24 * wet;
+    deckMat.color.setRGB(0.812 * (1 - 0.32 * wet), 0.823 * (1 - 0.29 * wet), 0.839 * (1 - 0.22 * wet));
+    // SSR 反射权重：河面常开；湿路面 / 人行道 / 桥面 / 草地按湿度开
+    asphaltSsr.value = 0.78 * wet;
+    walkSsr.value = 0.6 * wet;
+    deckSsr.value = 0.88 * wet;
+    groundSsr.value = 0.38 * wet;
     rainMat.opacity = 0.46 * Math.min(1, rainF * 1.5);
     rainLines.visible = rainF > 0.02;
     if (rainLines.visible) {
@@ -1754,6 +2097,38 @@ export function createView(container) {
     riverMat.color.copy(mixPal('river', day, dusk, cA)).multiplyScalar(1 - 0.28 * rainF);
     riverMat.envMapIntensity = 0.4 + 0.7 * day;
     if (dt) waterNormal.offset.y -= dt * 0.16;
+
+    // 拥堵路面变色 + 红绿灯相位
+    updateTrafficColors(s);
+    updateSignals();
+
+    // 路灯点光源池：每 0.25s 按离镜头目标的距离挑最近的若干盏，其余不亮真实光源
+    lampPoolAcc += dt || 0.016;
+    if (lampPoolAcc >= 0.25) {
+      lampPoolAcc = 0;
+      const nL = (lampPosArr.length / 3) | 0;
+      const tx = controls.target.x, tz = controls.target.z;
+      const best = [];
+      for (let i = 0; i < nL; i++) {
+        const dx = lampPosArr[i * 3] - tx, dz = lampPosArr[i * 3 + 2] - tz;
+        const d2 = dx * dx + dz * dz;
+        if (best.length < LAMP_LIGHT_N || d2 < best[best.length - 1].d2) {
+          best.push({ i, d2 });
+          best.sort((a, b) => a.d2 - b.d2);
+          if (best.length > LAMP_LIGHT_N) best.pop();
+        }
+      }
+      for (let i = 0; i < LAMP_LIGHT_N; i++) {
+        const b = best[i];
+        lampPool[i] = b ? b.i : -1;
+        const l = lampLights[i];
+        if (b) l.position.set(lampPosArr[b.i * 3], lampPosArr[b.i * 3 + 1] - 0.25, lampPosArr[b.i * 3 + 2]);
+        else l.position.set(0, -80, 0);
+      }
+    }
+    const lampI = lampF * (1 + 0.25 * rainF) * 30;
+    for (let i = 0; i < LAMP_LIGHT_N; i++) lampLights[i].intensity = lampPool[i] >= 0 ? lampI : 0;
+
     updateIcons(s, performance.now() / 1000);
   }
 
@@ -1793,7 +2168,7 @@ export function createView(container) {
   window.addEventListener('resize', resize);
 
   return {
-    renderer, scene, camera, controls, sun, ground, aoPass, bloom, gradePass,
+    renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize,
     render() { composer.render(); },
