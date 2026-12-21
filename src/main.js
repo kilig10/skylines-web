@@ -214,9 +214,11 @@ function frame() {
 
   simStep(state, dt);
 
-  if (state.dirtyRoads) { view.syncRoads(state); state.dirtyRoads = false; }
-  if (state.dirtyZones) { view.syncZones(state); state.dirtyZones = false; }
-  if (state.dirtyBuildings) { view.syncBuildings(state); state.dirtyBuildings = false; }
+  const roadsDirty = state.dirtyRoads, zonesDirty = state.dirtyZones, bDirty = state.dirtyBuildings;
+  if (roadsDirty) { view.syncRoads(state); state.dirtyRoads = false; }
+  if (zonesDirty) { view.syncZones(state); state.dirtyZones = false; }
+  if (bDirty) { view.syncBuildings(state); state.dirtyBuildings = false; }
+  if (roadsDirty || zonesDirty || bDirty) view.syncTrees(state);
 
   view.updateCars(dt, state);
   updateCameraPan(dt);
