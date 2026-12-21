@@ -18,10 +18,21 @@ npm run dev        （启动后打开 http://localhost:5173）
 
 ### 给朋友玩
 
-- 方法 A（推荐）：`npm run build` 生成 `dist` 文件夹，把整个 `dist` 拖到
+- 方法 A（推荐，全自动免费）：上传到 **GitHub + GitHub Pages**（纯静态托管，不需要自己的服务器）。首次步骤：
+  1. 在 GitHub 新建一个 **Public** 空仓库（例如 `skylines-web`，不要勾选 README）。
+  2. 在本目录执行（第一次会弹出 Git 登录窗口，用浏览器登录 GitHub 授权即可）：
+     ``bat
+     git remote add origin https://github.com/<你的用户名>/skylines-web.git
+     git push -u origin master
+     ``
+  3. 打开仓库的 **Settings → Pages → Build and deployment → Source**，选 **GitHub Actions**。
+  4. 等仓库 **Actions** 里的 `Deploy to GitHub Pages` 变绿（约 1 分钟），网址就是 `https://<你的用户名>.github.io/skylines-web/`，发给朋友直接打开或收藏。
+  5. 以后改完代码只要 `git push`，GitHub 会自动重新构建并更新网页（工作流在 `.github/workflows/deploy.yml`）。
+  - 注意：GitHub Pages 在国内直连有时较慢，打不开可以用 `https://ghproxy` 类加速或换方法 B。
+- 方法 B（也无需服务器）：`npm run build` 生成 `dist` 文件夹，把整个 `dist` 拖到
   Cloudflare Pages / Netlify Drop 这类免费静态托管上，得到一个网址，发给朋友直接打开。
-- 方法 B：把存档用界面上的「导出」导成 JSON 文件发给朋友，朋友在游戏里点「导入」。
-- 方法 C：把整个 `E:\skylines-web`（不含 node_modules）压缩发给朋友，对方装好 Node.js 后双击 `start-game.bat`。
+- 方法 C：把存档用界面上的「导出」导成 JSON 文件发给朋友，朋友在游戏里点「导入」。
+- 方法 D：把整个 `E:\skylines-web`（不含 node_modules）压缩发给朋友，对方装好 Node.js 后双击 `start-game.bat`。
 
 ## 操作说明
 
