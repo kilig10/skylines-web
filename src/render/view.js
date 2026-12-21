@@ -6,20 +6,22 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth } from '../core/config.js';
-import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture } from './textures.js';
-import { createBuildingKit } from './buildings.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, DENS_INFO, PLANT_SPECS, codeType, codeDens } from '../core/config.js';
+import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture } from './textures.js';
+import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
 import { createUtilityKit } from './utilities.js';
 
 const HALF = WORLD / 2;
-const MAXCARS = 320;
-const MAXTREES = 1400;
+const MAXCARS = 360;
+const MAXTREES = 1600;
 const VARIANT_CAP = 3000;
 const MAX_LAMPS = 1600;
 const MAX_ZEBRA = 40000;
+const MAX_MARKS = N * N * 4;
 const MAX_PADS = 6000;
 const MAX_PLANTS = 64;
 const MAX_ICONS = 3000;
+const MAX_RAILS = N * N * 4;
 
 export function cellToWorld(x, z) {
   return [(x + 0.5) * CELL - HALF, (z + 0.5) * CELL - HALF];
@@ -113,11 +115,11 @@ export function createView(container) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 1.04;
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xd6e6f5, 780, 2400);
+  scene.fog = new THREE.Fog(0xd6e6f5, 820, 2500);
 
   // 天空穹顶
   const skyMat = makeSkyMaterial();
@@ -190,7 +192,8 @@ export function createView(container) {
   const grassTex = makeGrassTexture();
   grassTex.repeat.set(N, N);
   grassTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  // 地面按河道起伏：河心下挖 RIVER.depth 米，河岸缓坡过渡；顶点色区分草地 / 河岸沙土 / 水下淤泥
+  // 地面按河道起伏：河心下挖 RIVER.depth 米，河岸缓坡过渡；顶点色区分草地 / 河岸沙土 / 水下淤泥，
+  // 并叠加两层大尺度噪声做深浅色斑，让大草原不那么平
   const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, 192, 192);
   groundGeo.rotateX(-Math.PI / 2);
   {
@@ -207,6 +210,15 @@ export function createView(container) {
         r = 1 - 0.06 * t; g = 1 - 0.12 * t; b = 1 - 0.30 * t;
         const u = clamp((d - 0.3) / 0.5, 0, 1);     // 水下深色淤泥
         r = r + (0.30 - r) * u; g = g + (0.36 - g) * u; b = b + (0.36 - b) * u;
+      } else {
+        // 草地明暗斑块：两层正弦噪声，模拟日照斑驳 / 土壤干湿
+        const n1 = Math.sin(wx * 0.019 + Math.sin(wz * 0.014) * 1.7) * Math.sin(wz * 0.021 + Math.sin(wx * 0.012) * 1.4);
+        const n2 = Math.sin((wx + wz) * 0.053 + 1.2) * Math.sin((wx - wz) * 0.047);
+        const bright = 0.9 + 0.15 * n1 + 0.06 * n2;
+        const wet = clamp(-n1, 0, 1); // 低洼处略偏深绿
+        r = bright * (1 - 0.10 * wet);
+        g = bright * (1 - 0.03 * wet);
+        b = bright * (1 - 0.10 * wet);
       }
       gcol[i * 3] = r; gcol[i * 3 + 1] = g; gcol[i * 3 + 2] = b;
     }
@@ -233,7 +245,7 @@ export function createView(container) {
     opacity: 0.92,
     envMapIntensity: 1.1,
   });
-  const river = (() => {
+  (() => {
     const zs = [];
     for (let z = -HALF - 70; z <= HALF + 70; z += 3) zs.push(z);
     const HW = RIVER.bank - 2.5; // 水面比河岸坡略宽，边缘埋在坡面以下不露缝
@@ -260,16 +272,12 @@ export function createView(container) {
     m.receiveShadow = true;
     m.renderOrder = 2;
     scene.add(m);
-    return m;
   })();
 
-  // ---------------- 道路 / 人行道 / 标线 / 斑马线 ----------------
+  // ---------------- 道路 / 人行道 / 标线 / 斑马线 / 箭头 / 高架桥 ----------------
   const asphaltTex = makeAsphaltTexture();
-  const roadMesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(CELL, 0.3, CELL),
-    new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92, metalness: 0.0 }),
-    N * N
-  );
+  const asphaltMat = new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92, metalness: 0.0 });
+  const roadMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, 0.3, CELL), asphaltMat, N * N);
   roadMesh.receiveShadow = true;
   roadMesh.frustumCulled = false;
   scene.add(roadMesh);
@@ -286,12 +294,50 @@ export function createView(container) {
   scene.add(walkMesh);
 
   const paintMat = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.7, metalness: 0.0 });
-  const markMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), paintMat, N * N);
+  const yellowPaintMat = new THREE.MeshStandardMaterial({ color: 0xe3b632, roughness: 0.7, metalness: 0.0 });
+  const markMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), paintMat, MAX_MARKS);
   markMesh.frustumCulled = false;
   scene.add(markMesh);
+  const yellowMarkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), yellowPaintMat, MAX_MARKS);
+  yellowMarkMesh.frustumCulled = false;
+  scene.add(yellowMarkMesh);
   const zebraMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), paintMat, MAX_ZEBRA);
   zebraMesh.frustumCulled = false;
   scene.add(zebraMesh);
+
+  // 单行道箭头
+  const arrowGeo = new THREE.PlaneGeometry(2.3, 3.1).rotateX(-Math.PI / 2);
+  const arrowMesh = new THREE.InstancedMesh(
+    arrowGeo,
+    new THREE.MeshStandardMaterial({ map: makeArrowTexture(), transparent: true, alphaTest: 0.25, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide }),
+    N * N
+  );
+  arrowMesh.frustumCulled = false;
+  arrowMesh.count = 0;
+  scene.add(arrowMesh);
+
+  // 高架桥：桥面 / 护栏 / 桥墩（桥墩从桥面下一直伸进地里/水里）
+  const deckMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 0.55, 1),
+    new THREE.MeshStandardMaterial({ map: asphaltTex, color: 0xcfd2d6, roughness: 0.9, metalness: 0.0 }),
+    N * N
+  );
+  deckMesh.castShadow = true; deckMesh.receiveShadow = true; deckMesh.frustumCulled = false; deckMesh.count = 0;
+  scene.add(deckMesh);
+  const railMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd4d1c8, roughness: 0.88, metalness: 0.0 }),
+    MAX_RAILS
+  );
+  railMesh.castShadow = true; railMesh.receiveShadow = true; railMesh.frustumCulled = false; railMesh.count = 0;
+  scene.add(railMesh);
+  const pierMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xbab7ae, roughness: 0.9, metalness: 0.0 }),
+    N * N * 2
+  );
+  pierMesh.castShadow = true; pierMesh.receiveShadow = true; pierMesh.frustumCulled = false; pierMesh.count = 0;
+  scene.add(pierMesh);
 
   // ---------------- 路灯 ----------------
   const lampPoleGeo = mergeGeometries([
@@ -313,12 +359,14 @@ export function createView(container) {
   lampHead.count = 0;
   scene.add(lampHead);
 
-  // ---------------- 规划色块 ----------------
+  // ---------------- 规划色块（颜色按类型，亮度按密度） ----------------
   const zoneMeshes = {};
+  const zoneBase = {};
   for (const t of [1, 2, 3]) {
+    zoneBase[t] = new THREE.Color(ZONE_INFO[t].color);
     const m = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(CELL * 0.94, CELL * 0.94).rotateX(-Math.PI / 2),
-      new THREE.MeshLambertMaterial({ color: ZONE_INFO[t].color, transparent: true, opacity: 0.36, depthWrite: false }),
+      new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, depthWrite: false }),
       N * N
     );
     m.frustumCulled = false;
@@ -373,38 +421,38 @@ export function createView(container) {
   padMesh.count = 0;
   scene.add(padMesh);
 
-  // ---------------- 公共设施（电厂 / 水站） ----------------
+  // ---------------- 公共设施（14 种） ----------------
   const utilKit = createUtilityKit();
   const utilMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.22, side: THREE.DoubleSide });
-  const powerMesh = new THREE.InstancedMesh(utilKit.powerGeo, utilMat, MAX_PLANTS);
-  const waterMesh = new THREE.InstancedMesh(utilKit.waterGeo, utilMat, MAX_PLANTS);
-  for (const m of [powerMesh, waterMesh]) {
+  const utilMeshes = {};
+  for (const spec of Object.keys(PLANT_SPECS)) {
+    if (!utilKit.geo[spec]) continue;
+    const m = new THREE.InstancedMesh(utilKit.geo[spec], utilMat, MAX_PLANTS);
     m.frustumCulled = false;
     m.castShadow = true;
     m.receiveShadow = true;
     m.count = 0;
     scene.add(m);
+    utilMeshes[spec] = m;
   }
-  // 缺电 / 缺水提示图标（始终面向镜头的公告牌）
-  const iconPower = new THREE.InstancedMesh(
-    new THREE.PlaneGeometry(3.6, 3.6),
-    new THREE.MeshBasicMaterial({ map: makeIconTexture('power'), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, fog: false }),
-    MAX_ICONS
-  );
-  const iconWater = new THREE.InstancedMesh(
-    new THREE.PlaneGeometry(3.6, 3.6),
-    new THREE.MeshBasicMaterial({ map: makeIconTexture('water'), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, fog: false }),
-    MAX_ICONS
-  );
-  for (const m of [iconPower, iconWater]) {
+  // 缺电 / 缺水 / 缺污水 / 缺垃圾 提示图标（始终面向镜头的公告牌）
+  const iconKinds = ['power', 'water', 'sewage', 'garbage'];
+  const iconMeshes = {};
+  for (const k of iconKinds) {
+    const m = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(3.6, 3.6),
+      new THREE.MeshBasicMaterial({ map: makeIconTexture(k), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, fog: false }),
+      MAX_ICONS
+    );
     m.frustumCulled = false;
     m.renderOrder = 4;
     m.count = 0;
     scene.add(m);
+    iconMeshes[k] = m;
   }
   const bTops = []; // 每栋建筑的顶部高度（给图标定位）
 
-  // ---------------- 树木 ----------------
+  // ---------------- 树木（两种树形 + 颜色变化） ----------------
   const treeGeo = (() => {
     const trunk = paintGeo(new THREE.CylinderGeometry(0.18, 0.28, 2.6, 6).translate(0, 1.3, 0), 0x6a4a30);
     const f1 = paintGeo(new THREE.IcosahedronGeometry(1.75, 1).scale(1, 1.15, 1).translate(0, 3.9, 0), 0x4c8340);
@@ -412,16 +460,21 @@ export function createView(container) {
     const f3 = paintGeo(new THREE.IcosahedronGeometry(1.0, 1).translate(-0.6, 4.6, -0.3), 0x437a3a);
     return mergeGeometries([trunk, f1, f2, f3], false);
   })();
-  const treeMesh = new THREE.InstancedMesh(
-    treeGeo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0 }),
-    MAXTREES
-  );
-  treeMesh.castShadow = true;
-  treeMesh.receiveShadow = true;
-  treeMesh.frustumCulled = false;
-  treeMesh.count = 0;
-  scene.add(treeMesh);
+  const pineGeo = (() => {
+    const trunk = paintGeo(new THREE.CylinderGeometry(0.15, 0.24, 2.2, 6).translate(0, 1.1, 0), 0x5d4330);
+    const c1 = paintGeo(new THREE.ConeGeometry(1.55, 2.6, 8, 1).translate(0, 3.1, 0), 0x2f5f3a);
+    const c2 = paintGeo(new THREE.ConeGeometry(1.2, 2.2, 8, 1).translate(0, 4.55, 0), 0x366a40);
+    const c3 = paintGeo(new THREE.ConeGeometry(0.82, 1.8, 8, 1).translate(0, 5.85, 0), 0x3d7447);
+    return mergeGeometries([trunk, c1, c2, c3], false);
+  })();
+  const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0 });
+  const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, MAXTREES);
+  const pineMesh = new THREE.InstancedMesh(pineGeo, treeMat, MAXTREES);
+  for (const m of [treeMesh, pineMesh]) {
+    m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.count = 0;
+    scene.add(m);
+  }
+  const TREE_TINTS = [0xffffff, 0xffffff, 0xe6f0cf, 0xcfdcc0, 0xf2e2b8, 0xd8e8b8, 0xffd9a0];
 
   // ---------------- 车辆 ----------------
   const carBodyGeo = new THREE.BoxGeometry(1.75, 0.58, 3.7).translate(0, 0.92, 0);
@@ -455,7 +508,6 @@ export function createView(container) {
   let cars = [];
 
   // ---------------- 行人（小人） ----------------
-  // 结构：躯干 / 头 / 左右腿 / 左右臂 共 6 个 InstancedMesh，按步态相位摆动四肢；衣服与肤色用 instanceColor 区分
   const MAXPEDS = 700;
   const PED_OFF = 3.2;      // 走在人行道正中（距道路中线 3.2m）
   const PED_BLEND = 3.2;    // 转弯时横向过渡距离（m），避免在路口瞬移
@@ -495,7 +547,7 @@ export function createView(container) {
   const pedChild = new THREE.Object3D();
   const pedMat4 = new THREE.Matrix4();
   let peds = [];
-  function rightOf(dx, dz) { return [-dz, dx]; } // 行进方向 d 的右手侧单位向量（+Z 朝前时右手为 -X）
+  function rightOf(dx, dz) { return [-dz, dx]; }
 
   // ---------------- 悬停高亮 ----------------
   const hover = new THREE.Mesh(
@@ -507,7 +559,7 @@ export function createView(container) {
   hover.visible = false;
   scene.add(hover);
 
-  // ---------------- 后期处理：GTAO 环境光遮蔽 + 泛光 + 色调映射输出 ----------------
+  // ---------------- 后期处理：泛光 + 色调映射输出 + SMAA ----------------
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
     Math.max(1, Math.floor(container.clientWidth * DPR)),
     Math.max(1, Math.floor(container.clientHeight * DPR)),
@@ -525,33 +577,47 @@ export function createView(container) {
 
   const dummy = new THREE.Object3D();
   const tmpColor = new THREE.Color();
+  const tmpRight = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const hitPoint = new THREE.Vector3();
-  let roadCells = [];
+  let carCells = []; // 所有道路格（含高架）
+  let pedCells = []; // 仅地面道路格（有路缘和人行道）
 
   // ---------------- 道路同步 ----------------
   function syncRoads(s) {
+    const R = s.roads;
+    const isGround = (x, z) => inBounds(x, z) && R[idx(x, z)] >= 1 && R[idx(x, z)] <= 3;
+    const isElev = (x, z) => inBounds(x, z) && R[idx(x, z)] === 4;
+    const isAny = (x, z) => inBounds(x, z) && R[idx(x, z)] > 0;
     dummy.rotation.set(0, 0, 0);
-    roadCells = [];
-    let n = 0, m = 0, wn = 0, ln = 0, zn = 0;
-    const isRoad = (x, z) => x >= 0 && z >= 0 && x < N && z < N && s.roads[idx(x, z)] === 1;
+    carCells = [];
+    pedCells = [];
+    let nRoad = 0, wn = 0, mn = 0, yn = 0, zn = 0, an = 0, ln = 0;
+    let dn = 0, rn = 0, pn = 0;
+
+    const elevCells = [];
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
         const i = idx(x, z);
-        if (!s.roads[i]) continue;
-        roadCells.push(i);
+        const t = R[i];
+        if (!t) continue;
+        carCells.push(i);
+        if (t === 4) { elevCells.push([x, z]); continue; }
+        pedCells.push(i);
         const [wx, wz] = cellToWorld(x, z);
+
+        // 路面
         dummy.position.set(wx, 0.15, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        roadMesh.setMatrixAt(n++, dummy.matrix);
+        roadMesh.setMatrixAt(nRoad++, dummy.matrix);
 
-        const w = isRoad(x - 1, z), e = isRoad(x + 1, z);
-        const up = isRoad(x, z - 1), dn = isRoad(x, z + 1);
+        const w = isGround(x - 1, z), e = isGround(x + 1, z);
+        const up = isGround(x, z - 1), dn2 = isGround(x, z + 1);
 
         // 人行道
-        const sides = [[0, -1, !up], [0, 1, !dn], [-1, 0, !w], [1, 0, !e]];
+        const sides = [[0, -1, !up], [0, 1, !dn2], [-1, 0, !w], [1, 0, !e]];
         for (const [dx, dz, need] of sides) {
           if (!need) continue;
           const sw = 1.6, sh = 0.42;
@@ -561,31 +627,72 @@ export function createView(container) {
           walkMesh.setMatrixAt(wn++, dummy.matrix);
         }
 
-        // 中心虚线
-        const horiz = (w || e) && !(up || dn);
-        const vert = (up || dn) && !(w || e);
-        if (horiz || vert) {
-          dummy.position.set(wx, 0.315, wz);
-          if (horiz) dummy.scale.set(CELL * 0.55, 1, 0.26);
-          else dummy.scale.set(0.26, 1, CELL * 0.55);
+        // 标线
+        const horiz = (w || e) && !(up || dn2);
+        const vert = (up || dn2) && !(w || e);
+        const straight = horiz || vert;
+        if (straight) {
+          const alongX = horiz;
+          const y0 = 0.318;
+          if (t === 1) {
+            // 双车道：黄色中心虚线（每格两段）
+            for (const o of [-2.0, 2.0]) {
+              if (alongX) { dummy.position.set(wx + o, y0, wz); dummy.scale.set(1.8, 1, 0.16); }
+              else { dummy.position.set(wx, y0, wz + o); dummy.scale.set(0.16, 1, 1.8); }
+              dummy.updateMatrix();
+              yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
+            }
+          } else if (t === 2) {
+            // 单行道：两侧白色边线
+            for (const lr of [-3.3, 3.3]) {
+              if (alongX) { dummy.position.set(wx, y0, wz + lr); dummy.scale.set(CELL * 0.96, 1, 0.12); }
+              else { dummy.position.set(wx + lr, y0, wz); dummy.scale.set(0.12, 1, CELL * 0.96); }
+              dummy.updateMatrix();
+              markMesh.setMatrixAt(mn++, dummy.matrix);
+            }
+          } else if (t === 3) {
+            // 六车道：双黄实线 + 4 条白色虚线（每线两段）
+            for (const off of [-0.17, 0.17]) {
+              if (alongX) { dummy.position.set(wx, y0, wz + off); dummy.scale.set(CELL * 0.96, 1, 0.13); }
+              else { dummy.position.set(wx + off, y0, wz); dummy.scale.set(0.13, 1, CELL * 0.96); }
+              dummy.updateMatrix();
+              yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
+            }
+            for (const lat of [-2.65, -1.35, 1.35, 2.65]) {
+              for (const o of [-2.0, 2.0]) {
+                if (alongX) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, 0.11); }
+                else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(0.11, 1, 1.7); }
+                dummy.updateMatrix();
+                markMesh.setMatrixAt(mn++, dummy.matrix);
+              }
+            }
+          }
+        }
+        // 单行道箭头（不要求直行，每个单行格都画）
+        if (t === 2 && an < N * N) {
+          const d = oneWayDir(s, x, z);
+          dummy.position.set(wx, 0.325, wz);
+          dummy.rotation.set(0, Math.atan2(-d[0], -d[1]), 0);
+          dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
-          markMesh.setMatrixAt(m++, dummy.matrix);
+          arrowMesh.setMatrixAt(an++, dummy.matrix);
+          dummy.rotation.set(0, 0, 0);
         }
 
         // 路口斑马线
-        const isJunction = (w || e) && (up || dn);
+        const isJunction = (w || e) && (up || dn2);
         if (isJunction) {
-          const arms = [[1, 0, e], [-1, 0, w], [0, 1, dn], [0, -1, up]];
+          const arms = [[1, 0, e], [-1, 0, w], [0, 1, dn2], [0, -1, up]];
           const off = CELL / 2 - 1.5;
           for (const [dx, dz, has] of arms) {
             if (!has) continue;
             for (let k = 0; k < 6 && zn < MAX_ZEBRA; k++) {
               const lat = -2.0 + k * 0.8;
               if (dx !== 0) {
-                dummy.position.set(wx + dx * off, 0.322, wz + lat);
+                dummy.position.set(wx + dx * off, 0.325, wz + lat);
                 dummy.scale.set(1.7, 1, 0.42);
               } else {
-                dummy.position.set(wx + lat, 0.322, wz + dz * off);
+                dummy.position.set(wx + lat, 0.325, wz + dz * off);
                 dummy.scale.set(0.42, 1, 1.7);
               }
               dummy.updateMatrix();
@@ -613,10 +720,70 @@ export function createView(container) {
         }
       }
     }
-    roadMesh.count = n; roadMesh.instanceMatrix.needsUpdate = true;
+
+    // ---- 高架桥 ----
+    for (const [x, z] of elevCells) {
+      const [wx, wz] = cellToWorld(x, z);
+      const w = isElev(x - 1, z), e = isElev(x + 1, z), up = isElev(x, z - 1), dn2 = isElev(x, z + 1);
+      const straightEW = (w || e) && !(up || dn2);
+      const straightNS = (up || dn2) && !(w || e);
+      const hx = straightEW ? CELL / 2 + 0.35 : straightNS ? 3.5 : CELL / 2 + 0.45;
+      const hz = straightNS ? CELL / 2 + 0.35 : straightEW ? 3.5 : CELL / 2 + 0.45;
+
+      // 桥面
+      dummy.position.set(wx, ELEVATED_Y - 0.275, wz);
+      dummy.scale.set(hx * 2, 1, hz * 2);
+      dummy.updateMatrix();
+      deckMesh.setMatrixAt(dn++, dummy.matrix);
+
+      // 护栏：没有高架邻居的一侧封起来
+      if (!up && rn < MAX_RAILS) { dummy.position.set(wx, ELEVATED_Y + 0.45, wz - hz + 0.13); dummy.scale.set(hx * 2, 0.9, 0.26); dummy.updateMatrix(); railMesh.setMatrixAt(rn++, dummy.matrix); }
+      if (!dn2 && rn < MAX_RAILS) { dummy.position.set(wx, ELEVATED_Y + 0.45, wz + hz - 0.13); dummy.scale.set(hx * 2, 0.9, 0.26); dummy.updateMatrix(); railMesh.setMatrixAt(rn++, dummy.matrix); }
+      if (!w && rn < MAX_RAILS) { dummy.position.set(wx - hx + 0.13, ELEVATED_Y + 0.45, wz); dummy.scale.set(0.26, 0.9, hz * 2); dummy.updateMatrix(); railMesh.setMatrixAt(rn++, dummy.matrix); }
+      if (!e && rn < MAX_RAILS) { dummy.position.set(wx + hx - 0.13, ELEVATED_Y + 0.45, wz); dummy.scale.set(0.26, 0.9, hz * 2); dummy.updateMatrix(); railMesh.setMatrixAt(rn++, dummy.matrix); }
+
+      // 桥墩：立柱从地底/水底一直伸到桥面下的盖梁
+      const colTop = ELEVATED_Y - 0.55 - 0.5; // 盖梁底面
+      const colH = colTop + 2.6;              // 向下埋 2.6m（跨河时伸进水里）
+      dummy.position.set(wx, colTop - colH / 2, wz);
+      dummy.scale.set(1.35, colH, 1.35);
+      dummy.updateMatrix();
+      pierMesh.setMatrixAt(pn++, dummy.matrix);
+      dummy.position.set(wx, colTop + 0.25, wz);
+      if (straightNS) dummy.scale.set(6.4, 0.5, 1.5);
+      else dummy.scale.set(1.5, 0.5, 6.4);
+      dummy.updateMatrix();
+      pierMesh.setMatrixAt(pn++, dummy.matrix);
+
+      // 桥面标线：双黄中线 + 两侧白色虚线
+      if (straightEW || straightNS) {
+        const y0 = ELEVATED_Y + 0.015;
+        for (const off of [-0.17, 0.17]) {
+          if (straightEW) { dummy.position.set(wx, y0, wz + off); dummy.scale.set(CELL * 0.96, 1, 0.13); }
+          else { dummy.position.set(wx + off, y0, wz); dummy.scale.set(0.13, 1, CELL * 0.96); }
+          dummy.updateMatrix();
+          yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
+        }
+        for (const lat of [-2.3, 2.3]) {
+          for (const o of [-2.0, 2.0]) {
+            if (straightEW) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, 0.11); }
+            else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(0.11, 1, 1.7); }
+            dummy.updateMatrix();
+            markMesh.setMatrixAt(mn++, dummy.matrix);
+          }
+        }
+      }
+    }
+
+    roadMesh.count = nRoad; roadMesh.instanceMatrix.needsUpdate = true;
     walkMesh.count = wn; walkMesh.instanceMatrix.needsUpdate = true;
-    markMesh.count = m; markMesh.instanceMatrix.needsUpdate = true;
+    markMesh.count = mn; markMesh.instanceMatrix.needsUpdate = true;
+    yellowMarkMesh.count = yn; yellowMarkMesh.instanceMatrix.needsUpdate = true;
     zebraMesh.count = zn; zebraMesh.instanceMatrix.needsUpdate = true;
+    arrowMesh.count = an; arrowMesh.instanceMatrix.needsUpdate = true;
+    deckMesh.count = dn; deckMesh.instanceMatrix.needsUpdate = true;
+    railMesh.count = rn; railMesh.instanceMatrix.needsUpdate = true;
+    pierMesh.count = pn; pierMesh.instanceMatrix.needsUpdate = true;
     lampPole.count = ln; lampPole.instanceMatrix.needsUpdate = true;
     lampHead.count = ln; lampHead.instanceMatrix.needsUpdate = true;
   }
@@ -627,18 +794,23 @@ export function createView(container) {
     const counts = { 1: 0, 2: 0, 3: 0 };
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
-        const t = s.zones[idx(x, z)];
-        if (!t) continue;
+        const code = s.zones[idx(x, z)];
+        if (!code || s.bGrid[idx(x, z)] >= 0) continue; // 已长出建筑的格子不再显示规划色块
+        const t = codeType(code);
+        const dens = codeDens(code);
         const [wx, wz] = cellToWorld(x, z);
         dummy.position.set(wx, 0.05 + t * 0.01, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        zoneMeshes[t].setMatrixAt(counts[t]++, dummy.matrix);
+        const k = counts[t]++;
+        zoneMeshes[t].setMatrixAt(k, dummy.matrix);
+        zoneMeshes[t].setColorAt(k, tmpColor.copy(zoneBase[t]).multiplyScalar(0.8 + dens * 0.2));
       }
     }
     for (const t of [1, 2, 3]) {
       zoneMeshes[t].count = counts[t];
       zoneMeshes[t].instanceMatrix.needsUpdate = true;
+      if (zoneMeshes[t].instanceColor) zoneMeshes[t].instanceColor.needsUpdate = true;
     }
   }
 
@@ -654,29 +826,31 @@ export function createView(container) {
       bTops[k] = 10;
       const grid = matrixGrid[b.type] && matrixGrid[b.type][b.level - 1];
       if (!grid) continue;
-      const vi = Math.floor(hashRnd(b.seed, 51) * 3) % 3;
-      const entry = grid[vi];
+      const vi = Math.floor(hashRnd(b.seed, 51) * BUILDING_VARIANTS) % BUILDING_VARIANTS;
+      const entry = grid[vi % grid.length];
       if (entry.n >= VARIANT_CAP) continue;
+      const dens = b.dens || 1;
+      const scale = (DENS_INFO[dens] || DENS_INFO[1]).scale;
       const [cx, cz] = cellToWorld(b.x, b.z);
       const jx = (hashRnd(b.seed, 1) - 0.5) * 0.5;
       const jz = (hashRnd(b.seed, 2) - 0.5) * 0.5;
       const rot = Math.floor(hashRnd(b.seed, 8) * 4) * (Math.PI / 2);
       dummy.position.set(cx + jx, 0.0, cz + jz);
       dummy.rotation.set(0, rot, 0);
-      dummy.scale.set(1, 1, 1);
+      dummy.scale.setScalar(scale);
       dummy.updateMatrix();
       entry.wall.setMatrixAt(entry.n, dummy.matrix);
       entry.trim.setMatrixAt(entry.n, dummy.matrix);
       entry.n++;
-      bTops[k] = entry.h + 2.2;
+      bTops[k] = entry.h * scale + 2.2;
       if (padN < MAX_PADS) {
         dummy.position.set(cx + jx, 0.03, cz + jz);
-        dummy.scale.set(entry.w + 1.1, 1, entry.d + 1.1);
+        dummy.scale.set((entry.w + 1.1) * scale, 1, (entry.d + 1.1) * scale);
         dummy.updateMatrix();
         padMesh.setMatrixAt(padN++, dummy.matrix);
       }
     }
-    // 电厂 / 水站脚下的大块水泥地
+    // 厂站 / 设施脚下的大块水泥地
     dummy.rotation.set(0, 0, 0);
     for (const p of (s.plants || [])) {
       if (padN >= MAX_PADS) break;
@@ -700,92 +874,145 @@ export function createView(container) {
   // ---------------- 公共设施摆放 ----------------
   const PLANT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   function syncUtilities(s) {
-    let np = 0, nw = 0;
+    for (const sp of Object.keys(utilMeshes)) utilMeshes[sp].count = 0;
+    const counts = {};
     for (const p of (s.plants || [])) {
+      const mesh = utilMeshes[p.spec];
+      const spec = PLANT_SPECS[p.spec];
+      if (!mesh || !spec) continue;
       const [cx, cz] = cellToWorld(p.x, p.z);
-      // 朝向：电厂正面朝旁边的道路，水站正面朝河
+      // 朝向：取水/排污类设施正面朝河，其余正面朝旁边的道路
       let fx = 0, fz = 1;
-      if (p.kind === 'water') {
+      if (spec.needRiver) {
         fx = riverCenter(cz) > cx ? 1 : -1; fz = 0;
       } else {
         for (const [dx, dz] of PLANT_DIRS) {
           const nx = p.x + dx, nz = p.z + dz;
-          if (inBounds(nx, nz) && s.roads[idx(nx, nz)] === 1) { fx = dx; fz = dz; break; }
+          if (inBounds(nx, nz) && s.roads[idx(nx, nz)] > 0 && s.roads[idx(nx, nz)] < 4) { fx = dx; fz = dz; break; }
         }
       }
       dummy.position.set(cx, 0, cz);
       dummy.rotation.set(0, Math.atan2(fx, fz), 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      if (p.kind === 'power') { if (np < MAX_PLANTS) powerMesh.setMatrixAt(np++, dummy.matrix); }
-      else if (nw < MAX_PLANTS) waterMesh.setMatrixAt(nw++, dummy.matrix);
+      const c = counts[p.spec] || 0;
+      if (c < MAX_PLANTS) { mesh.setMatrixAt(c, dummy.matrix); counts[p.spec] = c + 1; }
     }
-    powerMesh.count = np; powerMesh.instanceMatrix.needsUpdate = true;
-    waterMesh.count = nw; waterMesh.instanceMatrix.needsUpdate = true;
+    for (const sp of Object.keys(utilMeshes)) {
+      const m = utilMeshes[sp];
+      m.count = counts[sp] || 0;
+      m.instanceMatrix.needsUpdate = true;
+    }
     dummy.rotation.set(0, 0, 0);
   }
 
-  // ---------------- 缺电/缺水提示图标 ----------------
+  // ---------------- 缺电/缺水/缺污水/缺垃圾 提示图标 ----------------
   function updateIcons(s, t) {
-    let np = 0, nw = 0;
+    const counts = { power: 0, water: 0, sewage: 0, garbage: 0 };
+    tmpRight.setFromMatrixColumn(camera.matrixWorld, 0);
+    tmpRight.y = 0;
+    if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0);
+    tmpRight.normalize();
+    const rx = tmpRight.x, rz = tmpRight.z;
     const bs = s.buildings;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
-      const noP = b.powered === false, noW = b.watered === false;
-      if (!noP && !noW) continue;
+      const miss = [];
+      if (b.powered === false) miss.push('power');
+      if (b.watered === false) miss.push('water');
+      if (b.sewered === false) miss.push('sewage');
+      if (b.garbage === false) miss.push('garbage');
+      if (!miss.length) continue;
       const [wx, wz] = cellToWorld(b.x, b.z);
       const top = (bTops[k] || 10) + Math.sin(t * 3 + k) * 0.35;
-      const off = noP && noW ? 1.9 : 0;
-      if (noP && np < MAX_ICONS) {
-        dummy.position.set(wx - off, top, wz);
+      const sc = miss.length > 2 ? 0.8 : 1;
+      for (let j = 0; j < miss.length; j++) {
+        const kind = miss[j];
+        const m = iconMeshes[kind];
+        const c = counts[kind];
+        if (c >= MAX_ICONS) continue;
+        const off = (j - (miss.length - 1) / 2) * 2.0;
+        dummy.position.set(wx + rx * off, top, wz + rz * off);
         dummy.quaternion.copy(camera.quaternion);
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.setScalar(sc);
         dummy.updateMatrix();
-        iconPower.setMatrixAt(np++, dummy.matrix);
-      }
-      if (noW && nw < MAX_ICONS) {
-        dummy.position.set(wx + off, top, wz);
-        dummy.quaternion.copy(camera.quaternion);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        iconWater.setMatrixAt(nw++, dummy.matrix);
+        m.setMatrixAt(c, dummy.matrix);
+        counts[kind] = c + 1;
       }
     }
-    iconPower.count = np; iconPower.instanceMatrix.needsUpdate = true;
-    iconWater.count = nw; iconWater.instanceMatrix.needsUpdate = true;
+    for (const kind of iconKinds) {
+      const m = iconMeshes[kind];
+      m.count = counts[kind];
+      m.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ---------------- 树木 ----------------
   function syncTrees(s) {
     dummy.rotation.set(0, 0, 0);
-    let n = 0;
-    for (let z = 0; z < N && n < MAXTREES; z++) {
-      for (let x = 0; x < N && n < MAXTREES; x++) {
+    let nT = 0, nP = 0;
+    for (let z = 0; z < N && nT + nP < MAXTREES; z++) {
+      for (let x = 0; x < N && nT + nP < MAXTREES; x++) {
         const i = idx(x, z);
         if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
-        if (hashRnd(i, 777) > 0.05) continue;
+        const rPick = hashRnd(i, 777);
+        if (rPick > 0.06) continue;
         const [wx, wz] = cellToWorld(x, z);
-        const ox = (hashRnd(i, 778) - 0.5) * 5.2, oz = (hashRnd(i, 779) - 0.5) * 5.2;
+        const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
         if (riverDepth(wx + ox, wz + oz) > 0.0) continue; // 河岸和河里不长树
-        const sc = 0.75 + hashRnd(i, 780) * 0.65;
+        const sc = 0.72 + hashRnd(i, 780) * 0.7;
         dummy.position.set(wx + ox, 0, wz + oz);
         dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
         dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
         dummy.updateMatrix();
-        treeMesh.setMatrixAt(n++, dummy.matrix);
+        const isPine = hashRnd(i, 783) < 0.38;
+        const tint = TREE_TINTS[Math.floor(hashRnd(i, 784) * TREE_TINTS.length)];
+        if (isPine) {
+          pineMesh.setMatrixAt(nP, dummy.matrix);
+          pineMesh.setColorAt(nP, tmpColor.setHex(tint).lerp(new THREE.Color(0xffffff), 0.35));
+          nP++;
+        } else {
+          treeMesh.setMatrixAt(nT, dummy.matrix);
+          treeMesh.setColorAt(nT, tmpColor.setHex(tint));
+          nT++;
+        }
       }
     }
-    treeMesh.count = n;
-    treeMesh.instanceMatrix.needsUpdate = true;
+    treeMesh.count = nT; treeMesh.instanceMatrix.needsUpdate = true;
+    if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
+    pineMesh.count = nP; pineMesh.instanceMatrix.needsUpdate = true;
+    if (pineMesh.instanceColor) pineMesh.instanceColor.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
   }
 
   // ---------------- 车辆 ----------------
+  const isGroundT = (t) => t >= 1 && t <= 3;
+  function oneWayDir(s, x, z) {
+    // 单行道方向：横向优先向东，否则向南（保证整条直路箭头一致）
+    const has = (dx, dz) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] > 0;
+    if (has(1, 0) || has(-1, 0)) return [1, 0];
+    if (has(0, 1) || has(0, -1)) return [0, 1];
+    return [1, 0];
+  }
+  function canEnter(s, nx, nz, dx, dz) {
+    if (!inBounds(nx, nz)) return false;
+    const t = s.roads[idx(nx, nz)];
+    if (t === 0) return false;
+    if (t === 2) { const d = oneWayDir(s, nx, nz); if (d[0] !== dx || d[1] !== dz) return false; }
+    return true;
+  }
+  function carY(s, x, z) { return s.roads[idx(x, z)] === 4 ? ELEVATED_Y : 0.3; }
+
   function spawnCar(s) {
-    if (!roadCells.length) return null;
-    const ci = roadCells[(Math.random() * roadCells.length) | 0];
+    if (!carCells.length) return null;
+    const ci = carCells[(Math.random() * carCells.length) | 0];
     const x = ci % N, z = (ci / N) | 0;
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] === 1);
+    const curT = s.roads[ci];
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => canEnter(s, x + dx, z + dz, dx, dz));
+    if (curT === 2) {
+      const d = oneWayDir(s, x, z);
+      dirs = dirs.filter(([dx, dz]) => dx === d[0] && dz === d[1]);
+    }
     if (!dirs.length) return null;
     const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
     return {
@@ -808,13 +1035,18 @@ export function createView(container) {
 
   function pickNext(car, s) {
     const { tx, tz, fx, fz } = car;
+    if (!inBounds(tx, tz)) return null;
+    const curT = s.roads[idx(tx, tz)];
+    if (curT === 0) return null;
     const pdx = tx - fx, pdz = tz - fz;
+    const forced = curT === 2 ? oneWayDir(s, tx, tz) : null;
     const opts = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nx = tx + dx, nz = tz + dz;
       if (!inBounds(nx, nz)) continue;
       if (nx === fx && nz === fz) continue;
-      if (s.roads[idx(nx, nz)] !== 1) continue;
+      if (!canEnter(s, nx, nz, dx, dz)) continue;
+      if (forced && (dx !== forced[0] || dz !== forced[1])) continue;
       let weight = 1;
       if (dx === pdx && dz === pdz) weight = 4;
       else if (dx === -pdz && dz === pdx) weight = 1.5;
@@ -827,7 +1059,7 @@ export function createView(container) {
       for (const o of opts) { r -= o.weight; if (r <= 0) return [o.nx, o.nz]; }
       return [opts[0].nx, opts[0].nz];
     }
-    if (s.roads[idx(fx, fz)] === 1) return [fx, fz];
+    if (s.roads[idx(fx, fz)] > 0) return [fx, fz];
     return null;
   }
 
@@ -836,8 +1068,9 @@ export function createView(container) {
     let write = 0;
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
-      if (s.roads[idx(c.tx, c.tz)] !== 1 || s.roads[idx(c.fx, c.fz)] !== 1) continue;
-      c.t += dt * mult * c.v * 1.15;
+      if (!inBounds(c.tx, c.tz) || !inBounds(c.fx, c.fz) || s.roads[idx(c.tx, c.tz)] === 0 || s.roads[idx(c.fx, c.fz)] === 0) continue;
+      const ri = ROAD_INFO[s.roads[idx(c.fx, c.fz)]];
+      c.t += dt * mult * c.v * 1.15 * (ri ? ri.speed : 1);
       let hop = 0;
       while (c.t >= 1 && hop++ < 4) {
         c.t -= 1;
@@ -856,7 +1089,8 @@ export function createView(container) {
       const c = cars[k];
       const [ax, az] = cellToWorld(c.fx, c.fz);
       const [bx, bz] = cellToWorld(c.tx, c.tz);
-      dummy.position.set(ax + (bx - ax) * c.t, 0.3, az + (bz - az) * c.t);
+      const ya = carY(s, c.fx, c.fz), yb = carY(s, c.tx, c.tz);
+      dummy.position.set(ax + (bx - ax) * c.t, ya + (yb - ya) * c.t, az + (bz - az) * c.t);
       dummy.rotation.set(0, Math.atan2(bx - ax, bz - az), 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -874,19 +1108,19 @@ export function createView(container) {
 
   // ---------------- 行人更新 ----------------
   function spawnPed(s) {
-    if (!roadCells.length) return null;
-    const ci = roadCells[(Math.random() * roadCells.length) | 0];
+    if (!pedCells.length) return null;
+    const ci = pedCells[(Math.random() * pedCells.length) | 0];
     const x = ci % N, z = (ci / N) | 0;
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] === 1);
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => inBounds(x + dx, z + dz) && isGroundT(s.roads[idx(x + dx, z + dz)]));
     if (!dirs.length) return null;
     const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
     const [rx, rz] = rightOf(dx, dz);
     return {
       fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
-      rx, rz, // 上一段行进方向的右侧向量（转弯过渡用）
-      v: 0.2 + Math.random() * 0.13, // 格/秒 ≈ 1.6–2.6 m/s
+      rx, rz,
+      v: 0.2 + Math.random() * 0.13,
       phase: Math.random() * Math.PI * 2,
-      sc: 0.9 + Math.random() * 0.2, // 身高差异
+      sc: 0.9 + Math.random() * 0.2,
       shirt: PED_SHIRT[(Math.random() * PED_SHIRT.length) | 0],
       pants: PED_PANTS[(Math.random() * PED_PANTS.length) | 0],
       skin: PED_SKIN[(Math.random() * PED_SKIN.length) | 0],
@@ -894,7 +1128,6 @@ export function createView(container) {
   }
 
   function syncPedPopulation(s) {
-    // 行人数量随人口/岗位增长，同时受道路长度限制；没有居民时街上是空的
     const people = s.pop + s.jobsFilled * 0.6;
     const target = Math.min(MAXPEDS, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
     let guard = 0;
@@ -913,20 +1146,19 @@ export function createView(container) {
       const nx = p.tx + dx, nz = p.tz + dz;
       if (!inBounds(nx, nz)) continue;
       if (nx === p.fx && nz === p.fz) continue;
-      if (s.roads[idx(nx, nz)] !== 1) continue;
+      if (!isGroundT(s.roads[idx(nx, nz)])) continue;
       opts.push([nx, nz, dx === pdx && dz === pdz ? 5 : 1]);
     }
-    if (!opts.length) return s.roads[idx(p.fx, p.fz)] === 1 ? [p.fx, p.fz] : null; // 死胡同原路返回
+    if (!opts.length) return isGroundT(s.roads[idx(p.fx, p.fz)]) ? [p.fx, p.fz] : null;
     let total = 0; for (const o of opts) total += o[2];
     let r = Math.random() * total;
     for (const o of opts) { r -= o[2]; if (r <= 0) return [o[0], o[1]]; }
     return [opts[0][0], opts[0][1]];
   }
 
-  // 当前格沿 lateral 方向那一侧有没有人行道：有则站在 0.42 高的路缘上，否则站在路面（0.31）
   function pedSideY(s, x, z, rx, rz) {
     const nx = x + rx, nz = z + rz;
-    return inBounds(nx, nz) && s.roads[idx(nx, nz)] === 1 ? 0.31 : 0.42;
+    return inBounds(nx, nz) && isGroundT(s.roads[idx(nx, nz)]) ? 0.31 : 0.42;
   }
 
   function updatePeds(dt, s) {
@@ -934,10 +1166,10 @@ export function createView(container) {
     let write = 0;
     for (let k = 0; k < peds.length; k++) {
       const p = peds[k];
-      if (s.roads[idx(p.tx, p.tz)] !== 1 || s.roads[idx(p.fx, p.fz)] !== 1) continue;
+      if (!isGroundT(s.roads[idx(p.tx, p.tz)]) || !isGroundT(s.roads[idx(p.fx, p.fz)])) continue;
       const adv = dt * mult * p.v;
       p.t += adv;
-      p.phase += adv * 34; // 约每 1.5m 一个步态周期
+      p.phase += adv * 34;
       let hop = 0;
       while (p.t >= 1 && hop++ < 4) {
         p.t -= 1;
@@ -959,7 +1191,6 @@ export function createView(container) {
       const p = peds[k];
       const dx = p.tx - p.fx, dz = p.tz - p.fz;
       const [rxT, rzT] = rightOf(dx, dz);
-      // 刚转弯的一段路：横向位置从上一段的右侧平滑过渡到新方向的右侧
       let bl = 1 - Math.min(1, (p.t * CELL) / PED_BLEND);
       bl = bl * bl * (3 - 2 * bl);
       const [ax, az] = cellToWorld(p.fx, p.fz);
@@ -1035,7 +1266,6 @@ export function createView(container) {
   }
 
   function updateEnv(s, dt) {
-    // 昼夜循环：120 个游戏日 = 一个完整昼夜（1x 速度下约 84 秒），从上午 9 点左右开始
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
     const hour = frac * 24;
@@ -1065,21 +1295,18 @@ export function createView(container) {
     u.sunGlow.value.copy(cA);
     u.nightMix.value = 1 - day;
 
-    // 雾 = 地平线颜色
     scene.fog.color.copy(u.horizonColor.value);
 
     // 夜景：亮灯窗户 + 路灯 + 泛光
-    for (const m of wallMats) m.emissiveIntensity = lampF * 2.6;
+    for (const m of wallMats) m.emissiveIntensity = lampF * 1.15;
     lampHeadMat.emissiveIntensity = lampF * 4.5 + 0.04;
-    bloom.strength = 0.2 + lampF * 0.55;
+    bloom.strength = 0.2 + lampF * 0.3;
     scene.environmentIntensity = 0.22 + 0.78 * day;
     waterMat.color.copy(mixPal('water', day, dusk, cA));
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
-    // 河面：颜色随昼夜变化，法线贴图滚动模拟流水
     riverMat.color.copy(mixPal('river', day, dusk, cA));
     riverMat.envMapIntensity = 0.4 + 0.7 * day;
     if (dt) waterNormal.offset.y -= dt * 0.16;
-    // 缺电 / 缺水提示图标
     updateIcons(s, performance.now() / 1000);
   }
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp } from './core/config.js';
+import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, PLANT_KINDS, zoneCode, ECO, codeType } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
 import { simStep, advanceDays } from './core/sim.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData } from './core/save.js';
@@ -7,20 +7,30 @@ import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
 
 const view = createView(document.getElementById('viewport'));
-const hud = createHud();
+const hud = createHud({
+  onTax: (k, d) => {
+    state.taxes[k] = clamp(state.taxes[k] + d, 0, ECO.maxTax);
+    hud.update(state, tool);
+  },
+});
 const canvas = view.renderer.domElement;
 
 let state = createState();
 let tool = 'none';
+let lastEventShown = -1;
 // 调试入口：控制台可用 __skylines.state 查看/修改游戏状态
 window.__skylines = {
   get state() { return state; }, view, advanceDays: (n) => advanceDays(state, n),
-  // 调试用：按格子坐标直接调用游戏操作
-  buildRoad: (x, z) => buildRoad(state, x, z),
-  zoneAt: (x, z, t) => zoneAt(state, x, z, t),
-  placePlant: (x, z, kind) => placePlant(state, x, z, kind),
+  buildRoad: (x, z, t = 1) => buildRoad(state, x, z, t),
+  zoneAt: (x, z, t, d = 0) => zoneAt(state, x, z, zoneCode(t, d)),
+  placePlant: (x, z, spec) => placePlant(state, x, z, spec),
   bulldozeAt: (x, z) => bulldozeAt(state, x, z),
 };
+
+// 各工具的二级选项（道路等级 / 密度 / 设施种类）
+const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1' };
+const dens = { 1: 0, 2: 0, 3: 0 }; // 住宅/商业/工业各自选中的密度
+
 let painting = false;
 let lastPaintKey = '';
 let lastPaintCell = null;
@@ -60,8 +70,54 @@ const TOOL_COLOR = {
   bulldoze: 0xf44336,
   power: 0xffd23f,
   water: 0x35c4f0,
+  service: 0x7ddc7a,
 };
-const isPlantTool = (t) => t === 'power' || t === 'water';
+const isPlantTool = (t) => t === 'power' || t === 'water' || t === 'service';
+
+const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫' };
+const fmtMoney = (v) => (v >= 10000 ? `¥${+(v / 10000).toFixed(1)}万` : `¥${v}`);
+
+// ---------- 二级选项栏 ----------
+function subItems() {
+  const items = [];
+  if (tool === 'road') {
+    for (const k of [1, 2, 3, 4]) {
+      const r = ROAD_INFO[k];
+      const ic = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉' }[k];
+      items.push({ key: k, icon: ic, label: r.name, sub: `¥${r.cost}`, active: opt.road === k });
+    }
+  } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3') {
+    const t = Number(tool.slice(4));
+    for (let dd = 0; dd < 3; dd++) {
+      items.push({ key: dd, icon: dd === 0 ? '▫️' : dd === 1 ? '◽' : '⬜', label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd });
+    }
+  } else if (tool === 'power' || tool === 'water' || tool === 'service') {
+    const specs = Object.keys(PLANT_SPECS).filter((sp) => {
+      const k = PLANT_SPECS[sp].kind;
+      if (tool === 'power') return k === 'power';
+      if (tool === 'water') return k === 'water';
+      return k !== 'power' && k !== 'water';
+    });
+    for (const sp of specs) {
+      const def = PLANT_SPECS[sp];
+      const capTxt = def.kind === 'power' ? `${def.cap}MW` : def.kind === 'water' || def.kind === 'sewage' ? `${def.cap}m³` : def.kind === 'garbage' ? `${def.cap}吨` : `覆盖${def.radius}格`;
+      items.push({ key: sp, icon: SERVICE_ICON[def.kind] || def.icon, label: def.name, sub: `${fmtMoney(def.cost)} · ${capTxt}`, active: opt[tool] === sp });
+    }
+  }
+  return items;
+}
+
+function refreshSubbar() {
+  hud.renderSubbar(subItems(), (key) => {
+    if ((tool === 'zone1' || tool === 'zone2' || tool === 'zone3') && typeof key === 'number') {
+      dens[Number(tool.slice(4))] = key;
+    } else {
+      opt[tool] = key;
+    }
+    hud.update(state, tool);
+    refreshSubbar();
+  });
+}
 
 // ---------- 工具 ----------
 function setTool(t) {
@@ -70,18 +126,22 @@ function setTool(t) {
   // 视角工具下允许左键拖动旋转镜头；选中建造工具时左键留给建造
   view.controls.mouseButtons.LEFT = t === 'none' ? THREE.MOUSE.ROTATE : null;
   hud.update(state, tool);
+  refreshSubbar();
 }
 view.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
 
+function currentRoadType() { return opt.road; }
+
 function applyToolAt(x, z) {
   let err = null;
-  if (tool === 'road') err = buildRoad(state, x, z);
-  else if (tool === 'zone1') err = zoneAt(state, x, z, ZONE_R);
-  else if (tool === 'zone2') err = zoneAt(state, x, z, ZONE_C);
-  else if (tool === 'zone3') err = zoneAt(state, x, z, ZONE_I);
+  if (tool === 'road') err = buildRoad(state, x, z, currentRoadType());
+  else if (tool === 'zone1') err = zoneAt(state, x, z, zoneCode(ZONE_R, dens[1]));
+  else if (tool === 'zone2') err = zoneAt(state, x, z, zoneCode(ZONE_C, dens[2]));
+  else if (tool === 'zone3') err = zoneAt(state, x, z, zoneCode(ZONE_I, dens[3]));
   else if (tool === 'bulldoze') bulldozeAt(state, x, z);
-  else if (tool === 'power') err = placePlant(state, x, z, 'power');
-  else if (tool === 'water') err = placePlant(state, x, z, 'water');
+  else if (tool === 'power') err = placePlant(state, x, z, opt.power);
+  else if (tool === 'water') err = placePlant(state, x, z, opt.water);
+  else if (tool === 'service') err = placePlant(state, x, z, opt.service);
   if (err) hud.toast(err);
 }
 
@@ -92,7 +152,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || tool === 'none') return;
   const cell = view.pickCell(e.clientX, e.clientY);
   if (!cell) return;
-  painting = !isPlantTool(tool); // 电厂/水站只单击放置一座，不随拖动连建
+  painting = !isPlantTool(tool); // 厂站/设施只单击放置一座，不随拖动连建
   lastPaintKey = cell[0] + ',' + cell[1];
   lastPaintCell = cell;
   applyToolAt(cell[0], cell[1]);
@@ -142,6 +202,7 @@ document.getElementById('btn-save').addEventListener('click', (e) => {
 document.getElementById('btn-load').addEventListener('click', (e) => {
   if (loadLocal(state)) {
     view.resetCars();
+    lastEventShown = -1;
     hud.toast('已读取存档');
   } else {
     hud.toast(hasLocal() ? '读取失败：存档损坏' : '没有找到本地存档');
@@ -163,6 +224,7 @@ fileInput.addEventListener('change', async () => {
     const text = await f.text();
     applyData(state, JSON.parse(text));
     view.resetCars();
+    lastEventShown = -1;
     hud.toast('导入成功');
   } catch (err) {
     hud.toast('导入失败：文件不是有效的存档');
@@ -175,6 +237,7 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   if (!window.confirm('确定要重新开始吗？当前进度不会自动保留（建议先导出）。')) return;
   state = createState();
   view.resetCars();
+  lastEventShown = -1;
   hud.toast('新的城市开始了');
   hud.update(state, tool);
 });
@@ -249,6 +312,11 @@ function frame() {
   view.controls.update();
   view.updateEnv(state, dt);
   view.render();
+
+  if (state.lastEvent && state.lastEvent.day !== lastEventShown) {
+    lastEventShown = state.lastEvent.day;
+    hud.toast(state.lastEvent.text, 3200);
+  }
 
   hudAcc += dt;
   if (hudAcc >= 0.15) { hudAcc = 0; hud.update(state, tool); }

@@ -1,4 +1,4 @@
-import { N, isBankCell } from './config.js';
+import { N, isBankCell, PLANT_SPECS, ECO, clamp } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
 
 const KEY = 'skylines-web-autosave-v1';
@@ -9,7 +9,8 @@ export function serialize(s) {
     roads: Array.from(s.roads),
     zones: Array.from(s.zones),
     buildings: s.buildings.map((b) => ({ ...b })),
-    plants: (s.plants || []).map((p) => ({ ...p })),
+    plants: (s.plants || []).map((p) => ({ x: p.x, z: p.z, spec: p.spec })),
+    taxes: { ...s.taxes },
     money: s.money,
     day: s.day,
     pop: s.pop,
@@ -21,26 +22,42 @@ export function serialize(s) {
   };
 }
 
+function normPlant(p) {
+  if (!p || !Number.isInteger(p.x) || !Number.isInteger(p.z)) return null;
+  // 旧版存档：{kind:'power'|'water'} → 换成对应的 1 级设施 spec
+  let spec = p.spec;
+  if (!spec) spec = p.kind === 'power' ? 'power1' : p.kind === 'water' ? 'water1' : null;
+  if (!spec || !PLANT_SPECS[spec]) return null;
+  return { x: p.x, z: p.z, spec };
+}
+
 export function applyData(s, data) {
   if (!data || data.v !== 1) throw new Error('存档格式不兼容');
   if (!Array.isArray(data.roads) || data.roads.length !== N * N) throw new Error('道路数据损坏');
-  s.roads.set(data.roads);
-  s.zones.set(data.zones);
-  s.buildings = (data.buildings || []).map((b) => ({ ...b }));
-  s.plants = (data.plants || [])
-    .filter((p) => p && Number.isInteger(p.x) && Number.isInteger(p.z) && (p.kind === 'power' || p.kind === 'water'))
-    .map((p) => ({ x: p.x, z: p.z, kind: p.kind }));
-  // 旧存档里可能有格子落在新增的河道上：清掉那里的路/规划/建筑/设施
+  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 4 ? v : 0));
+  s.roads.set(roads);
+  s.zones.set(Uint8Array.from(data.zones || [], (v) => (v >= 0 && v <= 9 ? v : 0)));
+  s.buildings = (data.buildings || [])
+    .filter((b) => b && Number.isInteger(b.x) && Number.isInteger(b.z))
+    .map((b) => ({ dens: 1, ...b }));
+  s.plants = (data.plants || []).map(normPlant).filter(Boolean);
+  const t = data.taxes || {};
+  s.taxes = {
+    r: clamp(Number.isFinite(t.r) ? t.r : ECO.baseTax, 0, ECO.maxTax),
+    c: clamp(Number.isFinite(t.c) ? t.c : ECO.baseTax, 0, ECO.maxTax),
+    i: clamp(Number.isFinite(t.i) ? t.i : ECO.baseTax, 0, ECO.maxTax),
+  };
+  // 河岸 / 河面上不能有普通道路、规划、建筑、设施（旧存档可能落在新增的河道上）：清掉
   for (let z = 0; z < N; z++) {
     for (let x = 0; x < N; x++) {
       if (!isBankCell(x, z)) continue;
       const i = z * N + x;
-      s.roads[i] = 0;
+      if (s.roads[i] && s.roads[i] !== 4) s.roads[i] = 0; // 高架桥允许跨河
       s.zones[i] = 0;
     }
   }
-  s.buildings = s.buildings.filter((b) => Number.isInteger(b.x) && Number.isInteger(b.z) && !isBankCell(b.x, b.z));
-  s.plants = s.plants.filter((p) => !isBankCell(p.x, p.z));
+  s.buildings = s.buildings.filter((b) => !isBankCell(b.x, b.z) && s.roads[b.z * N + b.x] < 4);
+  s.plants = s.plants.filter((p) => !isBankCell(p.x, p.z) && !s.roads[p.z * N + p.x]);
   s.money = Number(data.money) || 0;
   s.day = Number(data.day) || 0;
   s.pop = Number(data.pop) || 0;
@@ -49,6 +66,7 @@ export function applyData(s, data) {
   s.happiness = Number(data.happiness) || 75;
   s.speed = data.speed || 1;
   s.paused = !!data.paused;
+  s.lastEvent = null;
   recountRoads(s);
   rebuildBGrid(s);
   s.stats = computeStats(s);

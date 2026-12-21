@@ -20,6 +20,7 @@
     <div class="stat"><span class="label">月收支</span><span id="budget" class="value">¥0</span></div>
     <div class="stat"><span class="label">电力 MW</span><span id="power" class="value">0/0</span></div>
     <div class="stat"><span class="label">供水</span><span id="water" class="value">0/0</span></div>
+    <div class="stat"><span class="label">污水</span><span id="sewage" class="value">0/0</span></div>
   </div>
 
   <!-- 右上：时间控制 + 存档 -->
@@ -40,32 +41,41 @@
     </div>
   </div>
 
-  <!-- 右侧：RCI 需求 -->
+  <!-- 右侧：RCI 需求 + 税率 -->
   <div id="demand" class="panel">
     <div class="demand-title">需求</div>
     <div class="demand-row"><span>住宅</span><div class="bar"><i id="bar-r" class="r"></i></div><em id="val-r">0</em></div>
     <div class="demand-row"><span>商业</span><div class="bar"><i id="bar-c" class="c"></i></div><em id="val-c">0</em></div>
     <div class="demand-row"><span>工业</span><div class="bar"><i id="bar-i" class="i"></i></div><em id="val-i">0</em></div>
     <div class="demand-note">RCI 需求高时，对应区域才会长出建筑</div>
+    <div class="tax-title">税率（%）</div>
+    <div class="tax-row"><span>住宅</span><button class="taxbtn" data-tax="r" data-d="-1">−</button><em id="tax-r">9</em><button class="taxbtn" data-tax="r" data-d="1">+</button></div>
+    <div class="tax-row"><span>商业</span><button class="taxbtn" data-tax="c" data-d="-1">−</button><em id="tax-c">9</em><button class="taxbtn" data-tax="c" data-d="1">+</button></div>
+    <div class="tax-row"><span>工业</span><button class="taxbtn" data-tax="i" data-d="-1">−</button><em id="tax-i">9</em><button class="taxbtn" data-tax="i" data-d="1">+</button></div>
+    <div class="demand-note">加税收入多，但会压低需求、降低满意度</div>
   </div>
+
+  <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类） -->
+  <div id="subbar" class="panel"></div>
 
   <!-- 底部工具栏 -->
   <div id="toolbar" class="panel">
     <button class="tool active" data-tool="none"><b>🖱</b><span>视角</span></button>
-    <button class="tool" data-tool="road"><b>🛣️</b><span>道路 ¥30</span></button>
+    <button class="tool" data-tool="road"><b>🛣️</b><span>2/4/6 车道 · 高架</span></button>
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
-    <button class="tool" data-tool="power"><b>⚡</b><span>电厂 ¥2.5万</span></button>
-    <button class="tool" data-tool="water"><b>💧</b><span>水站 ¥1.2万</span></button>
+    <button class="tool" data-tool="power"><b>⚡</b><span>电力</span></button>
+    <button class="tool" data-tool="water"><b>💧</b><span>供水</span></button>
+    <button class="tool" data-tool="service"><b>🏥</b><span>市政服务</span></button>
     <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
   </div>
 
   <!-- 左下：操作提示 -->
   <div id="hint" class="panel">
     左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
-    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时（看昼夜变化）<br />
-    城市要通电、通水才能运转：⚡电厂挨着道路建，💧水站要建在河边且挨着道路；沿道路自动铺设管网，缺电/缺水的楼头上会出现图标。
+    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时<br />
+    选中工具后，工具栏上方会出现二级选项（道路等级 / 建筑密度 / 设施种类）。楼要通电、通水才住人；污水、垃圾、消防、医疗、教育覆盖越高，满意度越高。
   </div>
 
   <div id="toast"></div>

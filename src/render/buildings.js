@@ -340,19 +340,21 @@ function addBalconies(parts, rnd, w, d, floors, fh) {
   }
 }
 
+const pick = (arr, i) => arr[i % arr.length];
+
 function makeResidential(level, idx) {
   const rnd = mulberry32(1000 + level * 100 + idx);
   let w, d, floors;
   if (level === 1) {
-    w = [4.6, 5.3, 4.9][idx] + rnd() * 0.4;
-    d = [5.7, 5.1, 5.0][idx] + rnd() * 0.4;
-    floors = [2, 3, 2][idx];
+    w = pick([4.6, 5.3, 4.9, 5.6, 4.2], idx) + rnd() * 0.4;
+    d = pick([5.7, 5.1, 5.0, 5.4, 5.9], idx) + rnd() * 0.4;
+    floors = pick([2, 3, 2, 3, 2], idx);
   } else if (level === 2) {
-    w = d = [5.9, 6.2, 6.0][idx] + rnd() * 0.35;
-    floors = [6, 8, 9][idx];
+    w = d = pick([5.9, 6.2, 6.0, 6.4, 6.1], idx) + rnd() * 0.35;
+    floors = pick([6, 8, 9, 5, 11], idx);
   } else {
-    w = d = [6.4, 6.6, 6.3][idx] + rnd() * 0.35;
-    floors = [12, 15, 18][idx];
+    w = d = pick([6.4, 6.6, 6.3, 6.5, 6.2], idx) + rnd() * 0.35;
+    floors = pick([12, 15, 18, 22, 10], idx);
   }
   const fh = 3.0;
   const h = floors * fh;
@@ -404,14 +406,14 @@ function makeCommercial(level, idx) {
   const rnd = mulberry32(2000 + level * 100 + idx);
   let w, d, floors;
   if (level === 1) {
-    w = d = 5.8 + rnd() * 0.4;
-    floors = [2, 2, 3][idx];
+    w = d = pick([5.8, 5.6, 6.1, 5.9, 5.5], idx) + rnd() * 0.4;
+    floors = pick([2, 2, 3, 2, 3], idx);
   } else if (level === 2) {
-    w = d = [6.0, 6.3, 6.1][idx] + rnd() * 0.35;
-    floors = [7, 9, 10][idx];
+    w = d = pick([6.0, 6.3, 6.1, 6.4, 6.2], idx) + rnd() * 0.35;
+    floors = pick([7, 9, 10, 6, 12], idx);
   } else {
-    w = d = [6.6, 6.8, 6.5][idx] + rnd() * 0.35;
-    floors = [15, 20, 24][idx];
+    w = d = pick([6.6, 6.8, 6.5, 6.7, 6.4], idx) + rnd() * 0.35;
+    floors = pick([15, 20, 24, 12, 28], idx);
   }
   const fh = level === 1 ? 3.4 : 3.5;
   const h = floors * fh;
@@ -455,11 +457,11 @@ function makeIndustrial(level, idx) {
   const rnd = mulberry32(3000 + level * 100 + idx);
   let w, d, h;
   if (level === 1) {
-    w = d = 6.0 + rnd() * 0.4; h = 5.0 + rnd() * 1.3;
+    w = d = pick([6.0, 6.2, 5.8, 6.1, 5.9], idx) + rnd() * 0.4; h = pick([5.0, 5.6, 5.2, 6.0, 4.8], idx) + rnd() * 0.9;
   } else if (level === 2) {
-    w = d = 6.2 + rnd() * 0.4; h = 8.4 + rnd() * 2.0;
+    w = d = pick([6.2, 6.4, 6.0, 6.3, 6.1], idx) + rnd() * 0.4; h = pick([8.4, 9.2, 8.8, 10.0, 7.6], idx) + rnd() * 1.2;
   } else {
-    w = d = 6.4 + rnd() * 0.4; h = 13 + rnd() * 3.5;
+    w = d = pick([6.4, 6.6, 6.3, 6.5, 6.2], idx) + rnd() * 0.4; h = pick([13, 15, 16.5, 12, 18], idx) + rnd() * 1.6;
   }
   const tex = paintIndustrial(rnd, level * 2, 3, level);
   const wallGeo = new THREE.BoxGeometry(w, h, d);
@@ -493,11 +495,12 @@ function makeIndustrial(level, idx) {
   };
 }
 
-// 生成套件：3 类 × 3 级 × 3 变体 = 27 种建筑
+// 生成套件：3 类 × 3 级 × 5 变体 = 45 种建筑
+export const BUILDING_VARIANTS = 5;
 export function createBuildingKit() {
   const variants = { 1: [[], [], []], 2: [[], [], []], 3: [[], [], []] };
   for (let level = 1; level <= 3; level++) {
-    for (let idx = 0; idx < 3; idx++) {
+    for (let idx = 0; idx < BUILDING_VARIANTS; idx++) {
       variants[1][level - 1].push(makeResidential(level, idx));
       variants[2][level - 1].push(makeCommercial(level, idx));
       variants[3][level - 1].push(makeIndustrial(level, idx));

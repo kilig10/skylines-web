@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // ---------------------------------------------------------------------------
-// 公共设施模型：电厂（厂房 + 双烟囱 + 冷却塔）与 水站（泵房 + 两个储水罐）
-// 全部带顶点色，合并成单个几何体；正面朝 +Z
+// 公共设施模型库（14 种）：
+// 电力 3 级 / 供水 2 级 / 污水 2 级 / 垃圾 2 级 / 消防 / 医疗 2 级 / 教育 2 级
+// 全部带顶点色，合并成单个几何体；正面朝 +Z；一格约 8m × 8m
 // ---------------------------------------------------------------------------
 function colored(geo, hex) {
   if (geo.index) geo = geo.toNonIndexed();
@@ -24,52 +25,122 @@ function cyl(rTop, rBot, h, seg, x, y, z, hex, open = false) {
   g.translate(x, y, z);
   return colored(g, hex);
 }
+function sphere(r, x, y, z, hex, seg = 14, phiLen = Math.PI) {
+  const g = new THREE.SphereGeometry(r, seg, Math.max(6, seg >> 1), 0, Math.PI * 2, 0, phiLen);
+  g.translate(x, y, z);
+  return colored(g, hex);
+}
+function torus(r, tube, x, y, z, hex, rx = Math.PI / 2) {
+  const g = new THREE.TorusGeometry(r, tube, 8, 20);
+  g.rotateX(rx);
+  g.translate(x, y, z);
+  return colored(g, hex);
+}
+const pad = (hex = 0x8d8f8f) => box(7.4, 0.25, 7.4, 0, 0.125, 0, hex);
+const done = (parts) => mergeGeometries(parts, false);
 
-function makePowerPlant() {
+// 双曲线冷却塔：上细下粗，中间微鼓，开顶，塔口深色
+function coolingTower(x, z, rBot, rTop, h, bodyHex = 0xb9bec2) {
   const parts = [];
-  // 地基
-  parts.push(box(7.4, 0.25, 7.4, 0, 0.125, 0, 0x8d8f8f));
-  // 主厂房
-  parts.push(box(4.0, 3.6, 3.4, 1.4, 2.05, 0.9, 0x9aa4ae));
-  parts.push(box(4.25, 0.26, 3.65, 1.4, 3.98, 0.9, 0x565e66));
-  // 蓝色玻璃带 + 入口
-  parts.push(box(3.3, 0.55, 0.08, 1.4, 2.75, 2.62, 0x3a6d94));
-  parts.push(box(3.3, 0.35, 0.08, 1.4, 3.25, 2.62, 0x2c4a66));
-  parts.push(box(0.95, 1.7, 0.1, 0.35, 1.1, 2.62, 0x39434d));
-  // 侧面小窗
-  parts.push(box(0.08, 0.5, 2.2, 3.42, 2.75, 0.9, 0x3a6d94));
-  // 大烟囱（红白警示环）
-  parts.push(cyl(0.42, 0.62, 8.8, 12, 3.0, 4.65, -2.3, 0x8d939a));
-  parts.push(cyl(0.45, 0.45, 1.1, 12, 3.0, 8.35, -2.3, 0xd0523f));
-  parts.push(cyl(0.45, 0.45, 0.55, 12, 3.0, 7.2, -2.3, 0xe8e8e8));
-  parts.push(cyl(0.34, 0.48, 5.6, 10, 2.05, 3.05, -2.9, 0x9aa0a6));
-  parts.push(cyl(0.36, 0.36, 0.8, 10, 2.05, 5.6, -2.9, 0xd0523f));
-  // 冷却塔（双曲线轮廓：上细下粗，开顶）
-  parts.push(cyl(1.55, 1.95, 4.4, 16, -1.6, 2.45, -1.55, 0xb9bec2, true));
-  parts.push(cyl(1.9, 1.9, 0.5, 16, -1.6, 0.5, -1.55, 0x8f9499));
-  parts.push(cyl(1.85, 1.55, 0.35, 16, -1.6, 4.78, -1.55, 0xd7dbde));
-  // 塔口内壁（深色，避免看穿）
-  parts.push(cyl(1.5, 1.5, 0.1, 16, -1.6, 4.55, -1.55, 0x30343a));
-  // 变电小间与管道
+  const rMid = Math.max(rBot, rTop) * 1.02;
+  parts.push(cyl(rMid * 0.93, rBot, h * 0.5, 20, x, h * 0.25 + 0.25, z, bodyHex, true));
+  parts.push(cyl(rTop, rMid * 0.93, h * 0.5, 20, x, h * 0.75 + 0.25, z, bodyHex, true));
+  parts.push(cyl(rBot * 1.04, rBot * 1.04, 0.45, 20, x, 0.45, z, 0x8f9499));
+  parts.push(cyl(rTop + 0.06, rTop + 0.06, 0.35, 20, x, h + 0.28, z, 0xd7dbde));
+  parts.push(cyl(rTop - 0.08, rTop - 0.08, 0.12, 20, x, h + 0.1, z, 0x30343a));
+  // 人字支撑
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    parts.push(box(0.16, 1.3, 0.16, x + Math.cos(a) * rBot * 0.94, 0.85, z + Math.sin(a) * rBot * 0.94, 0x7c8288));
+  }
+  return parts;
+}
+function chimney(x, z, r, h, hex = 0x8d939a, rings = true) {
+  const parts = [];
+  parts.push(cyl(r * 0.62, r, h, 14, x, 0.25 + h / 2, z, hex));
+  if (rings) {
+    parts.push(cyl(r * 0.66, r * 0.66, h * 0.13, 14, x, 0.25 + h * 0.84, z, 0xd0523f));
+    parts.push(cyl(r * 0.7, r * 0.7, h * 0.07, 14, x, 0.25 + h * 0.72, z, 0xe8e8e8));
+  }
+  parts.push(cyl(r * 0.5, r * 0.56, 0.14, 14, x, 0.25 + h, z, 0x23272c));
+  return parts;
+}
+// 带玻璃带与门的小楼
+function block(w, h, d, x, z, wall, roof, win, { door = true, bands = 1 } = {}) {
+  const parts = [];
+  parts.push(box(w, h, d, x, 0.25 + h / 2, z, wall));
+  parts.push(box(w + 0.24, 0.26, d + 0.24, x, 0.25 + h + 0.13, z, roof));
+  for (let b = 0; b < bands; b++) {
+    const y = 0.25 + h * (bands === 1 ? 0.72 : 0.32 + (b / Math.max(1, bands - 1)) * 0.52);
+    parts.push(box(w * 0.84, Math.min(0.5, h * 0.18), 0.08, x, y, z + d / 2 + 0.01, win));
+    parts.push(box(0.08, Math.min(0.5, h * 0.18), d * 0.8, x + w / 2 + 0.01, y, z, win));
+  }
+  if (door) parts.push(box(Math.min(1.0, w * 0.3), Math.min(1.7, h * 0.55), 0.1, x - w * 0.12, 0.25 + Math.min(1.7, h * 0.55) / 2, z + d / 2 + 0.02, 0x39434d));
+  return parts;
+}
+
+// -------- 电力 --------
+function makeGasPlant() { // power1 燃气电厂（220MW）
+  const parts = [pad()];
+  parts.push(...block(4.0, 3.6, 3.4, 1.4, 0.9, 0x9aa4ae, 0x565e66, 0x3a6d94, { bands: 2 }));
+  parts.push(...chimney(3.0, -2.3, 0.56, 8.6));
+  parts.push(...chimney(2.05, -2.9, 0.42, 5.4, 0x9aa0a6));
+  parts.push(...coolingTower(-1.6, -1.55, 1.85, 1.5, 4.0));
   parts.push(box(1.3, 1.5, 1.1, -3.0, 0.9, 2.6, 0x7d858d));
   parts.push(box(0.9, 0.22, 0.9, -3.0, 1.75, 2.6, 0x4f565d));
   parts.push(box(1.9, 0.32, 0.32, -0.5, 0.75, -1.4, 0x767d84));
   parts.push(box(0.32, 0.32, 1.6, 0.4, 0.75, -0.7, 0x767d84));
-  return mergeGeometries(parts, false);
+  // 燃气储罐
+  parts.push(cyl(0.72, 0.72, 1.9, 14, -2.5, 1.2, 0.9, 0xe4e7e9));
+  parts.push(sphere(0.72, -2.5, 2.15, 0.9, 0xe9ecee));
+  parts.push(cyl(0.74, 0.74, 0.28, 14, -2.5, 1.2, 0.9, 0xd9822b));
+  return done(parts);
+}
+function makeCoalPlant() { // power2 燃煤电厂（620MW）
+  const parts = [pad(0x808385)];
+  // 锅炉主厂房（高）
+  parts.push(box(3.6, 6.6, 3.6, 1.8, 3.55, -0.2, 0x8f9aa4));
+  parts.push(box(3.86, 0.3, 3.86, 1.8, 6.98, -0.2, 0x4f585f));
+  for (let i = 0; i < 3; i++) parts.push(box(3.2, 0.42, 0.08, 1.8, 2.2 + i * 1.7, 1.62, 0xffd98a));
+  parts.push(box(0.08, 4.6, 2.8, 3.62, 3.9, -0.2, 0x3a5f7d));
+  // 双冷却塔
+  parts.push(...coolingTower(-2.15, -2.1, 1.62, 1.25, 5.2, 0xc3c7ca));
+  parts.push(...coolingTower(-2.2, 1.0, 1.05, 0.82, 3.4, 0xbfc3c6));
+  // 高烟囱
+  parts.push(...chimney(3.05, -2.75, 0.62, 10.4, 0x878d94));
+  // 储煤棚 + 煤堆
+  parts.push(box(2.6, 1.3, 2.2, 0.1, 0.9, 2.6, 0x6d747b));
+  parts.push(box(2.8, 0.2, 2.4, 0.1, 1.66, 2.6, 0x434a51));
+  parts.push(cyl(0.2, 1.0, 0.8, 10, 0.1, 2.15, 2.6, 0x1d1f22));
+  // 输煤栈桥
+  parts.push(box(1.6, 0.42, 0.5, 1.6, 2.4, 1.2, 0x59626a));
+  return done(parts);
+}
+function makeNuclearPlant() { // power3 核电站（2600MW）
+  const parts = [pad(0x7c7f83)];
+  // 安全壳（圆顶）
+  parts.push(cyl(1.95, 2.0, 5.0, 20, 1.55, 2.75, 0.55, 0xd7d9d8));
+  parts.push(sphere(1.95, 1.55, 5.25, 0.55, 0xe0e2e1, 20, Math.PI / 2));
+  parts.push(torus(1.99, 0.1, 1.55, 4.2, 0.55, 0x8c9297));
+  parts.push(box(0.5, 2.2, 0.1, 1.05, 1.35, 2.6, 0x39434d));
+  // 反应堆辅助厂房
+  parts.push(...block(2.4, 2.8, 2.6, -1.85, 1.4, 0xaab3ba, 0x59616a, 0xbfe0f5, { bands: 1 }));
+  // 两座大型冷却塔
+  parts.push(...coolingTower(-2.35, -2.0, 1.52, 1.1, 5.6, 0xcdd1d4));
+  parts.push(...coolingTower(0.35, -2.55, 1.55, 1.12, 5.9, 0xc7cbce));
+  // 输电架构
+  parts.push(box(0.14, 3.2, 0.14, 3.1, 1.85, 2.7, 0x8a9198));
+  parts.push(box(0.14, 3.2, 0.14, 2.1, 1.85, 2.7, 0x8a9198));
+  parts.push(box(1.3, 0.14, 0.14, 2.6, 3.35, 2.7, 0x8a9198));
+  parts.push(box(1.3, 0.14, 0.14, 2.6, 2.75, 2.7, 0x8a9198));
+  return done(parts);
 }
 
-function makeWaterStation() {
-  const parts = [];
-  parts.push(box(7.4, 0.25, 7.4, 0, 0.125, 0, 0x8d8f8f));
-  // 泵房
-  parts.push(box(3.4, 3.0, 3.2, -1.7, 1.75, 1.3, 0xa8b8c4));
-  parts.push(box(3.65, 0.26, 3.45, -1.7, 3.38, 1.3, 0x44566a));
-  parts.push(box(3.45, 0.45, 0.08, -1.7, 2.75, 2.92, 0x2a7fc0));
-  parts.push(box(0.95, 0.65, 0.08, -2.45, 1.9, 2.92, 0x2c4a66));
-  parts.push(box(0.9, 1.7, 0.1, -1.1, 1.1, 2.92, 0x3a4a5a));
-  // 屋顶设备
+// -------- 供水 --------
+function makeWaterSmall() { // water1 小型水站（260）
+  const parts = [pad()];
+  parts.push(...block(3.4, 3.0, 3.2, -1.7, 1.3, 0xa8b8c4, 0x44566a, 0x2a7fc0, { bands: 1 }));
   parts.push(box(1.2, 0.5, 1.0, -2.2, 3.75, 1.1, 0x6a7683));
-  // 两个立式储水罐（带蓝色腰线和圆顶）
   for (const [tx, tz] of [[1.9, -1.9], [1.9, 1.7]]) {
     parts.push(cyl(1.15, 1.15, 2.7, 16, tx, 1.6, tz, 0xdfe7ec));
     parts.push(cyl(1.19, 1.19, 0.42, 16, tx, 2.35, tz, 0x2a86c8));
@@ -77,18 +148,276 @@ function makeWaterStation() {
     parts.push(cyl(0.28, 0.3, 0.35, 8, tx, 3.66, tz, 0x5f6a73));
     parts.push(cyl(1.22, 1.22, 0.4, 16, tx, 0.45, tz, 0x8a949b));
   }
-  // 连管与进水管
   parts.push(box(1.2, 0.34, 0.34, 0.6, 1.1, -0.2, 0x8b98a3));
   parts.push(box(0.34, 0.34, 3.4, 0.6, 1.1, 0.0, 0x8b98a3));
   parts.push(box(1.4, 0.42, 0.42, -3.55, 0.55, 0.0, 0x5d7890));
-  return mergeGeometries(parts, false);
+  return done(parts);
+}
+function makeWaterLarge() { // water2 大型水厂（820）
+  const parts = [pad(0x868a8d)];
+  // 主泵房
+  parts.push(...block(3.2, 4.2, 3.0, -2.0, -1.4, 0x9fb2c0, 0x3c5064, 0x2a86c8, { bands: 3 }));
+  parts.push(box(1.0, 0.6, 0.9, -2.4, 4.75, -1.4, 0x6a7683));
+  // 四座储水罐（2×2）
+  for (const [tx, tz] of [[1.2, -2.1], [1.2, 0.2], [2.3, 2.55]]) {
+    parts.push(cyl(1.05, 1.05, 3.4, 16, tx, 1.95, tz, 0xe2eaef));
+    parts.push(cyl(1.09, 1.09, 0.5, 16, tx, 2.9, tz, 0x2a86c8));
+    parts.push(cyl(0.18, 1.05, 0.5, 16, tx, 3.9, tz, 0xb9c6cf));
+    parts.push(cyl(1.12, 1.12, 0.4, 16, tx, 0.45, tz, 0x8a949b));
+  }
+  // 高架水塔
+  for (const [lx, lz] of [[-1.9, 2.3], [-0.9, 2.3], [-1.9, 3.2], [-0.9, 3.2]]) {
+    parts.push(box(0.14, 3.0, 0.14, lx, 1.75, lz, 0x7a8791));
+  }
+  parts.push(cyl(0.95, 0.95, 1.35, 16, -1.4, 3.95, 2.75, 0xd7e3ea));
+  parts.push(cyl(0.98, 0.98, 0.3, 16, -1.4, 4.2, 2.75, 0x2a86c8));
+  parts.push(cyl(0.15, 0.98, 0.42, 16, -1.4, 4.84, 2.75, 0xaebcc6));
+  // 管道
+  parts.push(box(3.6, 0.34, 0.34, -0.2, 0.95, -1.1, 0x8b98a3));
+  parts.push(box(0.34, 0.34, 4.2, 0.3, 0.95, 0.9, 0x8b98a3));
+  parts.push(box(1.4, 0.42, 0.42, -3.55, 0.55, 0.0, 0x5d7890));
+  return done(parts);
+}
+
+// -------- 污水 --------
+function clarifier(x, z, r, h, waterHex = 0x5d6b4a) { // 圆形沉淀池
+  const parts = [];
+  parts.push(cyl(r, r, h, 20, x, 0.25 + h / 2, z, 0x9aa1a6, true));
+  parts.push(cyl(r * 0.94, r * 0.94, 0.1, 20, x, 0.25 + h * 0.86, z, waterHex));
+  parts.push(torus(r, 0.09, x, 0.25 + h, z, 0xb8bfc4));
+  parts.push(cyl(0.12, 0.12, h + 0.5, 8, x, 0.25 + (h + 0.5) / 2, z, 0x7d848a));
+  parts.push(box(r * 1.7, 0.1, 0.14, x, 0.3 + h + 0.32, z, 0xd0d5d9));
+  return parts;
+}
+function makeSewageSmall() { // sewage1 小型污水厂（320）
+  const parts = [pad(0x7f8285)];
+  parts.push(...block(2.8, 2.6, 2.6, -1.9, -1.6, 0x9aa6ae, 0x4a5560, 0x4b7a5a, { bands: 1 }));
+  parts.push(...clarifier(1.5, -1.3, 1.75, 1.1, 0x66704a));
+  parts.push(box(2.8, 0.5, 2.2, 0.1, 0.5, 2.0, 0x888f94));
+  parts.push(box(2.5, 0.2, 1.9, 0.1, 0.72, 2.0, 0x5d6b4a));
+  // 曝气小格
+  for (let i = 0; i < 3; i++) parts.push(box(0.72, 0.16, 1.7, -0.85 + i * 0.95, 0.83, 2.0, 0x7b7a52));
+  parts.push(box(0.34, 0.34, 1.6, -0.6, 0.85, -0.2, 0x8b98a3));
+  parts.push(box(1.2, 0.42, 0.42, -3.5, 0.55, 0.0, 0x5d6b5a));
+  return done(parts);
+}
+function makeSewageLarge() { // sewage2 大型污水厂（980）
+  const parts = [pad(0x787c80)];
+  parts.push(...block(3.0, 3.8, 2.8, -2.05, -1.7, 0x93a1ab, 0x3f4c58, 0x4b7a5a, { bands: 2 }));
+  parts.push(...clarifier(1.55, -2.05, 1.45, 1.1, 0x66704a));
+  parts.push(...clarifier(2.35, 0.9, 1.1, 1.0, 0x6f7552));
+  // 大型曝气池 2×2
+  for (let ix = 0; ix < 2; ix++) for (let iz = 0; iz < 2; iz++) {
+    const bx = -2.1 + ix * 1.72, bz = 1.0 + iz * 1.7;
+    parts.push(box(1.62, 0.55, 1.6, bx, 0.52, bz, 0x8f969b));
+    parts.push(box(1.42, 0.16, 1.4, bx, 0.76, bz, ix === iz ? 0x767d52 : 0x687550));
+    parts.push(cyl(0.28, 0.28, 0.1, 10, bx, 0.86, bz, 0xd7dbde));
+  }
+  parts.push(box(0.36, 0.36, 3.2, -0.4, 0.95, 1.3, 0x8b98a3));
+  parts.push(box(1.4, 0.46, 0.46, -3.5, 0.58, 0.0, 0x5d6b5a));
+  // 加氯间小罐
+  parts.push(cyl(0.5, 0.5, 1.5, 12, 3.2, 1.0, 3.0, 0xe3e7ea));
+  parts.push(sphere(0.5, 3.2, 1.75, 3.0, 0xe8ebee));
+  return done(parts);
+}
+
+// -------- 垃圾 --------
+function makeGarbageTransfer() { // garbage1 垃圾中转站
+  const parts = [pad(0x8a8d8f)];
+  parts.push(box(4.4, 2.6, 3.4, -0.9, 1.55, -1.2, 0x9ca9a0));
+  parts.push(box(4.7, 0.24, 3.7, -0.9, 2.98, -1.2, 0x4a6e5a));
+  parts.push(box(2.2, 1.9, 0.1, -0.9, 1.25, 0.52, 0x39434d));
+  parts.push(box(3.8, 0.36, 0.08, -0.9, 2.55, 0.52, 0x3c7a5c));
+  // 压缩箱 / 垃圾桶（绿、蓝、灰）
+  const cols = [0x2f8f5a, 0x2f7fc2, 0x5c666e, 0x2f8f5a, 0x8a8f37];
+  for (let i = 0; i < 5; i++) {
+    parts.push(box(0.95, 1.0, 1.25, 1.25 + (i % 2) * 1.15 - 0.55, 0.75, 1.05 + Math.floor(i / 2) * 1.55, cols[i]));
+    parts.push(box(1.0, 0.13, 1.3, 1.25 + (i % 2) * 1.15 - 0.55, 1.3, 1.05 + Math.floor(i / 2) * 1.55, 0x2d3238));
+  }
+  // 小卡车
+  parts.push(box(1.25, 1.0, 2.1, -2.6, 0.85, 2.2, 0x2f8f5a));
+  parts.push(box(1.2, 0.72, 0.9, -2.6, 0.72, 3.55, 0xe7eaec));
+  for (const [wx, wz] of [[-3.25, 1.6], [-1.95, 1.6], [-3.25, 3.0], [-1.95, 3.0]]) {
+    parts.push(cyl(0.28, 0.28, 0.18, 10, wx, 0.42, wz, 0x1e2125));
+  }
+  return done(parts);
+}
+function makeGarbageIncinerator() { // garbage2 垃圾焚烧厂
+  const parts = [pad(0x7d8084)];
+  parts.push(...block(4.2, 4.6, 3.6, 0.6, -0.9, 0xa6a09a, 0x52575e, 0xf2c14e, { bands: 2 }));
+  parts.push(box(1.8, 5.6, 1.8, -2.2, 3.05, -1.5, 0x8f989f));
+  parts.push(box(2.06, 0.24, 2.06, -2.2, 5.95, -1.5, 0x4b5259));
+  parts.push(...chimney(-2.2, -1.5, 0.5, 11.2, 0x9aa0a6));
+  // 垃圾料坑
+  parts.push(box(3.2, 1.5, 2.2, 0.4, 1.0, 2.3, 0x6b7176));
+  parts.push(box(2.9, 0.3, 1.9, 0.4, 1.72, 2.3, 0x4b5044));
+  parts.push(box(2.5, 0.16, 1.5, 0.4, 1.84, 2.3, 0x7d7a4a));
+  // 送风管
+  parts.push(box(2.4, 0.32, 0.32, -0.6, 2.0, 1.0, 0x8b98a3));
+  return done(parts);
+}
+
+// -------- 消防 --------
+function makeFireStation() { // fire1 消防局
+  const parts = [pad(0x939598)];
+  // 主楼：红砖墙 + 三个车库门
+  parts.push(box(4.6, 3.4, 3.6, -0.7, 1.95, -1.2, 0xb84a3c));
+  parts.push(box(4.86, 0.28, 3.86, -0.7, 3.78, -1.2, 0xe4e6e8));
+  parts.push(box(4.4, 0.36, 0.1, -0.7, 3.35, 0.62, 0xe4e6e8));
+  for (let i = 0; i < 3; i++) {
+    parts.push(box(1.15, 2.2, 0.1, -2.0 + i * 1.32, 1.4, 0.62, 0x3a424b));
+    parts.push(box(1.0, 0.14, 0.06, -2.0 + i * 1.32, 2.35, 0.68, 0xffd23f));
+  }
+  // 训练塔
+  parts.push(box(1.3, 7.2, 1.3, 2.65, 3.85, -2.5, 0xc7ccd0));
+  parts.push(box(1.5, 0.22, 1.5, 2.65, 7.55, -2.5, 0x8f3a30));
+  parts.push(box(0.9, 0.8, 0.08, 2.65, 6.2, -1.83, 0x2c343c));
+  parts.push(box(0.9, 0.8, 0.08, 2.65, 4.3, -1.83, 0x2c343c));
+  // 停机坪空地 + 消防车
+  parts.push(box(2.9, 0.08, 1.2, -1.5, 0.29, 2.2, 0x7d8286));
+  parts.push(box(1.2, 0.9, 2.3, -1.9, 0.82, 2.25, 0xc8342a));
+  parts.push(box(1.16, 0.6, 0.8, -1.9, 0.74, 3.25, 0xdfe4e8));
+  parts.push(box(1.24, 0.18, 0.5, -1.9, 1.35, 2.5, 0xe7eaec));
+  parts.push(box(0.6, 0.08, 0.2, -1.9, 1.52, 2.6, 0x2f7fe0));
+  for (const [wx, wz] of [[-2.52, 1.55], [-1.28, 1.55], [-2.52, 3.0], [-1.28, 3.0]]) {
+    parts.push(cyl(0.27, 0.27, 0.18, 10, wx, 0.42, wz, 0x1e2125));
+  }
+  return done(parts);
+}
+
+// -------- 医疗 --------
+function redCross(cx, cy, cz, s, thick, hex = 0xe23b30) { // 朝 +Z 的红十字
+  const parts = [];
+  parts.push(box(s, thick, 0.1, cx, cy, cz, hex));
+  parts.push(box(thick, s, 0.1, cx, cy, cz, hex));
+  return parts;
+}
+function makeClinic() { // health1 社区诊所
+  const parts = [pad(0x9a9d9f)];
+  parts.push(...block(4.2, 3.2, 3.4, -0.4, -0.9, 0xe9edf0, 0x4f7fa6, 0x5f9ac7, { bands: 2 }));
+  parts.push(box(3.6, 0.38, 0.1, -0.4, 2.85, 0.82, 0x2f7fbe));
+  parts.push(...redCross(-0.4, 4.45, -0.9 + 1.72, 1.0, 0.34));
+  parts.push(box(1.1, 0.1, 1.1, -0.4, 4.05, -0.9, 0x4f7fa6));
+  // 入口坡道与雨棚
+  parts.push(box(1.9, 0.14, 1.2, -1.1, 2.55, 1.85, 0x3a6d94));
+  parts.push(box(0.18, 2.3, 0.18, -1.9, 1.4, 2.3, 0x8f989f));
+  parts.push(box(0.18, 2.3, 0.18, -0.3, 1.4, 2.3, 0x8f989f));
+  // 救护车
+  parts.push(box(1.1, 1.15, 2.2, 2.2, 0.85, 2.0, 0xf0f2f4));
+  parts.push(box(1.12, 0.26, 2.0, 2.2, 0.78, 2.0, 0xe23b30));
+  parts.push(box(0.9, 0.34, 0.08, 2.2, 1.3, 2.18, 0x2f4b66));
+  for (const [wx, wz] of [[1.6, 1.35], [2.8, 1.35], [1.6, 2.75], [2.8, 2.75]]) {
+    parts.push(cyl(0.25, 0.25, 0.16, 10, wx, 0.4, wz, 0x1e2125));
+  }
+  return done(parts);
+}
+function makeHospital() { // health2 综合医院
+  const parts = [pad(0x94979a)];
+  // 主楼（高层）
+  parts.push(box(3.4, 8.4, 3.6, -1.2, 4.45, -1.5, 0xeef1f3));
+  parts.push(box(3.66, 0.28, 3.86, -1.2, 8.78, -1.5, 0x4f7fa6));
+  for (let f = 0; f < 5; f++) {
+    parts.push(box(3.0, 0.5, 0.08, -1.2, 1.9 + f * 1.4, 0.32, 0x6fa8d6));
+    parts.push(box(0.08, 0.5, 3.1, 0.52, 1.9 + f * 1.4, -1.5, 0x6fa8d6));
+  }
+  parts.push(box(1.6, 1.9, 0.1, -1.7, 1.3, 0.34, 0x2f4b66));
+  // 裙楼（门诊）
+  parts.push(box(3.4, 2.6, 2.6, 1.7, 1.55, 1.4, 0xe4e9ec));
+  parts.push(box(3.66, 0.24, 2.86, 1.7, 2.97, 1.4, 0x4f7fa6));
+  parts.push(box(2.8, 0.5, 0.08, 1.7, 2.1, 2.72, 0x6fa8d6));
+  parts.push(box(1.2, 1.5, 0.1, 1.4, 1.05, 2.74, 0x2f4b66));
+  // 屋顶红十字 + 直升机坪
+  parts.push(...redCross(-1.2, 9.5, -1.5, 1.7, 0.55));
+  parts.push(box(1.5, 0.08, 1.5, -1.2, 8.95, -1.5, 0x7d868e));
+  // 侧面连廊
+  parts.push(box(1.2, 1.0, 0.9, 0.2, 2.4, 1.4, 0xc7d0d6));
+  return done(parts);
+}
+
+// -------- 教育 --------
+function makePrimarySchool() { // edu1 小学
+  const parts = [pad(0x989b9d)];
+  // 主教学楼（橙红屋顶）
+  parts.push(box(4.4, 3.0, 2.8, -0.9, 1.75, -1.75, 0xf0d9b5));
+  parts.push(box(4.7, 0.34, 3.1, -0.9, 3.42, -1.75, 0xc9603c));
+  for (let f = 0; f < 2; f++) for (let i = 0; i < 4; i++) {
+    parts.push(box(0.62, 0.62, 0.08, -2.45 + i * 1.05, 1.25 + f * 1.15, -0.34, 0x6fa8d6));
+  }
+  // 侧翼
+  parts.push(box(1.8, 3.0, 1.9, 1.9, 1.75, -0.9, 0xf0d9b5));
+  parts.push(box(2.06, 0.3, 2.16, 1.9, 3.4, -0.9, 0xc9603c));
+  parts.push(box(0.9, 1.5, 0.1, 1.9, 1.0, 0.06, 0x4a6f45));
+  // 操场 + 跑道
+  parts.push(box(3.6, 0.08, 2.0, -1.3, 0.29, 2.1, 0xb4553c));
+  parts.push(box(2.9, 0.1, 1.4, -1.3, 0.33, 2.1, 0x5f9a55));
+  // 旗杆
+  parts.push(cyl(0.06, 0.06, 3.4, 6, 1.8, 1.95, 2.3, 0xc7ccd0));
+  parts.push(box(0.95, 0.6, 0.05, 2.3, 3.35, 2.3, 0xd8342a));
+  // 滑梯
+  parts.push(box(0.5, 0.9, 0.5, 0.6, 0.7, 2.6, 0x3a7fc2));
+  parts.push(box(0.3, 1.7, 1.2, 1.0, 0.8, 2.75, 0xe7b93b));
+  return done(parts);
+}
+function makeUniversity() { // edu2 大学
+  const parts = [pad(0x94979a)];
+  // 主楼（带柱廊与钟楼）
+  parts.push(box(4.8, 4.2, 3.0, -0.4, 2.35, -1.7, 0xd9c9b0));
+  parts.push(box(5.1, 0.36, 3.3, -0.4, 4.62, -1.7, 0x6d7a86));
+  for (let i = 0; i < 5; i++) {
+    parts.push(cyl(0.2, 0.22, 3.9, 10, -2.4 + i * 1.0, 2.2, -0.2, 0xe9e2d4));
+  }
+  parts.push(box(5.0, 0.34, 0.8, -0.4, 4.2, -0.2, 0xcfc0a8));
+  parts.push(box(4.4, 0.45, 0.08, -0.4, 1.1, -0.16, 0x59616a));
+  // 钟楼
+  parts.push(box(1.5, 8.2, 1.5, -0.4, 4.35, -1.7, 0xe2d5be));
+  parts.push(box(1.74, 0.3, 1.74, -0.4, 8.55, -1.7, 0x6d7a86));
+  parts.push(cyl(0.05, 1.1, 1.5, 4, -0.4, 9.45, -1.7, 0x4f6f8a));
+  parts.push(cyl(0.62, 0.62, 0.1, 16, -0.4, 7.6, -0.92, 0xf5f1e6));
+  parts.push(box(0.08, 0.42, 0.06, -0.4, 7.72, -0.86, 0x2b2f36));
+  parts.push(box(0.3, 0.07, 0.06, -0.32, 7.6, -0.86, 0x2b2f36));
+  // 两翼
+  parts.push(box(2.2, 3.2, 2.4, 3.2, 1.85, -1.2, 0xd1c0a6));
+  parts.push(box(2.46, 0.3, 2.66, 3.2, 3.6, -1.2, 0x6d7a86));
+  for (let f = 0; f < 2; f++) for (let i = 0; i < 2; i++) {
+    parts.push(box(0.55, 0.66, 0.08, 2.75 + i * 0.9, 1.35 + f * 1.1, 0.02, 0x6fa8d6));
+  }
+  // 草坪 + 步道
+  parts.push(box(4.0, 0.07, 1.6, -0.4, 0.28, 1.85, 0x5a9150));
+  parts.push(box(1.2, 0.09, 2.4, -0.6, 0.29, 1.6, 0xb9b3a4));
+  // 树
+  for (const [tx, tz] of [[-2.4, 2.3], [1.6, 2.3], [3.1, 2.4]]) {
+    parts.push(cyl(0.14, 0.18, 1.1, 8, tx, 0.85, tz, 0x6b4f33));
+    parts.push(sphere(0.62, tx, 1.7, tz, 0x3f7a3c));
+  }
+  return done(parts);
+}
+
+const BUILDERS = {
+  power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
+  water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],
+  sewage1: [makeSewageSmall, 3.2], sewage2: [makeSewageLarge, 4.4],
+  garbage1: [makeGarbageTransfer, 3.4], garbage2: [makeGarbageIncinerator, 8.2],
+  fire1: [makeFireStation, 7.8],
+  health1: [makeClinic, 4.4], health2: [makeHospital, 9.2],
+  edu1: [makePrimarySchool, 3.8], edu2: [makeUniversity, 10.2],
+};
+
+const cache = {};
+export function getUtilityGeo(spec) {
+  if (!cache[spec]) {
+    const b = BUILDERS[spec];
+    if (!b) return null;
+    cache[spec] = { geo: b[0](), height: b[1] };
+  }
+  return cache[spec];
 }
 
 export function createUtilityKit() {
-  return {
-    powerGeo: makePowerPlant(),
-    waterGeo: makeWaterStation(),
-    powerH: 9.6,
-    waterH: 4.2,
-  };
+  const geo = {}, height = {};
+  for (const sp of Object.keys(BUILDERS)) {
+    const g = getUtilityGeo(sp);
+    geo[sp] = g.geo; height[sp] = g.height;
+  }
+  // 旧字段兼容
+  return { geo, height, powerGeo: geo.power1, waterGeo: geo.water1, powerH: height.power1, waterH: height.water1 };
 }

@@ -1,5 +1,5 @@
-import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds } from './config.js';
-import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices } from './city.js';
+import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS } from './config.js';
+import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -37,23 +37,32 @@ function onDay(s) {
   s.jobsFilled += (workTarget - s.jobsFilled) * 0.1;
   if (s.jobsFilled < 0.05) s.jobsFilled = 0;
 
-  // RCI 需求：岗位多于劳动力 → 住宅需求高；空置多 → 住宅需求低；人口多 → 商业/工业需求高
+  // RCI 需求：岗位多于劳动力 → 住宅需求高；空置多 → 住宅需求低；人口多 → 商业/工业需求高；加税会抑制对应需求
+  const tx = s.taxes;
   const workforce = s.pop * 0.55;
   const vacancy = st.resCap > 0 ? Math.max(0, 1 - s.pop / st.resCap) : 0;
-  const rd = 45 + clamp((st.jobCap - workforce) * 1.2, -40, 30) - vacancy * 80;
-  const cd = 46 + clamp(s.pop * 0.22 - st.cJobs * 1.0, -42, 28);
-  const id = 42 + clamp(s.pop * 0.20 - st.iJobs * 1.0, -42, 26);
+  const rd = 40 + clamp((st.jobCap - workforce) * 1.0, -25, 35) - vacancy * 70 - (tx.r - ECO.baseTax) * 1.8;
+  const cd = 48 + clamp(s.pop * 0.28 - st.cJobs, -25, 30) - (tx.c - ECO.baseTax) * 1.8;
+  const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8;
   s.demand.r = clamp(rd, 0, 100);
   s.demand.c = clamp(cd, 0, 100);
   s.demand.i = clamp(id, 0, 100);
 
   growBuildings(s);
   levelUpBuildings(s);
+  fireRisk(s);
 
-  // 满意度：缺电/缺水（电或水没通到的建筑占比）扣分
-  const employ = workforce > 0 ? Math.min(1, st.jobCap / Math.max(workforce, 0.001)) : 1;
-  const unserved = st.total > 0 ? (st.total - Math.min(st.powered, st.watered)) / st.total : 0;
-  let hap = 45 + employ * 40 - unserved * 32 + (s.money >= 0 ? 12 : -20);
+  // 满意度：就业、财政 + 各项市政服务覆盖率 − 缺电缺水 − 税负
+  const employ = Math.min(1, st.jobCap / Math.max(workforce, 0.001));
+  const total = st.total || 0;
+  const ratio = (k) => (total ? k / total : 1);
+  const unserved = total ? (total - Math.min(st.powered, st.watered)) / total : 0;
+  const avgTax = (tx.r + tx.c + tx.i) / 3;
+  let hap = 30 + employ * 24 + (s.money >= 0 ? 8 : -15)
+    - unserved * 30
+    + ratio(st.sewered) * 6 + ratio(st.garbaged) * 6
+    + ratio(st.coveredFire) * 3 + ratio(st.coveredHealth) * 7 + ratio(st.coveredEdu) * 5
+    - (avgTax - ECO.baseTax) * 2.2;
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -66,15 +75,19 @@ function growBuildings(s) {
   for (let z = 1; z < N - 1 && built < maxPerDay; z++) {
     for (let x = 1; x < N - 1 && built < maxPerDay; x++) {
       const i = idx(x, z);
-      const t = s.zones[i];
-      if (!t || s.bGrid[i] >= 0) continue;
+      const code = s.zones[i];
+      if (!code || s.bGrid[i] >= 0) continue;
+      const t = codeType(code);
+      const dens = codeDens(code);
       const d = demandOf(s, t);
       if (d < 12) continue;
       if (!adjacentToRoad(s, x, z)) continue;
-      // 新建筑只会长在“通电 + 通水”的道路旁（先修路 → 建电厂/水站 → 再规划）
+      // 新建筑只会长在“通电 + 通水”的地面道路旁
       if (!roadServices(s, x, z)) continue;
-      if (Math.random() < d * 0.0008) {
-        bs.push({ x, z, type: t, level: 1, seed: (Math.random() * 1e9) | 0, born: s.day });
+      // 密度越高，长出一栋越慢（但容量大得多）
+      const densSlow = dens === 2 ? 0.55 : dens === 1 ? 0.85 : 1.05;
+      if (Math.random() < d * 0.002 * densSlow) {
+        bs.push({ x, z, type: t, level: 1, dens, seed: (Math.random() * 1e9) | 0, born: s.day });
         s.bGrid[i] = bs.length - 1;
         built++;
         s.dirtyBuildings = true;
@@ -87,12 +100,14 @@ function levelUpBuildings(s) {
   const bs = s.buildings;
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
-    if (b.level >= 3) continue;
+    const dens = b.dens === undefined ? 1 : b.dens;
+    const maxLevel = DENS_INFO[dens].maxLevel;
+    if (b.level >= maxLevel) continue;
     if (!b.powered || !b.watered) continue; // 缺电或缺水的楼不会升级
     if (s.day - b.born < 18) continue;
     const d = demandOf(s, b.type);
-    if (d < 35) continue;
-    // 等级越高越难升级；附近同类型建筑越多越容易成片升级
+    if (d < 15) continue;
+    // 等级越高越难升级；附近同类型建筑越多越容易成片升级；有教育覆盖升级更快；没污水/垃圾处理会拖慢
     let near = 0;
     for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
       if (!dx && !dz) continue;
@@ -102,7 +117,10 @@ function levelUpBuildings(s) {
         if (bi >= 0 && bs[bi] && bs[bi].type === b.type && bs[bi].level >= b.level) near++;
       }
     }
-    const p = 0.0008 * (d / 100) * (1 + near * 0.15) * (b.level === 1 ? 1 : 0.55);
+    let p = 0.018 * (d / 100) * (1 + near * 0.15) * (b.level === 1 ? 1 : 0.7);
+    if (b.covEdu) p *= 1.35;
+    if (!b.sewered) p *= 0.5;
+    if (!b.garbage) p *= 0.6;
     if (Math.random() < p) {
       b.level++;
       s.dirtyBuildings = true;
@@ -110,12 +128,37 @@ function levelUpBuildings(s) {
   }
 }
 
+// 没有消防覆盖的楼：每天极小概率起火烧毁（每天最多一起）
+function fireRisk(s) {
+  if (!s.buildings.length) return;
+  if (Math.random() > 0.004) return; // 大多数日子直接跳过，省性能
+  for (let k = 0; k < s.buildings.length; k++) {
+    const b = s.buildings[k];
+    if (b.covFire) continue;
+    if (Math.random() < 0.03) {
+      const i = idx(b.x, b.z);
+      removeBuildingAt(s, i);
+      s.lastEvent = { day: s.day, text: '🔥 一栋建筑着火了（不在消防局覆盖范围内），已被烧毁' };
+      s.stats = computeStats(s);
+      return;
+    }
+  }
+}
+
 function settleMonth(s, st) {
-  const income = s.pop * ECO.taxPop + s.jobsFilled * ECO.taxJob;
-  const plants = s.plants || [];
-  let pPow = 0, pWat = 0;
-  for (const p of plants) { if (p.kind === 'power') pPow++; else pWat++; }
-  const expense = s.roadCount * ECO.roadUpkeep + s.buildings.length * ECO.buildingUpkeep + pPow * ECO.powerUpkeep + pWat * ECO.waterUpkeep;
+  const tx = s.taxes, b = ECO.baseTax;
+  const income = s.pop * ECO.taxPop * (tx.r / b) + s.jobsFilled * ECO.taxJob * ((tx.c + tx.i) / 2 / b);
+  let roadUp = 0;
+  for (let i = 0; i < s.roads.length; i++) {
+    const t = s.roads[i];
+    if (t) roadUp += ROAD_INFO[t].upkeep;
+  }
+  let plantUp = 0;
+  for (const p of (s.plants || [])) {
+    const def = PLANT_SPECS[p.spec];
+    if (def) plantUp += def.upkeep;
+  }
+  const expense = roadUp + s.buildings.length * ECO.buildingUpkeep + plantUp;
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;

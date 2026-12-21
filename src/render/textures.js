@@ -112,19 +112,60 @@ export function makeWaterNormalTexture() {
   return t;
 }
 
-// 缺电 ⚡ / 缺水 💧 的提示图标（带圆形底，远看也醒目）
+// 缺电 ⚡ / 缺水 💧 / 缺污水 🚽 / 缺垃圾 🗑️ 的提示图标（带圆形底，远看也醒目）
+const ICON_STYLE = {
+  power: { bg: 'rgba(34,40,54,0.94)', ring: '#ffd23f', glyph: '⚡' },
+  water: { bg: 'rgba(240,248,255,0.96)', ring: '#2a8fe0', glyph: '💧' },
+  sewage: { bg: 'rgba(52,38,24,0.94)', ring: '#c98a2e', glyph: '🚽' },
+  garbage: { bg: 'rgba(30,48,36,0.94)', ring: '#5ed47a', glyph: '🗑️' },
+};
 export function makeIconTexture(kind) {
+  const st = ICON_STYLE[kind] || ICON_STYLE.power;
   return canvasTex(96, 96, (g, w, h) => {
     const cx = w / 2, cy = h / 2;
     g.beginPath(); g.arc(cx, cy, 42, 0, Math.PI * 2);
-    g.fillStyle = kind === 'power' ? 'rgba(34,40,54,0.94)' : 'rgba(240,248,255,0.96)';
+    g.fillStyle = st.bg;
     g.fill();
-    g.lineWidth = 5; g.strokeStyle = kind === 'power' ? '#ffd23f' : '#2a8fe0'; g.stroke();
+    g.lineWidth = 5; g.strokeStyle = st.ring; g.stroke();
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.font = '54px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+    g.font = '50px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
     g.fillStyle = '#ffffff';
-    g.fillText(kind === 'power' ? '⚡' : '💧', cx, cy + 3);
+    g.fillText(st.glyph, cx, cy + 3);
   });
+}
+
+// 单行道箭头贴图（箭头朝上，对应贴到路面上朝 -Z 的方向）
+export function makeArrowTexture() {
+  const t = canvasTex(64, 128, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(240,240,235,0.92)';
+    g.beginPath();
+    g.moveTo(w * 0.5, h * 0.08);
+    g.lineTo(w * 0.9, h * 0.48);
+    g.lineTo(w * 0.66, h * 0.48);
+    g.lineTo(w * 0.66, h * 0.92);
+    g.lineTo(w * 0.34, h * 0.92);
+    g.lineTo(w * 0.34, h * 0.48);
+    g.lineTo(w * 0.1, h * 0.48);
+    g.closePath();
+    g.fill();
+  });
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
+// 建筑用的小贴图：玻璃幕墙 / 工业屋顶等噪点（可选，用于墙面质感）
+export function makeNoiseTexture(base = '#ffffff', strength = 0.06, seed = 5) {
+  return canvasTex(128, 128, (g, w, h) => {
+    g.fillStyle = base;
+    g.fillRect(0, 0, w, h);
+    const rnd = mulberry32(seed);
+    for (let i = 0; i < 2200; i++) {
+      const v = rnd() < 0.5 ? 0 : 255;
+      g.fillStyle = `rgba(${v},${v},${v},${rnd() * strength})`;
+      g.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 3, 1 + rnd() * 2);
+    }
+  }, { repeat: true, anisotropy: 4 });
 }
 
 export function makeConcreteTexture() {

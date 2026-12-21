@@ -1,16 +1,23 @@
-import { N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp, UTIL, POWER_USE, WATER_USE, isBankCell, isWaterCell } from './config.js';
+import {
+  N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp,
+  POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell,
+  ROAD_INFO, DENS_INFO, codeType, codeDens, ECO,
+} from './config.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const COV_KINDS = ['garbage', 'fire', 'health', 'edu'];
+const NET_KINDS = ['power', 'water', 'sewage'];
 
 export function createState() {
   const s = {
     v: 1,
-    roads: new Uint8Array(N * N),
-    zones: new Uint8Array(N * N),
-    buildings: [],            // { x, z, type, level, seed, born, powered, watered }
+    roads: new Uint8Array(N * N),  // 0 无路；1 双车道 2 单行道 3 六车道 4 高架桥
+    zones: new Uint8Array(N * N),  // 0 无；1..9 = (类型-1)*3 + 密度 + 1
+    buildings: [],                 // { x, z, type, level, dens, seed, born, powered, watered... }
     bGrid: new Int32Array(N * N).fill(-1),
-    plants: [],               // 公共设施：{ x, z, kind: 'power' | 'water' }
+    plants: [],                    // 厂站：{ x, z, spec }
     uGrid: new Int32Array(N * N).fill(-1),
+    taxes: { r: ECO.baseTax, c: ECO.baseTax, i: ECO.baseTax },
     money: START_MONEY,
     day: 0,
     pop: 0,
@@ -21,7 +28,7 @@ export function createState() {
     speed: 1,
     paused: false,
     stats: null,
-    // 运行时统计（不存档）
+    lastEvent: null,
     income: 0,
     expense: 0,
     dirtyRoads: true,
@@ -32,23 +39,25 @@ export function createState() {
   return s;
 }
 
-export function hasRoad(s, x, z) {
-  return inBounds(x, z) && s.roads[idx(x, z)] === 1;
-}
+const roadType = (s, x, z) => (inBounds(x, z) ? s.roads[idx(x, z)] : 0);
+// 任何道路（含高架）：供电网/车流用
+export function hasRoad(s, x, z) { return roadType(s, x, z) > 0; }
+// 地面道路（双车道/单行道/六车道）：建筑只能贴着这种路，行人只走这种路
+export function hasGroundRoad(s, x, z) { const t = roadType(s, x, z); return t >= 1 && t <= 3; }
 
 export function adjacentToRoad(s, x, z) {
-  return hasRoad(s, x - 1, z) || hasRoad(s, x + 1, z) || hasRoad(s, x, z - 1) || hasRoad(s, x, z + 1);
+  return hasGroundRoad(s, x - 1, z) || hasGroundRoad(s, x + 1, z) || hasGroundRoad(s, x, z - 1) || hasGroundRoad(s, x, z + 1);
 }
 
-// 紧邻的道路里，是否有同时通电、通水的（新建筑只会在这种路边长出来）
+// 紧邻的地面道路里，是否有同时通电、通水的（新建筑只会在这种路边长出来）
 export function roadServices(s, x, z) {
-  const elec = s._elecNet, wnet = s._waterNet;
-  if (!elec || !wnet) return false;
+  const net = s._net;
+  if (!net) return false;
   for (const [dx, dz] of DIRS) {
     const nx = x + dx, nz = z + dz;
-    if (!hasRoad(s, nx, nz)) continue;
+    if (!hasGroundRoad(s, nx, nz)) continue;
     const ni = idx(nx, nz);
-    if (elec[ni] && wnet[ni]) return true;
+    if (net.power[ni] && net.water[ni]) return true;
   }
   return false;
 }
@@ -74,18 +83,28 @@ export function rebuildBGrid(s) {
   }
 }
 
-// 返回 null 表示成功，否则返回失败原因文本
-export function buildRoad(s, x, z) {
+// 修路 / 改路：type = 1 双车道, 2 单行道, 3 六车道, 4 高架桥。返回 null 表示成功
+export function buildRoad(s, x, z, type = 1) {
   if (!inBounds(x, z)) return '越界';
-  if (isBankCell(x, z)) return '河岸和河面上不能修路';
+  if (!ROAD_INFO[type]) type = 1;
   const i = idx(x, z);
-  if (s.roads[i]) return null;
-  if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
-  if (s.money < COST.road) return '资金不足';
-  s.money -= COST.road;
-  s.roads[i] = 1;
-  s.roadCount++;
-  // 道路会移除该格的建筑与规划
+  const cost = ROAD_INFO[type].cost;
+  const cur = s.roads[i];
+  if (cur === type) return null;
+  if (type === 4) {
+    // 高架桥：可以跨河、跨河岸，但不能重叠在现有道路/建筑/设施上
+    if (cur) return '这里已有道路，高架桥不能重叠（可先拆除）';
+    if (s.uGrid[i] >= 0) return '这里有设施，不能架高架桥';
+    if (s.bGrid[i] >= 0) return '这里有建筑，不能架高架桥';
+  } else {
+    if (isBankCell(x, z)) return '河岸和河面上不能修路（改用高架桥可跨河）';
+    if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
+  }
+  if (s.money < cost) return '资金不足';
+  s.money -= cost;
+  s.roads[i] = type;
+  if (!cur) s.roadCount++;
+  // 道路会移除该格的建筑与规划（高架桥不占地面，下面已有建筑时上面已拦截）
   removeBuildingAt(s, i);
   if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; }
   s.dirtyRoads = true;
@@ -93,29 +112,32 @@ export function buildRoad(s, x, z) {
   return null;
 }
 
-export function zoneAt(s, x, z, type) {
+// code = (类型-1)*3 + 密度 + 1
+export function zoneAt(s, x, z, code) {
   if (!inBounds(x, z)) return '越界';
   if (isBankCell(x, z)) return '河岸和河面上不能规划';
   const i = idx(x, z);
   if (s.roads[i]) return '道路上不能规划';
   if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
-  if (s.zones[i] === type) return null;
+  if (s.zones[i] === code) return null;
   if (s.zones[i] === 0) {
     if (s.money < COST.zone) return '资金不足';
     s.money -= COST.zone;
   }
   removeBuildingAt(s, i);
-  s.zones[i] = type;
+  s.zones[i] = code;
   s.dirtyZones = true;
   s.stats = computeStats(s);
   return null;
 }
 
-export function computeCap(type, level) {
-  if (type === ZONE_R) return CAP_R[level] || 0;
-  if (type === ZONE_C) return CAP_C[level] || 0;
-  if (type === ZONE_I) return CAP_I[level] || 0;
-  return 0;
+export function computeCap(type, level, dens = 1) {
+  const mul = (DENS_INFO[dens] || DENS_INFO[1]).capMul;
+  let base = 0;
+  if (type === ZONE_R) base = CAP_R[level] || 0;
+  else if (type === ZONE_C) base = CAP_C[level] || 0;
+  else if (type === ZONE_I) base = CAP_I[level] || 0;
+  return Math.round(base * mul);
 }
 
 export function removeBuildingAt(s, i) {
@@ -144,7 +166,7 @@ function removePlantAt(s, i) {
   return true;
 }
 
-// 水站必须挨着河：以该格为中心 3 格外范围内有河面即算靠河
+// 是否靠河：以该格为中心 3 格范围内有河面
 export function nearRiver(x, z) {
   for (let dz = -3; dz <= 3; dz++) {
     for (let dx = -3; dx <= 3; dx++) {
@@ -154,21 +176,22 @@ export function nearRiver(x, z) {
   return false;
 }
 
-// 建造公共设施：kind = 'power'（电厂，紧挨任意道路即可）| 'water'（水站，紧挨道路且靠河）
-export function placePlant(s, x, z, kind) {
+// 建造厂站 / 服务设施。spec 见 config.PLANT_SPECS
+export function placePlant(s, x, z, spec) {
+  const def = PLANT_SPECS[spec];
+  if (!def) return '未知的设施类型';
   if (!inBounds(x, z)) return '越界';
-  if (isBankCell(x, z)) return kind === 'water' ? '水站要建在河边的陆地上' : '河岸和河面上不能建造';
+  if (isBankCell(x, z)) return def.needRiver ? `${def.name}要建在河边的陆地上` : '河岸和河面上不能建造';
   const i = idx(x, z);
   if (s.roads[i]) return '道路上不能建造';
   if (s.uGrid[i] >= 0) return '这里已经有设施了';
-  if (!adjacentToRoad(s, x, z)) return '必须紧挨道路建造';
-  if (kind === 'water' && !nearRiver(x, z)) return '水站必须建在河边（离河面 3 格以内）';
-  const cost = kind === 'power' ? COST.power : COST.water;
-  if (s.money < cost) return '资金不足';
-  s.money -= cost;
+  if (!adjacentToRoad(s, x, z)) return '必须紧挨地面道路建造';
+  if (def.needRiver && !nearRiver(x, z)) return `${def.name}必须建在河边（离河面 3 格以内）`;
+  if (s.money < def.cost) return '资金不足';
+  s.money -= def.cost;
   removeBuildingAt(s, i);
   if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; }
-  s.plants.push({ x, z, kind });
+  s.plants.push({ x, z, spec });
   s.uGrid[i] = s.plants.length - 1;
   s.dirtyBuildings = true;
   s.stats = computeStats(s);
@@ -187,25 +210,39 @@ export function bulldozeAt(s, x, z) {
   return changed;
 }
 
-// 沿道路铺开两张管网：从每座电厂/水站旁边的道路格出发做 BFS，能连到的道路格即“通电 / 通水”
+// 沿道路铺开各类管网：
+//   power / water / sewage：从厂站旁的道路格 BFS 扩散（能连到的道路格 = 1）
+//   garbage / fire / health / edu：按路网距离扩散，格子里记录剩余覆盖半径（0 = 未覆盖）
 export function computeNetworks(s) {
   const n = N * N;
-  if (!s._elecNet) { s._elecNet = new Uint8Array(n); s._waterNet = new Uint8Array(n); }
-  const elec = s._elecNet, wnet = s._waterNet;
-  elec.fill(0); wnet.fill(0);
-  const st = { powerCap: 0, waterCap: 0 };
+  if (!s._net) {
+    s._net = {};
+    for (const k of [...NET_KINDS, ...COV_KINDS]) s._net[k] = new Uint8Array(n);
+  }
+  const net = s._net;
+  for (const k of [...NET_KINDS, ...COV_KINDS]) net[k].fill(0);
+  const caps = { power: 0, water: 0, sewage: 0, garbage: 0 };
   const plants = s.plants || [];
-  for (const kind of ['power', 'water']) {
-    const net = kind === 'power' ? elec : wnet;
+  const pushAdj = (arr, p, val) => {
+    for (const [dx, dz] of DIRS) {
+      const nx = p.x + dx, nz = p.z + dz;
+      if (!hasRoad(s, nx, nz)) continue;
+      const ni = idx(nx, nz);
+      if (val > arr[ni]) arr[ni] = val;
+    }
+  };
+  for (const kind of NET_KINDS) {
+    const arr = net[kind];
     const q = [];
     for (const p of plants) {
-      if (p.kind !== kind) continue;
-      if (kind === 'power') st.powerCap += UTIL.powerCap; else st.waterCap += UTIL.waterCap;
+      const def = PLANT_SPECS[p.spec];
+      if (!def || def.kind !== kind) continue;
+      caps[kind] += def.cap;
       for (const [dx, dz] of DIRS) {
         const nx = p.x + dx, nz = p.z + dz;
         if (!hasRoad(s, nx, nz)) continue;
         const ni = idx(nx, nz);
-        if (!net[ni]) { net[ni] = 1; q.push(ni); }
+        if (!arr[ni]) { arr[ni] = 1; q.push(ni); }
       }
     }
     for (let head = 0; head < q.length; head++) {
@@ -215,47 +252,90 @@ export function computeNetworks(s) {
         const nx = cx + dx, nz = cz + dz;
         if (!hasRoad(s, nx, nz)) continue;
         const ni = idx(nx, nz);
-        if (!net[ni]) { net[ni] = 1; q.push(ni); }
+        if (!arr[ni]) { arr[ni] = 1; q.push(ni); }
       }
     }
   }
-  return st;
+  for (const kind of COV_KINDS) {
+    const arr = net[kind];
+    const q = [];
+    for (const p of plants) {
+      const def = PLANT_SPECS[p.spec];
+      if (!def || def.kind !== kind) continue;
+      if (kind === 'garbage') caps.garbage += def.cap;
+      const r = def.radius;
+      if (r <= 0) continue;
+      for (const [dx, dz] of DIRS) {
+        const nx = p.x + dx, nz = p.z + dz;
+        if (!hasRoad(s, nx, nz)) continue;
+        const ni = idx(nx, nz);
+        if (arr[ni] < r) { arr[ni] = r; q.push(ni); }
+      }
+    }
+    for (let head = 0; head < q.length; head++) {
+      const ci = q[head];
+      const rem = arr[ci];
+      if (rem <= 1) continue;
+      const cx = ci % N, cz = (ci / N) | 0;
+      for (const [dx, dz] of DIRS) {
+        const nx = cx + dx, nz = cz + dz;
+        if (!hasRoad(s, nx, nz)) continue;
+        const ni = idx(nx, nz);
+        if (arr[ni] < rem - 1) { arr[ni] = rem - 1; q.push(ni); }
+      }
+    }
+  }
+  return caps;
 }
 
+const use = (table, type, level) => (table[type] && table[type][level]) || 0;
+
 export function computeStats(s) {
-  const net = computeNetworks(s);
-  const elec = s._elecNet, wnet = s._waterNet;
+  const caps = computeNetworks(s);
+  const net = s._net;
   const bs = s.buildings;
-  let pDem = 0, wDem = 0;
+  let pDem = 0, wDem = 0, sDem = 0, gDem = 0;
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
-    pDem += (POWER_USE[b.type] && POWER_USE[b.type][b.level]) || 0;
-    wDem += (WATER_USE[b.type] && WATER_USE[b.type][b.level]) || 0;
+    pDem += use(POWER_USE, b.type, b.level);
+    wDem += use(WATER_USE, b.type, b.level);
+    sDem += use(WATER_USE, b.type, b.level);
+    gDem += use(GARBAGE_USE, b.type, b.level);
   }
   let resCap = 0, cJobs = 0, iJobs = 0;
-  let powered = 0, watered = 0, pCum = 0, wCum = 0;
-  const connected = (b, net) => {
+  let powered = 0, watered = 0, sewered = 0, garbaged = 0;
+  let coveredFire = 0, coveredHealth = 0, coveredEdu = 0;
+  let pCum = 0, wCum = 0, sCum = 0, gCum = 0;
+  const reach = (b, netKind) => {
     for (const [dx, dz] of DIRS) {
       const nx = b.x + dx, nz = b.z + dz;
-      if (hasRoad(s, nx, nz) && net[idx(nx, nz)]) return true;
+      if (hasGroundRoad(s, nx, nz) && net[netKind][idx(nx, nz)]) return true;
     }
     return false;
   };
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
-    const pu = (POWER_USE[b.type] && POWER_USE[b.type][b.level]) || 0;
-    const wu = (WATER_USE[b.type] && WATER_USE[b.type][b.level]) || 0;
-    // 连着管网且容量还够 → 通；容量不够时超出的建筑轮流停电/停水
-    const okP = connected(b, elec) && pCum + pu <= net.powerCap + 1e-6;
-    if (okP) pCum += pu;
-    const okW = connected(b, wnet) && wCum + wu <= net.waterCap + 1e-6;
-    if (okW) wCum += wu;
-    b.powered = okP;
-    b.watered = okW;
+    const pu = use(POWER_USE, b.type, b.level);
+    const wu = use(WATER_USE, b.type, b.level);
+    const su = use(WATER_USE, b.type, b.level);
+    const gu = use(GARBAGE_USE, b.type, b.level);
+    const okP = reach(b, 'power') && pCum + pu <= caps.power + 1e-6; if (okP) pCum += pu;
+    const okW = reach(b, 'water') && wCum + wu <= caps.water + 1e-6; if (okW) wCum += wu;
+    const okS = reach(b, 'sewage') && sCum + su <= caps.sewage + 1e-6; if (okS) sCum += su;
+    const okG = reach(b, 'garbage') && gCum + gu <= caps.garbage + 1e-6; if (okG) gCum += gu;
+    b.powered = okP; b.watered = okW; b.sewered = okS; b.garbage = okG;
+    b.covFire = reach(b, 'fire');
+    b.covHealth = reach(b, 'health');
+    b.covEdu = reach(b, 'edu');
     if (okP) powered++;
     if (okW) watered++;
+    if (okS) sewered++;
+    if (okG) garbaged++;
+    if (b.covFire) coveredFire++;
+    if (b.covHealth) coveredHealth++;
+    if (b.covEdu) coveredEdu++;
     if (okP && okW) {
-      const cap = computeCap(b.type, b.level);
+      const cap = computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
       if (b.type === ZONE_R) resCap += cap;
       else if (b.type === ZONE_C) cJobs += cap;
       else if (b.type === ZONE_I) iJobs += cap;
@@ -263,11 +343,11 @@ export function computeStats(s) {
   }
   return {
     resCap, cJobs, iJobs, jobCap: cJobs + iJobs,
-    powerCap: net.powerCap, waterCap: net.waterCap,
-    powerDemand: Math.round(pDem), waterDemand: Math.round(wDem),
-    powerUsed: Math.round(pCum), waterUsed: Math.round(wCum),
-    powered, watered, total: bs.length,
+    powerCap: caps.power, waterCap: caps.water, sewageCap: caps.sewage, garbageCap: caps.garbage,
+    powerDemand: Math.round(pDem), waterDemand: Math.round(wDem), sewageDemand: Math.round(sDem), garbageDemand: Math.round(gDem),
+    powerUsed: Math.round(pCum), waterUsed: Math.round(wCum), sewageUsed: Math.round(sCum), garbageUsed: Math.round(gCum),
+    powered, watered, sewered, garbaged, coveredFire, coveredHealth, coveredEdu, total: bs.length,
   };
 }
 
-export { clamp };
+export { clamp, ZONE_R, ZONE_C, ZONE_I, codeType, codeDens, plantKind };
