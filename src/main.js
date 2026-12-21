@@ -223,6 +223,7 @@ function frame() {
   if (roadsDirty || zonesDirty || bDirty) view.syncTrees(state);
 
   view.updateCars(dt, state);
+  view.updatePeds(dt, state);
   updateCameraPan(dt);
   view.controls.update();
   view.updateEnv(state);

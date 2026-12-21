@@ -355,6 +355,49 @@ export function createView(container) {
   const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xcf3d3d, 0x2f66c4, 0xdfb32e, 0x3f8f5c, 0x8a5a3c, 0x9c3b9a, 0x4f8f9c, 0x1f2429, 0xd9d2c0];
   let cars = [];
 
+  // ---------------- 行人（小人） ----------------
+  // 结构：躯干 / 头 / 左右腿 / 左右臂 共 6 个 InstancedMesh，按步态相位摆动四肢；衣服与肤色用 instanceColor 区分
+  const MAXPEDS = 700;
+  const PED_OFF = 3.2;      // 走在人行道正中（距道路中线 3.2m）
+  const PED_BLEND = 3.2;    // 转弯时横向过渡距离（m），避免在路口瞬移
+  const pedMats = [];
+  const pedMat = () => {
+    const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+    pedMats.push(m);
+    return m;
+  };
+  const pedTorsoGeo = paintGeo(new THREE.BoxGeometry(0.42, 0.62, 0.25).translate(0, 1.13, 0), 0xffffff);
+  const pedHeadGeo = mergeGeometries([
+    paintGeo(new THREE.SphereGeometry(0.15, 10, 8).translate(0, 1.60, 0), 0xffffff),
+    paintGeo(new THREE.SphereGeometry(0.16, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.5).rotateX(-0.25).translate(0, 1.615, -0.015), 0x2c2c2c),
+  ], false);
+  const pedLegGeo = mergeGeometries([
+    paintGeo(new THREE.BoxGeometry(0.15, 0.70, 0.17).translate(0, -0.35, 0), 0xffffff),
+    paintGeo(new THREE.BoxGeometry(0.16, 0.09, 0.27).translate(0, -0.735, 0.045), 0x3a3a3a),
+  ], false);
+  const pedArmGeo = paintGeo(new THREE.BoxGeometry(0.11, 0.56, 0.12).translate(0, -0.28, 0), 0xffffff);
+  const pedTorso = new THREE.InstancedMesh(pedTorsoGeo, pedMat(), MAXPEDS);
+  const pedHead = new THREE.InstancedMesh(pedHeadGeo, pedMat(), MAXPEDS);
+  const pedLegL = new THREE.InstancedMesh(pedLegGeo, pedMat(), MAXPEDS);
+  const pedLegR = new THREE.InstancedMesh(pedLegGeo, pedMat(), MAXPEDS);
+  const pedArmL = new THREE.InstancedMesh(pedArmGeo, pedMat(), MAXPEDS);
+  const pedArmR = new THREE.InstancedMesh(pedArmGeo, pedMat(), MAXPEDS);
+  const pedMeshes = [pedTorso, pedHead, pedLegL, pedLegR, pedArmL, pedArmR];
+  for (const m of pedMeshes) {
+    m.frustumCulled = false;
+    m.castShadow = true;
+    m.count = 0;
+    scene.add(m);
+  }
+  const PED_SKIN = [0xf3cdaa, 0xe8b890, 0xd39a6c, 0xb07a52, 0x8a5a3c, 0xf7dcc2, 0xe3b08a];
+  const PED_SHIRT = [0xf4f4f2, 0xd8443a, 0x2f6fd0, 0x1f2a44, 0x3f8f5c, 0x6c8a3d, 0xf0c040, 0xe98aa8, 0x8d949e, 0x22262b, 0xe07a2e, 0x2a9da8, 0x6f4fa8, 0x9b3b3b, 0x4a6fa5, 0xdfd8c8, 0xb8c6d8, 0x39424e];
+  const PED_PANTS = [0x2b3445, 0x1c1f24, 0x4a5058, 0x7a6a4f, 0x3b3f2f, 0x545c6b, 0x24303f, 0x6b5a48, 0x8c8f96];
+  const pedParent = new THREE.Object3D();
+  const pedChild = new THREE.Object3D();
+  const pedMat4 = new THREE.Matrix4();
+  let peds = [];
+  function rightOf(dx, dz) { return [-dz, dx]; } // 行进方向 d 的右手侧单位向量（+Z 朝前时右手为 -X）
+
   // ---------------- 悬停高亮 ----------------
   const hover = new THREE.Mesh(
     new THREE.PlaneGeometry(CELL, CELL).rotateX(-Math.PI / 2),
@@ -658,6 +701,142 @@ export function createView(container) {
     dummy.rotation.set(0, 0, 0);
   }
 
+  // ---------------- 行人更新 ----------------
+  function spawnPed(s) {
+    if (!roadCells.length) return null;
+    const ci = roadCells[(Math.random() * roadCells.length) | 0];
+    const x = ci % N, z = (ci / N) | 0;
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] === 1);
+    if (!dirs.length) return null;
+    const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
+    const [rx, rz] = rightOf(dx, dz);
+    return {
+      fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
+      rx, rz, // 上一段行进方向的右侧向量（转弯过渡用）
+      v: 0.2 + Math.random() * 0.13, // 格/秒 ≈ 1.6–2.6 m/s
+      phase: Math.random() * Math.PI * 2,
+      sc: 0.9 + Math.random() * 0.2, // 身高差异
+      shirt: PED_SHIRT[(Math.random() * PED_SHIRT.length) | 0],
+      pants: PED_PANTS[(Math.random() * PED_PANTS.length) | 0],
+      skin: PED_SKIN[(Math.random() * PED_SKIN.length) | 0],
+    };
+  }
+
+  function syncPedPopulation(s) {
+    // 行人数量随人口/岗位增长，同时受道路长度限制；没有居民时街上是空的
+    const people = s.pop + s.jobsFilled * 0.6;
+    const target = Math.min(MAXPEDS, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
+    let guard = 0;
+    while (peds.length < target && guard++ < 40) {
+      const p = spawnPed(s);
+      if (!p) break;
+      peds.push(p);
+    }
+    if (peds.length > target) peds.length = target;
+  }
+
+  function pedPickNext(p, s) {
+    const pdx = p.tx - p.fx, pdz = p.tz - p.fz;
+    const opts = [];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = p.tx + dx, nz = p.tz + dz;
+      if (!inBounds(nx, nz)) continue;
+      if (nx === p.fx && nz === p.fz) continue;
+      if (s.roads[idx(nx, nz)] !== 1) continue;
+      opts.push([nx, nz, dx === pdx && dz === pdz ? 5 : 1]);
+    }
+    if (!opts.length) return s.roads[idx(p.fx, p.fz)] === 1 ? [p.fx, p.fz] : null; // 死胡同原路返回
+    let total = 0; for (const o of opts) total += o[2];
+    let r = Math.random() * total;
+    for (const o of opts) { r -= o[2]; if (r <= 0) return [o[0], o[1]]; }
+    return [opts[0][0], opts[0][1]];
+  }
+
+  // 当前格沿 lateral 方向那一侧有没有人行道：有则站在 0.42 高的路缘上，否则站在路面（0.31）
+  function pedSideY(s, x, z, rx, rz) {
+    const nx = x + rx, nz = z + rz;
+    return inBounds(nx, nz) && s.roads[idx(nx, nz)] === 1 ? 0.31 : 0.42;
+  }
+
+  function updatePeds(dt, s) {
+    const mult = s.paused ? 0 : Math.min(s.speed, 2.5);
+    let write = 0;
+    for (let k = 0; k < peds.length; k++) {
+      const p = peds[k];
+      if (s.roads[idx(p.tx, p.tz)] !== 1 || s.roads[idx(p.fx, p.fz)] !== 1) continue;
+      const adv = dt * mult * p.v;
+      p.t += adv;
+      p.phase += adv * 34; // 约每 1.5m 一个步态周期
+      let hop = 0;
+      while (p.t >= 1 && hop++ < 4) {
+        p.t -= 1;
+        const pdx = p.tx - p.fx, pdz = p.tz - p.fz;
+        const r = rightOf(pdx, pdz);
+        p.rx = r[0]; p.rz = r[1];
+        p.fx = p.tx; p.fz = p.tz;
+        const nxt = pedPickNext(p, s);
+        if (!nxt) { p.dead = true; break; }
+        p.tx = nxt[0]; p.tz = nxt[1];
+      }
+      if (p.dead) continue;
+      peds[write++] = p;
+    }
+    peds.length = write;
+    syncPedPopulation(s);
+
+    for (let k = 0; k < peds.length; k++) {
+      const p = peds[k];
+      const dx = p.tx - p.fx, dz = p.tz - p.fz;
+      const [rxT, rzT] = rightOf(dx, dz);
+      // 刚转弯的一段路：横向位置从上一段的右侧平滑过渡到新方向的右侧
+      let bl = 1 - Math.min(1, (p.t * CELL) / PED_BLEND);
+      bl = bl * bl * (3 - 2 * bl);
+      const [ax, az] = cellToWorld(p.fx, p.fz);
+      const [bx, bz] = cellToWorld(p.tx, p.tz);
+      const sx = ax + rxT * PED_OFF + (p.rx - rxT) * PED_OFF * bl;
+      const sz = az + rzT * PED_OFF + (p.rz - rzT) * PED_OFF * bl;
+      const ex = bx + rxT * PED_OFF;
+      const ez = bz + rzT * PED_OFF;
+      const px = sx + (ex - sx) * p.t;
+      const pz = sz + (ez - sz) * p.t;
+      const yA = pedSideY(s, p.fx, p.fz, rxT, rzT);
+      const yB = pedSideY(s, p.tx, p.tz, rxT, rzT);
+      const py = yA + (yB - yA) * p.t;
+
+      const sw = Math.sin(p.phase) * 0.55;
+      const bob = Math.abs(Math.sin(p.phase)) * 0.035;
+      pedParent.position.set(px, py + bob, pz);
+      pedParent.rotation.set(0, Math.atan2(dx, dz), 0);
+      pedParent.scale.setScalar(p.sc);
+      pedParent.updateMatrix();
+      const part = (mesh, lx, ly, lz, rx, rz) => {
+        pedChild.position.set(lx, ly, lz);
+        pedChild.rotation.set(rx || 0, 0, rz || 0);
+        pedChild.updateMatrix();
+        pedMat4.multiplyMatrices(pedParent.matrix, pedChild.matrix);
+        mesh.setMatrixAt(k, pedMat4);
+      };
+      part(pedTorso, 0, 0, 0, 0.05, Math.sin(p.phase) * 0.03);
+      part(pedHead, 0, -bob * 0.6, 0, -0.03, 0);
+      part(pedLegL, 0.1, 0.86, 0, sw, 0);
+      part(pedLegR, -0.1, 0.86, 0, -sw, 0);
+      part(pedArmL, 0.275, 1.41, 0, -sw * 0.75, 0);
+      part(pedArmR, -0.275, 1.41, 0, sw * 0.75, 0);
+
+      pedTorso.setColorAt(k, tmpColor.setHex(p.shirt));
+      pedArmL.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.9));
+      pedArmR.setColorAt(k, tmpColor.setHex(p.shirt).multiplyScalar(0.9));
+      pedLegL.setColorAt(k, tmpColor.setHex(p.pants));
+      pedLegR.setColorAt(k, tmpColor.setHex(p.pants));
+      pedHead.setColorAt(k, tmpColor.setHex(p.skin));
+    }
+    for (const m of pedMeshes) {
+      m.count = peds.length;
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+  }
+
   // ---------------- 昼夜环境更新 ----------------
   const PAL = {
     day: {
@@ -745,7 +924,10 @@ export function createView(container) {
     return worldToCell(hit.x, hit.z);
   }
 
-  function resetCars() { cars = []; carMesh.count = 0; carTopMesh.count = 0; }
+  function resetCars() {
+    cars = []; carMesh.count = 0; carTopMesh.count = 0;
+    peds = []; for (const m of pedMeshes) m.count = 0;
+  }
 
   function resize() {
     const w = container.clientWidth, h = container.clientHeight;
@@ -760,7 +942,7 @@ export function createView(container) {
 
   return {
     renderer, scene, camera, controls, sun, ground,
-    syncRoads, syncZones, syncBuildings, syncTrees, updateCars, resetCars,
+    syncRoads, syncZones, syncBuildings, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize,
     render() { composer.render(); },
   };
