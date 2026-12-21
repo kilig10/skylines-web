@@ -1,0 +1,111 @@
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  background: #0e141b; color: #eef3f8; user-select: none;
+}
+#viewport { position: fixed; inset: 0; }
+#viewport canvas { display: block; outline: none; }
+
+.panel {
+  position: fixed; z-index: 10;
+  background: rgba(16, 23, 33, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+  padding: 10px 14px;
+}
+.row { display: flex; gap: 6px; align-items: center; }
+
+/* 顶部数据栏 */
+#topbar {
+  top: 14px; left: 14px;
+  display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center;
+  max-width: calc(100vw - 400px);
+}
+.stat { display: flex; flex-direction: column; min-width: 72px; }
+.stat .label { font-size: 11px; color: #93a4b8; letter-spacing: 0.5px; }
+.stat .value { font-size: 17px; font-weight: 700; margin-top: 1px; font-variant-numeric: tabular-nums; }
+#money.negative { color: #ff6b6b; }
+#budget.pos { color: #7ee08a; }
+#budget.neg { color: #ff8a7a; }
+
+/* 右上按钮 */
+#right-top {
+  position: fixed; top: 14px; right: 14px; z-index: 10;
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+}
+#right-top .panel { position: static; padding: 6px 8px; }
+button {
+  font-family: inherit; font-size: 13px; color: #e8eef6;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 8px; padding: 6px 10px; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.05s;
+}
+button:hover { background: rgba(255, 255, 255, 0.16); }
+button:active { transform: translateY(1px); }
+button.active {
+  background: #2e86ff; border-color: #6ab0ff; color: #fff;
+  box-shadow: 0 0 0 2px rgba(46, 134, 255, 0.28);
+}
+.speed { min-width: 38px; }
+
+/* RCI 需求 */
+#demand { top: 170px; right: 14px; width: 196px; }
+.demand-title { font-size: 12px; color: #93a4b8; margin-bottom: 8px; letter-spacing: 1px; }
+.demand-row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 13px; }
+.demand-row span { width: 30px; color: #c9d6e6; }
+.demand-row .bar {
+  flex: 1; height: 10px; border-radius: 5px;
+  background: rgba(255, 255, 255, 0.10); overflow: hidden;
+}
+.demand-row .bar i {
+  display: block; height: 100%; width: 0%; border-radius: 5px;
+  transition: width 0.25s ease;
+}
+.demand-row .bar i.r { background: linear-gradient(90deg, #3fa35a, #6ee08a); }
+.demand-row .bar i.c { background: linear-gradient(90deg, #2779d8, #5fb4ff); }
+.demand-row .bar i.i { background: linear-gradient(90deg, #d69a1f, #ffd15c); }
+.demand-row em { width: 22px; text-align: right; font-style: normal; font-size: 12px; color: #b9c8da; font-variant-numeric: tabular-nums; }
+.demand-note { font-size: 11px; color: #7b8da2; line-height: 1.5; margin-top: 4px; }
+
+/* 底部工具栏 */
+#toolbar {
+  bottom: 16px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 6px; padding: 8px;
+}
+.tool {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  width: 76px; padding: 8px 4px 6px;
+}
+.tool b { font-size: 20px; font-weight: 400; line-height: 1.1; }
+.tool span { font-size: 11px; color: #c5d3e3; white-space: nowrap; }
+.tool.active span { color: #fff; }
+.tool.danger.active { background: #c0392b; border-color: #ff7b6b; box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.3); }
+
+/* 左下提示 */
+#hint {
+  left: 14px; bottom: 16px; max-width: 340px;
+  font-size: 11px; line-height: 1.65; color: #a9b9cc; padding: 8px 12px;
+  background: rgba(16, 23, 33, 0.60);
+}
+
+/* 提示气泡 */
+#toast {
+  position: fixed; top: 84px; left: 50%; transform: translate(-50%, -6px);
+  z-index: 30; padding: 9px 18px; border-radius: 10px;
+  background: rgba(20, 28, 40, 0.92); border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 14px; color: #fff; opacity: 0; pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 1100px) {
+  #hint { display: none; }
+  #topbar { max-width: 176px; gap: 4px 14px; padding: 8px 10px; }
+  .stat { min-width: 64px; }
+  .stat .value { font-size: 15px; }
+  #demand { top: 200px; }
+}

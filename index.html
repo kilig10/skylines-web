@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>天际线 Web · 城市建造原型</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- 左上：城市数据 -->
+  <div id="topbar" class="panel">
+    <div class="stat"><span class="label">资金</span><span id="money" class="value">¥0</span></div>
+    <div class="stat"><span class="label">人口</span><span id="pop" class="value">0</span></div>
+    <div class="stat"><span class="label">就业</span><span id="jobs" class="value">0</span></div>
+    <div class="stat"><span class="label">满意度</span><span id="happy" class="value">75%</span></div>
+    <div class="stat"><span class="label">日期</span><span id="date" class="value">2026年1月1日</span></div>
+    <div class="stat"><span class="label">月收支</span><span id="budget" class="value">¥0</span></div>
+  </div>
+
+  <!-- 右上：时间控制 + 存档 -->
+  <div id="right-top">
+    <div class="panel row">
+      <button id="btn-pause" title="暂停 / 继续（空格）">⏸</button>
+      <button class="speed" data-speed="1">1x</button>
+      <button class="speed" data-speed="2">2x</button>
+      <button class="speed" data-speed="3">3x</button>
+    </div>
+    <div class="panel row">
+      <button id="btn-save" title="保存到浏览器本地">保存</button>
+      <button id="btn-load" title="读取浏览器内的存档">读取</button>
+      <button id="btn-export" title="导出存档文件，可发给朋友">导出</button>
+      <button id="btn-import" title="导入存档文件">导入</button>
+      <button id="btn-new" title="重新开始">新游戏</button>
+      <input type="file" id="file-input" accept=".json,application/json" hidden />
+    </div>
+  </div>
+
+  <!-- 右侧：RCI 需求 -->
+  <div id="demand" class="panel">
+    <div class="demand-title">需求</div>
+    <div class="demand-row"><span>住宅</span><div class="bar"><i id="bar-r" class="r"></i></div><em id="val-r">0</em></div>
+    <div class="demand-row"><span>商业</span><div class="bar"><i id="bar-c" class="c"></i></div><em id="val-c">0</em></div>
+    <div class="demand-row"><span>工业</span><div class="bar"><i id="bar-i" class="i"></i></div><em id="val-i">0</em></div>
+    <div class="demand-note">RCI 需求高时，对应区域才会长出建筑</div>
+  </div>
+
+  <!-- 底部工具栏 -->
+  <div id="toolbar" class="panel">
+    <button class="tool active" data-tool="none"><b>🖱</b><span>视角</span></button>
+    <button class="tool" data-tool="road"><b>🛣️</b><span>道路 ¥30</span></button>
+    <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
+    <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
+    <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
+    <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
+  </div>
+
+  <!-- 左下：操作提示 -->
+  <div id="hint" class="panel">
+    左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
+    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停
+  </div>
+
+  <div id="toast"></div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
