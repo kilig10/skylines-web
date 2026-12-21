@@ -171,6 +171,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit2') setTool('zone2');
   else if (e.code === 'Digit3') setTool('zone3');
   else if (e.code === 'Escape') setTool('none');
+  else if (e.code === 'KeyT') { state.day += 15; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -186,7 +187,8 @@ function updateCameraPan(dt) {
   if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
   if (!mx && !mz) return;
   const c = view.camera, t = view.controls.target;
-  fwd.subVectors(t, c); fwd.y = 0; fwd.normalize();
+  fwd.subVectors(t, c.position);
+  fwd.y = 0; fwd.normalize();
   right.set(-fwd.z, 0, fwd.x);
   const sp = c.position.distanceTo(t) * 0.9 * dt;
   const dx = (fwd.x * mz + right.x * mx) * sp;
@@ -223,6 +225,7 @@ function frame() {
   view.updateCars(dt, state);
   updateCameraPan(dt);
   view.controls.update();
+  view.updateEnv(state);
   view.render();
 
   hudAcc += dt;

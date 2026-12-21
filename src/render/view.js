@@ -1,14 +1,22 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx } from '../core/config.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp } from '../core/config.js';
 import { makeGrassTexture, makeAsphaltTexture, makeConcreteTexture } from './textures.js';
 import { createBuildingKit } from './buildings.js';
 
 const HALF = WORLD / 2;
 const MAXCARS = 320;
 const MAXTREES = 1400;
-const VARIANT_CAP = 3000; // 每个建筑变体的实例上限
+const VARIANT_CAP = 3000;
+const MAX_LAMPS = 1600;
+const MAX_ZEBRA = 40000;
+const MAX_PADS = 6000;
 
 export function cellToWorld(x, z) {
   return [(x + 0.5) * CELL - HALF, (z + 0.5) * CELL - HALF];
@@ -26,8 +34,23 @@ function hashRnd(seed, k) {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
+function paintGeo(geo, hex) {
+  if (geo.index) geo = geo.toNonIndexed();
+  const c = new THREE.Color(hex);
+  const n = geo.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+function smoothstep(a, b, x) {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 // ---------------------------------------------------------------------------
-// 天空渐变（着色器球体），同时作为环境反射来源
+// 天空：渐变 + 太阳光晕 + 夜晚星空
 // ---------------------------------------------------------------------------
 const SKY_VERT = `
 varying vec3 vWorldPos;
@@ -40,11 +63,24 @@ const SKY_FRAG = `
 uniform vec3 topColor;
 uniform vec3 horizonColor;
 uniform vec3 bottomColor;
+uniform vec3 sunDir;
+uniform vec3 sunGlow;
+uniform float nightMix;
 varying vec3 vWorldPos;
+float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
 void main() {
-  float h = normalize(vWorldPos).y;
-  vec3 col = mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.62));
+  vec3 dir = normalize(vWorldPos);
+  float h = dir.y;
+  vec3 col = mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.58));
   col = mix(col, bottomColor, smoothstep(0.02, -0.25, h));
+  float sd = max(dot(dir, sunDir), 0.0);
+  col += sunGlow * (pow(sd, 1500.0) * 7.0 + pow(sd, 48.0) * 0.42 + pow(sd, 6.0) * 0.09);
+  if (nightMix > 0.01 && h > 0.02) {
+    vec3 ip = floor(dir * 230.0);
+    float n = hash(ip);
+    float tw = smoothstep(0.9969, 1.0, n);
+    col += vec3(0.85, 0.9, 1.0) * tw * nightMix * 1.5 * smoothstep(0.02, 0.22, h);
+  }
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -57,6 +93,9 @@ function makeSkyMaterial() {
       topColor: { value: new THREE.Color(0x3475c8) },
       horizonColor: { value: new THREE.Color(0xdcebf8) },
       bottomColor: { value: new THREE.Color(0x9fb7c9) },
+      sunDir: { value: new THREE.Vector3(0.45, 0.75, 0.35).normalize() },
+      sunGlow: { value: new THREE.Color(0xfff0d0) },
+      nightMix: { value: 0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
@@ -64,8 +103,9 @@ function makeSkyMaterial() {
 }
 
 export function createView(container) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(DPR);
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -74,8 +114,7 @@ export function createView(container) {
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const HORIZON = 0xd6e6f5;
-  scene.fog = new THREE.Fog(HORIZON, 750, 2300);
+  scene.fog = new THREE.Fog(0xd6e6f5, 780, 2400);
 
   // 天空穹顶
   const skyMat = makeSkyMaterial();
@@ -83,30 +122,32 @@ export function createView(container) {
   sky.frustumCulled = false;
   scene.add(sky);
 
-  // 环境贴图：由天空 + 太阳亮斑烘焙，给玻璃幕墙、车漆、水面提供反射
+  // 环境贴图（白天天空 + 太阳亮斑），给玻璃、车漆、水面做反射
   {
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envScene = new THREE.Scene();
-    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMat.clone()));
-    const sunBall = new THREE.Mesh(
-      new THREE.SphereGeometry(9, 16, 8),
-      new THREE.MeshBasicMaterial({ color: 0xfff6df })
+    const envMat = makeSkyMaterial();
+    envMat.uniforms.sunGlow.value = new THREE.Color(0xfff6df).multiplyScalar(2.2);
+    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), envMat));
+    const envGround = new THREE.Mesh(
+      new THREE.CircleGeometry(96, 24).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x5a6e4a })
     );
-    sunBall.position.set(240, 430, 170).normalize().multiplyScalar(86);
-    envScene.add(sunBall);
+    envGround.position.y = -4;
+    envScene.add(envGround);
     const envRT = pmrem.fromScene(envScene, 0.03);
     scene.environment = envRT.texture;
     pmrem.dispose();
   }
 
-  const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 1, 6000);
+  const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 1, 6000);
   camera.position.set(70, 300, 500);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 12, 0);
   controls.enableDamping = true;
   controls.dampingFactor = 0.09;
-  controls.minDistance = 25;
+  controls.minDistance = 22;
   controls.maxDistance = 1100;
   controls.minPolarAngle = 0.1;
   controls.maxPolarAngle = 1.42;
@@ -126,18 +167,19 @@ export function createView(container) {
   sun.shadow.camera.top = 430;
   sun.shadow.camera.bottom = -430;
   sun.shadow.camera.near = 20;
-  sun.shadow.camera.far = 1400;
+  sun.shadow.camera.far = 1500;
   sun.shadow.bias = -0.00025;
   sun.shadow.normalBias = 0.6;
   sun.shadow.radius = 3;
   scene.add(sun);
   scene.add(sun.target);
+  const moon = new THREE.DirectionalLight(0x8fa9dd, 0.0);
+  moon.position.set(-220, 320, -140);
+  scene.add(moon);
 
   // ---------------- 水面 + 地面 ----------------
-  const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(9000, 9000),
-    new THREE.MeshStandardMaterial({ color: 0x33638c, roughness: 0.16, metalness: 0.0 })
-  );
+  const waterMat = new THREE.MeshStandardMaterial({ color: 0x33638c, roughness: 0.15, metalness: 0.05 });
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), waterMat);
   water.rotation.x = -Math.PI / 2;
   water.position.y = -0.85;
   scene.add(water);
@@ -153,7 +195,7 @@ export function createView(container) {
   ground.receiveShadow = true;
   scene.add(ground);
 
-  // ---------------- 道路 / 人行道 / 标线 ----------------
+  // ---------------- 道路 / 人行道 / 标线 / 斑马线 ----------------
   const asphaltTex = makeAsphaltTexture();
   const roadMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(CELL, 0.3, CELL),
@@ -165,31 +207,50 @@ export function createView(container) {
   scene.add(roadMesh);
 
   const concreteTex = makeConcreteTexture();
-  const SIDEWALK_CAP = N * N * 4;
   const walkMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd6d2c8, roughness: 0.9, metalness: 0.0 }),
-    SIDEWALK_CAP
+    N * N * 4
   );
   walkMesh.receiveShadow = true;
   walkMesh.castShadow = true;
   walkMesh.frustumCulled = false;
   scene.add(walkMesh);
 
-  const markMesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 0.04, 1),
-    new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.7 }),
-    N * N
-  );
+  const paintMat = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.7, metalness: 0.0 });
+  const markMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), paintMat, N * N);
   markMesh.frustumCulled = false;
   scene.add(markMesh);
+  const zebraMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), paintMat, MAX_ZEBRA);
+  zebraMesh.frustumCulled = false;
+  scene.add(zebraMesh);
+
+  // ---------------- 路灯 ----------------
+  const lampPoleGeo = mergeGeometries([
+    paintGeo(new THREE.CylinderGeometry(0.075, 0.11, 5.4, 6).translate(0, 2.7, 0), 0x4a4f56),
+    paintGeo(new THREE.BoxGeometry(1.9, 0.08, 0.08).translate(0.95, 5.32, 0), 0x4a4f56),
+  ], false);
+  const lampPole = new THREE.InstancedMesh(
+    lampPoleGeo,
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.55 }),
+    MAX_LAMPS
+  );
+  lampPole.castShadow = true;
+  lampPole.frustumCulled = false;
+  lampPole.count = 0;
+  scene.add(lampPole);
+  const lampHeadMat = new THREE.MeshStandardMaterial({ color: 0x35302a, emissive: 0xffdca0, emissiveIntensity: 0.0, roughness: 0.4 });
+  const lampHead = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.14, 0.3).translate(1.78, 5.24, 0), lampHeadMat, MAX_LAMPS);
+  lampHead.frustumCulled = false;
+  lampHead.count = 0;
+  scene.add(lampHead);
 
   // ---------------- 规划色块 ----------------
   const zoneMeshes = {};
   for (const t of [1, 2, 3]) {
     const m = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(CELL * 0.94, CELL * 0.94).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: ZONE_INFO[t].color, transparent: true, opacity: 0.34, depthWrite: false }),
+      new THREE.MeshLambertMaterial({ color: ZONE_INFO[t].color, transparent: true, opacity: 0.36, depthWrite: false }),
       N * N
     );
     m.frustumCulled = false;
@@ -199,51 +260,57 @@ export function createView(container) {
     zoneMeshes[t] = m;
   }
 
-  // ---------------- 建筑（27 个变体，每个变体 墙体 + 顶部细节 两个实例网格） ----------------
+  // ---------------- 建筑 ----------------
   const kit = createBuildingKit();
   const trimMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.82,
-    metalness: 0.12,
+    roughness: 0.8,
+    metalness: 0.1,
     side: THREE.DoubleSide,
   });
-  const entries = [];                 // 所有变体的实例网格
+  const wallMats = [];
+  const entries = [];
   const matrixGrid = { 1: [[], [], []], 2: [[], [], []], 3: [[], [], []] };
   for (const type of [1, 2, 3]) {
     for (let level = 1; level <= 3; level++) {
       for (const v of kit.variants[type][level - 1]) {
         const wallMat = new THREE.MeshStandardMaterial({
-          map: v.wallTex,
+          map: v.map,
+          emissiveMap: v.emissiveMap,
+          emissive: 0xffffff,
+          emissiveIntensity: 0,
           roughness: v.roughness,
           metalness: v.metalness,
         });
+        wallMats.push(wallMat);
         const wall = new THREE.InstancedMesh(v.wallGeo, wallMat, VARIANT_CAP);
         const trim = new THREE.InstancedMesh(v.trimGeo, trimMat, VARIANT_CAP);
         wall.castShadow = true; wall.receiveShadow = true; wall.frustumCulled = false; wall.count = 0;
         trim.castShadow = true; trim.receiveShadow = true; trim.frustumCulled = false; trim.count = 0;
         scene.add(wall, trim);
-        const entry = { wall, trim, n: 0 };
+        const entry = { wall, trim, n: 0, w: v.w, d: v.d };
         entries.push(entry);
         matrixGrid[type][level - 1].push(entry);
       }
     }
   }
+  // 建筑脚下水泥地坪
+  const padMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 0.06, 1),
+    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xc4c0b5, roughness: 0.92 }),
+    MAX_PADS
+  );
+  padMesh.receiveShadow = true;
+  padMesh.frustumCulled = false;
+  padMesh.count = 0;
+  scene.add(padMesh);
 
   // ---------------- 树木 ----------------
   const treeGeo = (() => {
-    const paint = (geo, hex) => {
-      if (geo.index) geo = geo.toNonIndexed();
-      const c = new THREE.Color(hex);
-      const n = geo.attributes.position.count;
-      const arr = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
-      geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-      return geo;
-    };
-    const trunk = paint(new THREE.CylinderGeometry(0.18, 0.28, 2.6, 6).translate(0, 1.3, 0), 0x6a4a30);
-    const f1 = paint(new THREE.IcosahedronGeometry(1.75, 1).scale(1, 1.15, 1).translate(0, 3.9, 0), 0x4c8340);
-    const f2 = paint(new THREE.IcosahedronGeometry(1.15, 1).translate(0.55, 4.9, 0.25), 0x578f45);
-    const f3 = paint(new THREE.IcosahedronGeometry(1.0, 1).translate(-0.6, 4.6, -0.3), 0x437a3a);
+    const trunk = paintGeo(new THREE.CylinderGeometry(0.18, 0.28, 2.6, 6).translate(0, 1.3, 0), 0x6a4a30);
+    const f1 = paintGeo(new THREE.IcosahedronGeometry(1.75, 1).scale(1, 1.15, 1).translate(0, 3.9, 0), 0x4c8340);
+    const f2 = paintGeo(new THREE.IcosahedronGeometry(1.15, 1).translate(0.55, 4.9, 0.25), 0x578f45);
+    const f3 = paintGeo(new THREE.IcosahedronGeometry(1.0, 1).translate(-0.6, 4.6, -0.3), 0x437a3a);
     return mergeGeometries([trunk, f1, f2, f3], false);
   })();
   const treeMesh = new THREE.InstancedMesh(
@@ -257,31 +324,21 @@ export function createView(container) {
   treeMesh.count = 0;
   scene.add(treeMesh);
 
-  // ---------------- 车辆（车身实例 + 车窗/车轮实例） ----------------
-  const carBodyGeo = new THREE.BoxGeometry(1.75, 0.58, 3.7);
-  carBodyGeo.translate(0, 0.92, 0);
+  // ---------------- 车辆 ----------------
+  const carBodyGeo = new THREE.BoxGeometry(1.75, 0.58, 3.7).translate(0, 0.92, 0);
   const carTopGeo = (() => {
-    const paint = (geo, hex) => {
-      if (geo.index) geo = geo.toNonIndexed();
-      const c = new THREE.Color(hex);
-      const n = geo.attributes.position.count;
-      const arr = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
-      geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-      return geo;
-    };
-    const parts = [paint(new THREE.BoxGeometry(1.55, 0.52, 1.9).translate(0, 1.46, -0.2), 0x20262e)];
+    const parts = [paintGeo(new THREE.BoxGeometry(1.55, 0.52, 1.9).translate(0, 1.46, -0.2), 0x20262e)];
     for (const [wx, wz] of [[-0.82, 1.15], [0.82, 1.15], [-0.82, -1.15], [0.82, -1.15]]) {
       const wheel = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10);
       wheel.rotateZ(Math.PI / 2);
       wheel.translate(wx, 0.62, wz);
-      parts.push(paint(wheel, 0x15181c));
+      parts.push(paintGeo(wheel, 0x15181c));
     }
     return mergeGeometries(parts, false);
   })();
   const carMesh = new THREE.InstancedMesh(
     carBodyGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.55 }),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.6 }),
     MAXCARS
   );
   const carTopMesh = new THREE.InstancedMesh(
@@ -295,18 +352,34 @@ export function createView(container) {
     m.count = 0;
     scene.add(m);
   }
-  const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xcf3d3d, 0x2f66c4, 0xdfb32e, 0x3f8f5c, 0x8a5a3c, 0x9c3b9a, 0x4f8f9c];
+  const CAR_COLORS = [0xf2f2f2, 0xc7ccd2, 0x2c3037, 0xcf3d3d, 0x2f66c4, 0xdfb32e, 0x3f8f5c, 0x8a5a3c, 0x9c3b9a, 0x4f8f9c, 0x1f2429, 0xd9d2c0];
   let cars = [];
 
   // ---------------- 悬停高亮 ----------------
   const hover = new THREE.Mesh(
-    new THREE.PlaneGeometry(CELL * 1, CELL * 1).rotateX(-Math.PI / 2),
+    new THREE.PlaneGeometry(CELL, CELL).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false })
   );
   hover.position.y = 0.44;
   hover.renderOrder = 2;
   hover.visible = false;
   scene.add(hover);
+
+  // ---------------- 后期处理：GTAO 环境光遮蔽 + 泛光 + 色调映射输出 ----------------
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
+    Math.max(1, Math.floor(container.clientWidth * DPR)),
+    Math.max(1, Math.floor(container.clientHeight * DPR)),
+    { type: THREE.HalfFloatType, samples: 4 }
+  ));
+  composer.setPixelRatio(DPR);
+  composer.setSize(container.clientWidth, container.clientHeight);
+  composer.addPass(new RenderPass(scene, camera));
+  const W0 = container.clientWidth, H0 = container.clientHeight;
+  const bloom = new UnrealBloomPass(new THREE.Vector2(W0, H0), 0.3, 0.55, 0.85);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  const smaa = new SMAAPass(W0, H0);
+  composer.addPass(smaa);
 
   const dummy = new THREE.Object3D();
   const tmpColor = new THREE.Color();
@@ -319,7 +392,7 @@ export function createView(container) {
   function syncRoads(s) {
     dummy.rotation.set(0, 0, 0);
     roadCells = [];
-    let n = 0, m = 0, wn = 0;
+    let n = 0, m = 0, wn = 0, ln = 0, zn = 0;
     const isRoad = (x, z) => x >= 0 && z >= 0 && x < N && z < N && s.roads[idx(x, z)] === 1;
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
@@ -327,32 +400,26 @@ export function createView(container) {
         if (!s.roads[i]) continue;
         roadCells.push(i);
         const [wx, wz] = cellToWorld(x, z);
-        // 沥青路面
         dummy.position.set(wx, 0.15, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         roadMesh.setMatrixAt(n++, dummy.matrix);
 
-        // 人行道：哪一侧没有路，就在那一侧放一条
-        const sides = [
-          [0, -1, !isRoad(x, z - 1)],
-          [0, 1, !isRoad(x, z + 1)],
-          [-1, 0, !isRoad(x - 1, z)],
-          [1, 0, !isRoad(x + 1, z)],
-        ];
+        const w = isRoad(x - 1, z), e = isRoad(x + 1, z);
+        const up = isRoad(x, z - 1), dn = isRoad(x, z + 1);
+
+        // 人行道
+        const sides = [[0, -1, !up], [0, 1, !dn], [-1, 0, !w], [1, 0, !e]];
         for (const [dx, dz, need] of sides) {
           if (!need) continue;
           const sw = 1.6, sh = 0.42;
-          const ox = dx * (CELL / 2 - sw / 2), oz = dz * (CELL / 2 - sw / 2);
-          dummy.position.set(wx + ox, sh / 2, wz + oz);
+          dummy.position.set(wx + dx * (CELL / 2 - sw / 2), sh / 2, wz + dz * (CELL / 2 - sw / 2));
           dummy.scale.set(dx !== 0 ? sw : CELL, sh, dz !== 0 ? sw : CELL);
           dummy.updateMatrix();
           walkMesh.setMatrixAt(wn++, dummy.matrix);
         }
 
-        // 车道中心虚线（仅直行格）
-        const w = isRoad(x - 1, z), e = isRoad(x + 1, z);
-        const up = isRoad(x, z - 1), dn = isRoad(x, z + 1);
+        // 中心虚线
         const horiz = (w || e) && !(up || dn);
         const vert = (up || dn) && !(w || e);
         if (horiz || vert) {
@@ -362,17 +429,57 @@ export function createView(container) {
           dummy.updateMatrix();
           markMesh.setMatrixAt(m++, dummy.matrix);
         }
+
+        // 路口斑马线
+        const isJunction = (w || e) && (up || dn);
+        if (isJunction) {
+          const arms = [[1, 0, e], [-1, 0, w], [0, 1, dn], [0, -1, up]];
+          const off = CELL / 2 - 1.5;
+          for (const [dx, dz, has] of arms) {
+            if (!has) continue;
+            for (let k = 0; k < 6 && zn < MAX_ZEBRA; k++) {
+              const lat = -2.0 + k * 0.8;
+              if (dx !== 0) {
+                dummy.position.set(wx + dx * off, 0.322, wz + lat);
+                dummy.scale.set(1.7, 1, 0.42);
+              } else {
+                dummy.position.set(wx + lat, 0.322, wz + dz * off);
+                dummy.scale.set(0.42, 1, 1.7);
+              }
+              dummy.updateMatrix();
+              zebraMesh.setMatrixAt(zn++, dummy.matrix);
+            }
+          }
+        }
+
+        // 路灯：每隔几格放一盏，立在路边人行道上，灯臂朝向路中
+        if ((x * 7 + z * 13) % 5 === 0 && ln < MAX_LAMPS) {
+          const side = sides.find((sd) => sd[2]);
+          if (side) {
+            const [dx, dz] = side;
+            const px = wx + dx * (CELL / 2 - 0.85), pz = wz + dz * (CELL / 2 - 0.85);
+            const vx = -dx, vz = -dz;
+            dummy.position.set(px, 0.42, pz);
+            dummy.rotation.set(0, Math.atan2(-vz, vx), 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            lampPole.setMatrixAt(ln, dummy.matrix);
+            lampHead.setMatrixAt(ln, dummy.matrix);
+            ln++;
+            dummy.rotation.set(0, 0, 0);
+          }
+        }
       }
     }
-    roadMesh.count = n;
-    roadMesh.instanceMatrix.needsUpdate = true;
-    walkMesh.count = wn;
-    walkMesh.instanceMatrix.needsUpdate = true;
-    markMesh.count = m;
-    markMesh.instanceMatrix.needsUpdate = true;
+    roadMesh.count = n; roadMesh.instanceMatrix.needsUpdate = true;
+    walkMesh.count = wn; walkMesh.instanceMatrix.needsUpdate = true;
+    markMesh.count = m; markMesh.instanceMatrix.needsUpdate = true;
+    zebraMesh.count = zn; zebraMesh.instanceMatrix.needsUpdate = true;
+    lampPole.count = ln; lampPole.instanceMatrix.needsUpdate = true;
+    lampHead.count = ln; lampHead.instanceMatrix.needsUpdate = true;
   }
 
-  // ---------------- 规划色块同步 ----------------
+  // ---------------- 规划色块 ----------------
   function syncZones(s) {
     dummy.rotation.set(0, 0, 0);
     const counts = { 1: 0, 2: 0, 3: 0 };
@@ -384,8 +491,7 @@ export function createView(container) {
         dummy.position.set(wx, 0.05 + t * 0.01, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        const mesh = zoneMeshes[t];
-        mesh.setMatrixAt(counts[t]++, dummy.matrix);
+        zoneMeshes[t].setMatrixAt(counts[t]++, dummy.matrix);
       }
     }
     for (const t of [1, 2, 3]) {
@@ -394,10 +500,11 @@ export function createView(container) {
     }
   }
 
-  // ---------------- 建筑同步 ----------------
+  // ---------------- 建筑 ----------------
   function syncBuildings(s) {
     dummy.rotation.set(0, 0, 0);
     for (const e of entries) e.n = 0;
+    let padN = 0;
     const bs = s.buildings;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
@@ -417,6 +524,12 @@ export function createView(container) {
       entry.wall.setMatrixAt(entry.n, dummy.matrix);
       entry.trim.setMatrixAt(entry.n, dummy.matrix);
       entry.n++;
+      if (padN < MAX_PADS) {
+        dummy.position.set(cx + jx, 0.03, cz + jz);
+        dummy.scale.set(entry.w + 1.1, 1, entry.d + 1.1);
+        dummy.updateMatrix();
+        padMesh.setMatrixAt(padN++, dummy.matrix);
+      }
     }
     for (const e of entries) {
       e.wall.count = e.n;
@@ -424,10 +537,12 @@ export function createView(container) {
       e.wall.instanceMatrix.needsUpdate = true;
       e.trim.instanceMatrix.needsUpdate = true;
     }
+    padMesh.count = padN;
+    padMesh.instanceMatrix.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
   }
 
-  // ---------------- 树木同步（只长在空地上） ----------------
+  // ---------------- 树木 ----------------
   function syncTrees(s) {
     dummy.rotation.set(0, 0, 0);
     let n = 0;
@@ -543,6 +658,75 @@ export function createView(container) {
     dummy.rotation.set(0, 0, 0);
   }
 
+  // ---------------- 昼夜环境更新 ----------------
+  const PAL = {
+    day: {
+      top: new THREE.Color(0x3475c8), hor: new THREE.Color(0xdcebf8), bot: new THREE.Color(0x9fb7c9),
+      sun: new THREE.Color(0xfff1dc), hemiSky: new THREE.Color(0xcfe3ff), hemiGround: new THREE.Color(0x4f5b3c),
+      water: new THREE.Color(0x33638c),
+    },
+    dusk: {
+      top: new THREE.Color(0x3d4f8f), hor: new THREE.Color(0xff9055), bot: new THREE.Color(0x6b5960),
+      sun: new THREE.Color(0xffa257), hemiSky: new THREE.Color(0xf2b58f), hemiGround: new THREE.Color(0x4a3f3a),
+      water: new THREE.Color(0x3a4a68),
+    },
+    night: {
+      top: new THREE.Color(0x050a18), hor: new THREE.Color(0x152340), bot: new THREE.Color(0x0a101c),
+      sun: new THREE.Color(0x000000), hemiSky: new THREE.Color(0x2c3f66), hemiGround: new THREE.Color(0x0c0f14),
+      water: new THREE.Color(0x0a1626),
+    },
+  };
+  const cA = new THREE.Color(), cB = new THREE.Color();
+  const sunDirV = new THREE.Vector3();
+
+  function mixPal(key, day, dusk, out) {
+    out.copy(PAL.night[key]).lerp(PAL.day[key], day).lerp(PAL.dusk[key], dusk);
+    return out;
+  }
+
+  function updateEnv(s) {
+    // 昼夜循环：120 个游戏日 = 一个完整昼夜（1x 速度下约 84 秒），从上午 9 点左右开始
+    const CYCLE_DAYS = 120;
+    const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
+    const hour = frac * 24;
+    const a = ((hour - 6) / 12) * Math.PI;
+    const elev = Math.sin(a);
+    const day = smoothstep(-0.08, 0.24, elev);
+    const dusk = Math.max(0, 1 - Math.abs(elev - 0.05) / 0.28);
+    const lampF = 1 - smoothstep(0.02, 0.22, elev);
+
+    sunDirV.set(Math.cos(a) * 0.88, Math.sin(a), 0.42).normalize();
+    if (elev > -0.02) sun.position.copy(sunDirV).multiplyScalar(560).add(sun.target.position);
+    sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4;
+    sun.color.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.32, 0, 1));
+    moon.intensity = (1 - day) * 0.5;
+
+    hemi.intensity = 0.2 + 0.4 * day + 0.12 * dusk;
+    hemi.color.copy(mixPal('hemiSky', day, dusk, cA));
+    hemi.groundColor.copy(mixPal('hemiGround', day, dusk, cB));
+
+    const u = skyMat.uniforms;
+    u.topColor.value.copy(mixPal('top', day, dusk * 0.8, cA));
+    u.horizonColor.value.copy(mixPal('hor', day, dusk * 0.9, cB));
+    u.bottomColor.value.copy(mixPal('bot', day, dusk, cA));
+    u.sunDir.value.copy(sunDirV);
+    const glow = Math.max(0, Math.min(1, elev * 5 + 0.8));
+    cA.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.3, 0, 1)).multiplyScalar(glow * 1.8);
+    u.sunGlow.value.copy(cA);
+    u.nightMix.value = 1 - day;
+
+    // 雾 = 地平线颜色
+    scene.fog.color.copy(u.horizonColor.value);
+
+    // 夜景：亮灯窗户 + 路灯 + 泛光
+    for (const m of wallMats) m.emissiveIntensity = lampF * 2.6;
+    lampHeadMat.emissiveIntensity = lampF * 4.5 + 0.04;
+    bloom.strength = 0.2 + lampF * 0.55;
+    scene.environmentIntensity = 0.22 + 0.78 * day;
+    waterMat.color.copy(mixPal('water', day, dusk, cA));
+    waterMat.envMapIntensity = 0.35 + 0.65 * day;
+  }
+
   function setHover(cell, colorHex) {
     if (!cell || colorHex === null || colorHex === undefined) { hover.visible = false; return; }
     const [wx, wz] = cellToWorld(cell[0], cell[1]);
@@ -565,16 +749,19 @@ export function createView(container) {
 
   function resize() {
     const w = container.clientWidth, h = container.clientHeight;
+    if (w === 0 || h === 0) return;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    composer.setSize(w, h);
+    bloom.setSize(w, h);
   }
   window.addEventListener('resize', resize);
 
   return {
     renderer, scene, camera, controls, sun, ground,
     syncRoads, syncZones, syncBuildings, syncTrees, updateCars, resetCars,
-    setHover, pickCell, resize,
-    render() { renderer.render(scene, camera); },
+    updateEnv, setHover, pickCell, resize,
+    render() { composer.render(); },
   };
 }
