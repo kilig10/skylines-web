@@ -814,61 +814,230 @@ function addRoofAC(parts, rnd, w, d, h, count = 1) {
 
 const pick = (arr, i) => arr[i % arr.length];
 
+// ---------------------------------------------------------------------------
+// 建筑变体：3 类 × 3 级 × 12 种 = 108 种模型
+// 每个 (类型, 等级) 组有 12 个变体：6 种「造型原型」× 不同层数 / 长宽 / 屋顶构件；
+// 立面贴图按 (类型, 等级, 层数, 开间, 样式) 缓存共享，变体多但贴图数量不涨。
+// ---------------------------------------------------------------------------
+export const BUILDING_VARIANTS = 12;
+
+const texCache = new Map();
+function texFor(kind, level, floors, bays, style) {
+  const key = `${kind}:${level}:${floors}:${bays}:${style}`;
+  let t = texCache.get(key);
+  if (t) return t;
+  const rnd = mulberry32(9000 + kind * 10000 + level * 100 + floors * 7 + bays * 3 + style * 31);
+  if (kind === 1) t = paintResidential(rnd, floors, bays, level);
+  else if (kind === 2) t = paintCommercial(rnd, floors, bays, level);
+  else t = paintIndustrial(rnd, level * 2, 3, level + style * 0);
+  texCache.set(key, t);
+  return t;
+}
+
+// 低密度住宅（2~3 层）：双坡小屋 / 带门廊 / 带车库 / 联排平顶 / 带附房院落 / 现代平顶
+const RES_SPEC = {
+  1: [
+    { a: 'gable',     w: 4.9, d: 5.8, f: 2 },
+    { a: 'garage',    w: 4.6, d: 5.4, f: 2 },
+    { a: 'porch',     w: 5.6, d: 5.0, f: 2 },
+    { a: 'town',      w: 6.4, d: 4.9, f: 3 },
+    { a: 'gable',     w: 4.4, d: 6.2, f: 2 },
+    { a: 'courtyard', w: 5.0, d: 5.4, f: 2 },
+    { a: 'gable',     w: 5.3, d: 5.6, f: 3 },
+    { a: 'porch',     w: 5.0, d: 6.0, f: 3 },
+    { a: 'town',      w: 5.9, d: 5.3, f: 2 },
+    { a: 'garage',    w: 4.8, d: 5.1, f: 3 },
+    { a: 'courtyard', w: 4.8, d: 5.6, f: 3 },
+    { a: 'modern',    w: 5.4, d: 5.6, f: 3 },
+  ],
+  2: [
+    { a: 'slab',    w: 6.9, d: 4.9, f: 6 },
+    { a: 'point',   w: 5.7, d: 5.7, f: 8 },
+    { a: 'shop',    w: 6.2, d: 5.8, f: 7 },
+    { a: 'setback', w: 6.4, d: 6.0, f: 9 },
+    { a: 'balcony', w: 6.0, d: 5.6, f: 5 },
+    { a: 'twin',    w: 6.6, d: 5.4, f: 11 },
+    { a: 'slab',    w: 6.6, d: 4.7, f: 8 },
+    { a: 'point',   w: 5.9, d: 5.9, f: 11 },
+    { a: 'shop',    w: 6.3, d: 5.6, f: 5 },
+    { a: 'setback', w: 6.2, d: 6.2, f: 7 },
+    { a: 'twin',    w: 6.4, d: 5.8, f: 9 },
+    { a: 'garden',  w: 6.0, d: 5.8, f: 6 },
+  ],
+  3: [
+    { a: 'tower', w: 5.8, d: 5.8, f: 18 },
+    { a: 'slab',  w: 6.9, d: 4.9, f: 15 },
+    { a: 'step',  w: 6.4, d: 6.2, f: 22 },
+    { a: 'twin',  w: 6.6, d: 5.8, f: 26 },
+    { a: 'fin',   w: 5.8, d: 5.8, f: 18 },
+    { a: 'spire', w: 5.4, d: 5.4, f: 30 },
+    { a: 'tower', w: 6.1, d: 6.1, f: 22 },
+    { a: 'slab',  w: 6.8, d: 4.7, f: 18 },
+    { a: 'step',  w: 6.2, d: 6.0, f: 15 },
+    { a: 'fin',   w: 6.0, d: 6.0, f: 12 },
+    { a: 'twin',  w: 6.4, d: 6.2, f: 18 },
+    { a: 'spire', w: 5.6, d: 5.6, f: 26 },
+  ],
+};
+
 function makeResidential(level, idx) {
   const rnd = mulberry32(1000 + level * 100 + idx);
-  let w, d, floors;
-  if (level === 1) {
-    w = pick([4.6, 5.3, 4.9, 5.6, 4.2], idx) + rnd() * 0.4;
-    d = pick([5.7, 5.1, 5.0, 5.4, 5.9], idx) + rnd() * 0.4;
-    floors = pick([2, 3, 2, 3, 2], idx);
-  } else if (level === 2) {
-    w = d = pick([5.9, 6.2, 6.0, 6.4, 6.1], idx) + rnd() * 0.35;
-    floors = pick([6, 8, 9, 5, 11], idx);
-  } else {
-    w = d = pick([6.4, 6.6, 6.3, 6.5, 6.2], idx) + rnd() * 0.35;
-    floors = pick([12, 15, 18, 22, 10], idx);
-  }
+  const spec = RES_SPEC[level][idx % RES_SPEC[level].length];
+  const { w, d, f: floors } = spec;
   const fh = 3.0;
   const h = floors * fh;
   const bays = Math.max(2, Math.round(w / 3.0));
-  const tex = paintResidential(rnd, floors, bays, level);
+  const tex = texFor(1, level, floors, bays, idx % (level === 1 ? 2 : 1));
   const wallGeo = new THREE.BoxGeometry(w, h, d);
   wallGeo.translate(0, h / 2, 0);
   const parts = [];
   const roofParts = [];
   parts.push(box(w - 0.2, 0.22, d - 0.2, 0, h + 0.11, 0, TRIM.roof));
-  if (level === 1) {
-    const rh = 1.7 + rnd() * 0.7;
-    const roofHex = [0x9c4a34, 0x8a4438, 0x7d4c3c, 0xa2583c, 0x73503f][Math.floor(rnd() * 5)];
-    // 屋檐挑出 + 瓦面
+  const roofHex = [0x9c4a34, 0x8a4438, 0x7d4c3c, 0xa2583c, 0x73503f][Math.floor(rnd() * 5)];
+
+  const gableRoof = (rh, dormer = true) => {
     parts.push(box(w + 0.7, 0.16, d + 0.7, 0, h + 0.24, 0, 0xd8d2c6));
     roofParts.push(gable(w + 0.62, d + 0.62, rh, roofHex, 0, h + 0.3, 0));
-    // 屋脊瓦
     roofParts.push(box(0.28, 0.14, d + 0.66, 0, h + 0.3 + rh + 0.04, 0, 0x6b4436));
-    // 老虎窗
-    if (idx !== 1) {
+    if (dormer) {
       const dz = d * 0.2;
       parts.push(box(1.1, 0.95, 1.1, 0, h + 0.3 + rh * 0.42, dz, 0xe9e1d2));
       roofParts.push(gable(1.3, 1.3, 0.45, roofHex, 0, h + 0.3 + rh * 0.42 + 0.47, dz));
     }
+  };
+  const chimney = () => {
+    const rh = 2.0;
     const cx = (rnd() - 0.5) * w * 0.5;
-    parts.push(box(0.55, rh + 0.9, 0.55, cx, h + 0.3 + (rh + 0.9) / 2 - 0.2, -d * 0.2, 0x8a5a4a));
-    parts.push(box(0.66, 0.12, 0.66, cx, h + 0.3 + rh + 0.72, -d * 0.2, 0x6f4a3c));
-    addDrainPipes(parts, w, d, h);
-  } else {
+    parts.push(box(0.55, 3.0, 0.55, cx, h + 0.3 + 1.0, -d * 0.2, 0x8a5a4a));
+    parts.push(box(0.66, 0.12, 0.66, cx, h + 0.3 + 2.55, -d * 0.2, 0x6f4a3c));
+    return rh;
+  };
+
+  if (level === 1) {
+    if (spec.a === 'gable') {
+      const rh = 1.7 + rnd() * 0.7;
+      gableRoof(rh, rnd() < 0.75);
+      chimney();
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'porch') {
+      const rh = 1.6 + rnd() * 0.6;
+      gableRoof(rh, false);
+      chimney();
+      // 前门廊：地台 + 两根柱 + 小雨棚 + 台阶
+      parts.push(box(w * 0.56, 0.16, 1.25, 0, 0.24, d / 2 + 0.58, TRIM.concreteLight));
+      parts.push(box(0.16, 2.35, 0.16, -w * 0.25, 1.2, d / 2 + 1.08, 0xe9e1d2));
+      parts.push(box(0.16, 2.35, 0.16, w * 0.25, 1.2, d / 2 + 1.08, 0xe9e1d2));
+      roofParts.push(gable(w * 0.6, 1.5, 0.42, roofHex, 0, 2.4, d / 2 + 0.58));
+      parts.push(box(w * 0.3, 0.12, 0.55, 0, 0.06, d / 2 + 1.42, TRIM.concrete));
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'garage') {
+      const rh = 1.6 + rnd() * 0.6;
+      gableRoof(rh, false);
+      // 侧挂车库（平顶 + 卷帘门），总宽 w + 2.0 ≤ 6.8
+      const gx = -(w / 2 + 0.95);
+      const gd = d * 0.64;
+      parts.push(box(1.95, 2.55, gd, gx, 1.28, d * 0.06, TRIM.concreteLight));
+      parts.push(box(2.08, 0.14, gd + 0.12, gx, 2.62, d * 0.06, TRIM.roof));
+      parts.push(box(1.5, 1.95, 0.08, gx, 1.06, d * 0.06 + gd / 2 + 0.04, 0x5c5348));
+      parts.push(box(1.56, 0.1, 0.1, gx, 2.08, d * 0.06 + gd / 2 + 0.06, TRIM.metalDark));
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'town') {
+      // 联排：平顶女儿墙 + 屋顶露台栏杆 + 单元雨棚
+      addParapet(parts, w, d, h, 0.55, 0.22);
+      for (let k = 0; k < 4; k++) {
+        parts.push(box(0.07, 0.75, 0.07, -w * 0.42 + k * (w * 0.84 / 3), h + 0.55 + 0.38, d * 0.38, TRIM.rail));
+      }
+      parts.push(box(w * 0.86, 0.07, 0.07, 0, h + 0.55 + 0.76, d * 0.38, TRIM.rail));
+      parts.push(box(w * 0.44, 0.16, 0.95, 0, 2.75, d / 2 + 0.45, 0x8d939a));
+      parts.push(box(w * 0.44, 0.08, 1.0, 0, 2.85, d / 2 + 0.45, TRIM.metalLight));
+      parts.push(box(0.9, 0.14, 0.5, 0, 0.07, d / 2 + 1.08, TRIM.concrete));
+      addRoofAC(parts, rnd, w * 0.7, d * 0.6, h, 1);
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'courtyard') {
+      const rh = 1.5 + rnd() * 0.6;
+      gableRoof(rh, true);
+      chimney();
+      // 后院附房 + 侧廊架
+      const ax = w * 0.12;
+      parts.push(box(w * 0.56, h * 0.62, 1.5, ax, h * 0.31, -(d / 2 + 0.72), TRIM.concreteLight));
+      roofParts.push(gable(w * 0.56 + 0.3, 1.7, 0.5, roofHex, ax, h * 0.62 + 0.02, -(d / 2 + 0.72)));
+      for (let k = 0; k < 3; k++) {
+        parts.push(box(0.1, 2.35, 0.1, -(w / 2 + 0.55), 1.18, -d * 0.3 + k * d * 0.3, 0xe9e1d2));
+      }
+      parts.push(box(0.9, 0.1, d * 0.72, -(w / 2 + 0.55), 2.4, -d * 0.0, 0x8a7a66));
+      for (let k = 0; k < 4; k++) parts.push(box(0.72, 0.07, 0.12, -(w / 2 + 0.55), 2.46, -d * 0.28 + k * d * 0.19, 0x9c8a74));
+      addDrainPipes(parts, w, d, h);
+    } else { // modern
+      addParapet(parts, w, d, h, 0.62, 0.24);
+      parts.push(box(w * 0.52, 0.3, d * 0.34, -w * 0.1, h + 0.55, d * 0.14, TRIM.metalDark));
+      parts.push(box(w * 0.46, 0.07, d * 0.3, -w * 0.1, h + 0.72, d * 0.14, 0x9ec3d6));
+      parts.push(box(w * 0.5, 0.14, 0.95, w * 0.08, 3.05, d / 2 + 0.42, TRIM.concreteLight));
+      parts.push(box(w * 0.5, 0.72, 0.07, w * 0.08, 3.5, d / 2 + 0.9, TRIM.rail));
+      parts.push(box(0.3, 2.4, 0.3, w * 0.3, h + 1.2, -d * 0.3, TRIM.chimney));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+      addDrainPipes(parts, w, d, h);
+    }
+  } else if (level === 2) {
     addParapet(parts, w, d, h, 0.62, 0.24);
-    addRoofAC(parts, rnd, w, d, h, 1);
     addDrainPipes(parts, w, d, h);
-    addACUnits(parts, rnd, w, d, floors, fh);
-    if (level === 2) {
-      // 楼梯间 + 水箱
-      parts.push(box(w * 0.3, 1.6, d * 0.32, w * 0.18, h + 0.8, -d * 0.12, TRIM.concreteLight));
-      parts.push(box(w * 0.3 + 0.16, 0.12, d * 0.32 + 0.16, w * 0.18, h + 1.66, -d * 0.12, TRIM.roof));
-      parts.push(box(0.7, 1.1, 0.08, w * 0.18, h + 0.6, -d * 0.12 + d * 0.16 + 0.03, 0x5c5348));
-      addWaterTank(parts, -w * 0.2, h + 0.62, d * 0.16, 0.62, 1.45);
+    if (spec.a === 'slab') {
       addBalconies(parts, rnd, w, d, floors, fh);
-    } else {
-      // 高层：退台塔冠 + 设备层 + 天线
+      parts.push(box(w * 0.26, 1.7, d * 0.34, -w * 0.26, h + 0.85, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.26 + 0.16, 0.12, d * 0.34 + 0.16, -w * 0.26, h + 1.76, 0, TRIM.roof));
+      addWaterTank(parts, w * 0.24, h + 0.62, d * 0.12, 0.62, 1.45);
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+    } else if (spec.a === 'point') {
+      parts.push(box(w * 0.32, 1.9, d * 0.32, w * 0.16, h + 0.95, -d * 0.12, TRIM.concreteLight));
+      parts.push(box(w * 0.32 + 0.18, 0.12, d * 0.32 + 0.18, w * 0.16, h + 1.96, -d * 0.12, TRIM.roof));
+      parts.push(box(0.7, 1.1, 0.08, w * 0.16, h + 0.6, -d * 0.12 + d * 0.16 + 0.03, 0x5c5348));
+      addWaterTank(parts, -w * 0.2, h + 0.62, d * 0.16, 0.62, 1.45);
+      addACUnits(parts, rnd, w, d, floors, fh);
+      addBalconies(parts, rnd, w, d, floors, fh);
+    } else if (spec.a === 'shop') {
+      // 底商公寓：底层雨棚 + 店招 + 彩色条纹
+      const signHex = [0xb23a34, 0x2a5fa8, 0x2c7a52, 0xc07a22, 0x6a468c][Math.floor(rnd() * 5)];
+      parts.push(box(w + 0.7, 0.2, d + 0.7, 0, 3.08, 0, 0x8d939a));
+      parts.push(box(w + 0.76, 0.07, d + 0.76, 0, 3.22, 0, TRIM.metalLight));
+      parts.push(box(w * 0.6, 0.7, 0.16, 0, 3.72, d / 2 + 0.1, signHex));
+      parts.push(box(w * 0.54, 0.5, 0.1, 0, 3.72, d / 2 + 0.15, 0xf6f1e2));
+      for (let k = 0; k < 4; k++) parts.push(box(w * 0.065, 0.26, 0.04, -w * 0.16 + k * w * 0.107, 3.72, d / 2 + 0.21, signHex));
+      addBalconies(parts, rnd, w, d, floors, fh);
+      addWaterTank(parts, -w * 0.24, h + 0.62, -d * 0.2, 0.58, 1.4);
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+    } else if (spec.a === 'setback') {
+      parts.push(box(w * 0.62, 2.6, d * 0.62, 0, h + 1.3, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.62 + 0.22, 0.16, d * 0.62 + 0.22, 0, h + 2.68, 0, TRIM.concrete));
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.09, 0.8, 0.09, sx * (w / 2 - 0.25), h + 0.4, sz * (d / 2 - 0.25), TRIM.rail));
+      }
+      parts.push(box(w * 0.42, 0.08, 0.08, 0, h + 0.8, -d / 2 + 0.25, TRIM.rail));
+      addBalconies(parts, rnd, w, d, floors, fh);
+      addRoofAC(parts, rnd, w * 0.5, d * 0.5, h + 2.6, 1);
+    } else if (spec.a === 'balcony') {
+      addBalconies(parts, rnd, w, d, floors, fh);
+      addACUnits(parts, rnd, w, d, floors, fh);
+      parts.push(box(w * 0.3, 1.5, d * 0.3, 0, h + 0.75, 0, TRIM.concreteLight));
+      addWaterTank(parts, -w * 0.26, h + 0.62, -d * 0.22, 0.52, 1.3);
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+    } else if (spec.a === 'twin') {
+      parts.push(box(w * 0.3, 1.6, d * 0.34, w * 0.2, h + 0.8, -d * 0.16, TRIM.concreteLight));
+      parts.push(box(w * 0.26, 1.2, d * 0.28, -w * 0.22, h + 0.6, d * 0.2, TRIM.concreteLight));
+      parts.push(cyl(0.05, 0.09, 4.2, 6, w * 0.2, h + 1.6 + 2.1, -d * 0.16, TRIM.antenna));
+      addBalconies(parts, rnd, w, d, floors, fh);
+      addACUnits(parts, rnd, w, d, floors, fh);
+    } else { // garden
+      addParapet(parts, w, d, h + 0.0, 0.74, 0.24);
+      for (let k = 0; k < 4; k++) {
+        parts.push(box(w * 0.16, 0.42, 0.5, -w * 0.3 + k * w * 0.2, h + 0.92, d * 0.34, 0x5f7a4a));
+      }
+      parts.push(box(w * 0.7, 0.44, 0.44, 0, h + 0.93, -d * 0.34, 0x587346));
+      addWaterTank(parts, w * 0.24, h + 0.62, -d * 0.1, 0.56, 1.35);
+      addBalconies(parts, rnd, w, d, floors, fh);
+    }
+  } else { // level 3 高层住宅
+    addParapet(parts, w, d, h, 0.7, 0.26);
+    addDrainPipes(parts, w, d, h);
+    if (spec.a === 'tower') {
       const pw = w * 0.56, pd = d * 0.56;
       parts.push(box(pw, 1.9, pd, 0, h + 1.05, 0, TRIM.concreteLight));
       parts.push(box(pw + 0.2, 0.16, pd + 0.2, 0, h + 2.08, 0, TRIM.concrete));
@@ -877,8 +1046,53 @@ function makeResidential(level, idx) {
       parts.push(cyl(0.05, 0.1, 5.0, 6, 0.45, h + 3.1 + 2.5, 0.35, TRIM.antenna));
       parts.push(cyl(0.04, 0.07, 3.2, 6, -0.5, h + 3.1 + 1.6, -0.3, TRIM.antenna));
       parts.push(box(1.6, 0.12, 0.12, 0.45, h + 6.4, 0.35, TRIM.antenna));
-      addBalconies(parts, rnd, w, d, Math.min(floors, 12), fh);
-      addWaterTank(parts, -w * 0.3, h + 0.62, -d * 0.28, 0.55, 1.3);
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+      addWaterTank(parts, -w * 0.3, h + 0.72, -d * 0.28, 0.55, 1.3);
+    } else if (spec.a === 'slab') {
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+      addACUnits(parts, rnd, w, d, floors, fh);
+      parts.push(box(w * 0.3, 1.8, d * 0.42, -w * 0.24, h + 0.9, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.3 + 0.16, 0.12, d * 0.42 + 0.16, -w * 0.24, h + 1.86, 0, TRIM.roof));
+      parts.push(cyl(0.05, 0.1, 6.0, 6, w * 0.3, h + 3.0, d * 0.1, TRIM.antenna));
+      parts.push(cyl(0.03, 0.05, 2.2, 6, w * 0.3, h + 6.0 + 1.1, d * 0.1, 0xb84a3a));
+      addWaterTank(parts, w * 0.2, h + 0.72, -d * 0.2, 0.55, 1.35);
+    } else if (spec.a === 'step') {
+      parts.push(box(w * 0.74, 2.8, d * 0.74, 0, h + 1.4, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.74 + 0.2, 0.16, d * 0.74 + 0.2, 0, h + 2.88, 0, TRIM.concrete));
+      parts.push(box(w * 0.44, 2.4, d * 0.44, 0, h + 2.9 + 1.2, 0, TRIM.metal));
+      parts.push(box(w * 0.44 + 0.16, 0.12, d * 0.44 + 0.16, 0, h + 2.9 + 2.46, 0, TRIM.metalLight));
+      parts.push(cyl(0.06, 0.11, 7.0, 6, 0, h + 5.4 + 3.5, 0, TRIM.antenna));
+      parts.push(cyl(0.035, 0.05, 2.6, 6, 0, h + 5.4 + 7.0 + 1.1, 0, 0xb84a3a));
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+    } else if (spec.a === 'twin') {
+      parts.push(box(w * 0.36, 2.8, d * 0.36, w * 0.24, h + 1.4, -d * 0.22, TRIM.concreteLight));
+      parts.push(box(w * 0.36 + 0.18, 0.14, d * 0.36 + 0.18, w * 0.24, h + 2.87, -d * 0.22, TRIM.concrete));
+      parts.push(box(w * 0.32, 2.3, d * 0.32, -w * 0.24, h + 1.15, d * 0.22, TRIM.concreteLight));
+      parts.push(box(w * 0.32 + 0.18, 0.14, d * 0.32 + 0.18, -w * 0.24, h + 2.37, d * 0.22, TRIM.concrete));
+      parts.push(box(w * 0.5, 0.5, 0.5, 0, h + 2.2, 0, TRIM.metal));
+      parts.push(cyl(0.05, 0.1, 5.5, 6, w * 0.24, h + 2.9 + 2.75, -d * 0.22, TRIM.antenna));
+      parts.push(cyl(0.04, 0.08, 4.0, 6, -w * 0.24, h + 2.4 + 2.0, d * 0.22, TRIM.antenna));
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+    } else if (spec.a === 'fin') {
+      // 角柱 + 双层塔冠
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.42, h - 4, 0.42, sx * (w / 2 - 0.16), 4 + (h - 4) / 2, sz * (d / 2 - 0.16), TRIM.concreteLight));
+      }
+      parts.push(box(w * 0.7, 1.6, d * 0.7, 0, h + 0.95, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.7 + 0.2, 0.14, d * 0.7 + 0.2, 0, h + 1.82, 0, TRIM.metalLight));
+      parts.push(box(w * 0.44, 1.4, d * 0.44, 0, h + 2.6, 0, TRIM.metal));
+      parts.push(cyl(0.05, 0.1, 4.5, 6, 0.3, h + 3.3 + 2.25, 0.2, TRIM.antenna));
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+      addWaterTank(parts, -w * 0.3, h + 0.72, d * 0.28, 0.55, 1.3);
+    } else { // spire
+      const pw = w * 0.6;
+      parts.push(box(pw, 1.7, pw, 0, h + 0.95, 0, TRIM.concreteLight));
+      parts.push(box(pw + 0.2, 0.16, pw + 0.2, 0, h + 1.88, 0, TRIM.concrete));
+      parts.push(cyl(0.16, 0.42, 3.2, 8, 0, h + 1.9 + 1.6, 0, TRIM.metal));
+      parts.push(cyl(0.04, 0.14, 9.0, 6, 0, h + 1.9 + 3.2 + 4.5, 0, TRIM.antenna));
+      parts.push(cyl(0.035, 0.04, 1.4, 6, 0, h + 1.9 + 3.2 + 9.0 + 0.7, 0, 0xb84a3a));
+      addBalconies(parts, rnd, w, d, Math.min(floors, 14), fh);
+      addACUnits(parts, rnd, w, d, floors, fh);
     }
   }
   return {
@@ -889,46 +1103,159 @@ function makeResidential(level, idx) {
   };
 }
 
+// 商业：沿街店铺 / 转角店 / 商场 / 咖啡馆；写字楼 / 商场 / 酒店 / 退台 / 塔楼 / 双核；玻璃塔 / 超高 / 双子 / 退台斜顶 / 角柱 / 尖塔
+const COM_SPEC = {
+  1: [
+    { a: 'shop',   w: 6.0, d: 5.8, f: 2 },
+    { a: 'corner', w: 5.8, d: 6.0, f: 3 },
+    { a: 'mall',   w: 6.9, d: 5.6, f: 2 },
+    { a: 'cafe',   w: 5.6, d: 5.6, f: 2 },
+    { a: 'shop',   w: 6.2, d: 6.0, f: 3 },
+    { a: 'mall',   w: 6.6, d: 6.2, f: 3 },
+    { a: 'cafe',   w: 5.7, d: 5.4, f: 2 },
+    { a: 'corner', w: 6.0, d: 5.6, f: 2 },
+    { a: 'shop',   w: 5.6, d: 5.9, f: 2 },
+    { a: 'mall',   w: 6.8, d: 5.8, f: 2 },
+    { a: 'cafe',   w: 6.1, d: 5.7, f: 3 },
+    { a: 'corner', w: 5.9, d: 5.9, f: 3 },
+  ],
+  2: [
+    { a: 'officeSlab', w: 6.6, d: 5.6, f: 7 },
+    { a: 'mallMid',    w: 6.9, d: 6.2, f: 6 },
+    { a: 'hotel',      w: 6.0, d: 5.8, f: 9 },
+    { a: 'step',       w: 6.4, d: 6.0, f: 10 },
+    { a: 'officeTower', w: 5.9, d: 5.9, f: 12 },
+    { a: 'twin',       w: 6.6, d: 5.6, f: 8 },
+    { a: 'officeSlab', w: 6.8, d: 5.4, f: 12 },
+    { a: 'mallMid',    w: 6.8, d: 6.0, f: 9 },
+    { a: 'hotel',      w: 6.2, d: 6.0, f: 10 },
+    { a: 'step',       w: 6.3, d: 6.2, f: 8 },
+    { a: 'officeTower', w: 6.1, d: 6.1, f: 6 },
+    { a: 'twin',       w: 6.5, d: 5.8, f: 7 },
+  ],
+  3: [
+    { a: 'glass', w: 6.0, d: 6.0, f: 22 },
+    { a: 'super', w: 6.4, d: 6.4, f: 30 },
+    { a: 'twin',  w: 6.8, d: 6.0, f: 26 },
+    { a: 'slant', w: 6.0, d: 5.8, f: 18 },
+    { a: 'fin',   w: 6.2, d: 6.2, f: 15 },
+    { a: 'spire', w: 5.8, d: 5.8, f: 34 },
+    { a: 'glass', w: 6.2, d: 6.2, f: 26 },
+    { a: 'super', w: 6.2, d: 6.2, f: 22 },
+    { a: 'twin',  w: 6.6, d: 5.8, f: 30 },
+    { a: 'slant', w: 6.2, d: 6.0, f: 22 },
+    { a: 'fin',   w: 6.0, d: 6.0, f: 18 },
+    { a: 'spire', w: 5.6, d: 5.6, f: 30 },
+  ],
+};
+
 function makeCommercial(level, idx) {
   const rnd = mulberry32(2000 + level * 100 + idx);
-  let w, d, floors;
-  if (level === 1) {
-    w = d = pick([5.8, 5.6, 6.1, 5.9, 5.5], idx) + rnd() * 0.4;
-    floors = pick([2, 2, 3, 2, 3], idx);
-  } else if (level === 2) {
-    w = d = pick([6.0, 6.3, 6.1, 6.4, 6.2], idx) + rnd() * 0.35;
-    floors = pick([7, 9, 10, 6, 12], idx);
-  } else {
-    w = d = pick([6.6, 6.8, 6.5, 6.7, 6.4], idx) + rnd() * 0.35;
-    floors = pick([15, 20, 24, 12, 28], idx);
-  }
+  const spec = COM_SPEC[level][idx % COM_SPEC[level].length];
+  const { w, d, f: floors } = spec;
   const fh = level === 1 ? 3.4 : 3.5;
   const h = floors * fh;
   const bays = Math.max(2, Math.round(w / 2.9));
-  const tex = paintCommercial(rnd, floors, bays, level);
+  const tex = texFor(2, level, floors, bays, idx % (level === 1 ? 2 : 1));
   const wallGeo = new THREE.BoxGeometry(w, h, d);
   wallGeo.translate(0, h / 2, 0);
   const parts = [];
   parts.push(box(w - 0.15, 0.22, d - 0.15, 0, h + 0.11, 0, TRIM.roof));
+  const signHex = [0xb23a34, 0x2a5fa8, 0x2c7a52, 0xc07a22, 0x6a468c][Math.floor(rnd() * 5)];
+
   if (level === 1) {
-    // 入口雨棚 + 立式店招 + 屋顶空调机组
-    parts.push(box(w + 0.8, 0.22, d + 0.8, 0, h * 0.335, 0, 0x8d939a));
-    parts.push(box(w + 0.86, 0.08, d + 0.86, 0, h * 0.335 + 0.14, 0, TRIM.metalLight));
-    const signHex = [0xb23a34, 0x2a5fa8, 0x2c7a52, 0xc07a22, 0x6a468c][Math.floor(rnd() * 5)];
-    parts.push(box(w * 0.62, 0.78, 0.16, 0, h * 0.335 + 0.66, d / 2 + 0.08, signHex));
-    parts.push(box(w * 0.56, 0.58, 0.1, 0, h * 0.335 + 0.66, d / 2 + 0.12, 0xf6f1e2));
-    for (let k = 0; k < 4; k++) parts.push(box(w * 0.07, 0.3, 0.04, -w * 0.17 + k * w * 0.115, h * 0.335 + 0.66, d / 2 + 0.18, signHex));
-    addParapet(parts, w, d, h, 0.5, 0.24);
-    addRoofAC(parts, rnd, w, d, h, 2);
-    addDrainPipes(parts, w, d, h);
-  } else {
-    addParapet(parts, w, d, h, level === 3 ? 0.95 : 0.6, 0.26);
-    if (level === 2) {
+    if (spec.a === 'shop') {
+      parts.push(box(w + 0.8, 0.22, d + 0.8, 0, fh - 0.35, 0, 0x8d939a));
+      parts.push(box(w + 0.86, 0.08, d + 0.86, 0, fh - 0.35 + 0.14, 0, TRIM.metalLight));
+      parts.push(box(w * 0.62, 0.78, 0.16, 0, fh - 0.35 + 0.66, d / 2 + 0.08, signHex));
+      parts.push(box(w * 0.56, 0.58, 0.1, 0, fh - 0.35 + 0.66, d / 2 + 0.12, 0xf6f1e2));
+      for (let k = 0; k < 4; k++) parts.push(box(w * 0.07, 0.3, 0.04, -w * 0.17 + k * w * 0.115, fh - 0.35 + 0.66, d / 2 + 0.18, signHex));
+      addParapet(parts, w, d, h, 0.5, 0.24);
       addRoofAC(parts, rnd, w, d, h, 2);
-      parts.push(box(w * 0.3, 1.2, d * 0.26, -w * 0.18, h + 0.6, d * 0.16, TRIM.concreteLight));
-      addWaterTank(parts, w * 0.22, h + 0.05, -d * 0.2, 0.55, 1.3);
-    } else {
-      // 高层写字楼：竖向装饰肋 + 退台塔冠 + 桅杆
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'corner') {
+      // 转角店：竖招牌 + 半幅雨棚
+      parts.push(box(w * 0.7, 0.22, 0.95, -w * 0.1, fh - 0.45, d / 2 + 0.45, 0x8d939a));
+      parts.push(box(0.5, 2.5, 0.2, w / 2 - 0.42, fh * 1.3, d / 2 + 0.12, signHex));
+      parts.push(box(0.36, 1.7, 0.12, w / 2 - 0.42, fh * 1.3, d / 2 + 0.2, 0xf6f1e2));
+      for (let k = 0; k < 3; k++) parts.push(box(0.26, 0.16, 0.04, w / 2 - 0.42, fh * 1.3 + 0.6 - k * 0.44, d / 2 + 0.26, signHex));
+      addParapet(parts, w, d, h, 0.52, 0.24);
+      addRoofAC(parts, rnd, w, d, h, 1);
+      addDrainPipes(parts, w, d, h);
+    } else if (spec.a === 'mall') {
+      // 小商场：整幅通长雨棚 + 屋顶大招牌
+      parts.push(box(w + 0.9, 0.24, 1.2, 0, fh - 0.3, d / 2 + 0.55, 0x9aa0a8));
+      parts.push(box(w + 0.96, 0.08, 1.26, 0, fh - 0.3 + 0.16, d / 2 + 0.55, TRIM.metalLight));
+      addParapet(parts, w, d, h, 0.62, 0.26);
+      parts.push(cyl(0.05, 0.05, 1.0, 6, -w * 0.26, h + 1.1, d * 0.24, TRIM.metalDark));
+      parts.push(cyl(0.05, 0.05, 1.0, 6, w * 0.26, h + 1.1, d * 0.24, TRIM.metalDark));
+      parts.push(box(w * 0.74, 1.15, 0.18, 0, h + 2.15, d * 0.24, signHex));
+      parts.push(box(w * 0.68, 0.82, 0.1, 0, h + 2.15, d * 0.24 + 0.06, 0xf6f1e2));
+      for (let k = 0; k < 3; k++) parts.push(box(w * 0.15, 0.42, 0.05, -w * 0.2 + k * w * 0.2, h + 2.15, d * 0.24 + 0.13, signHex));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.6, h, 2);
+      addDrainPipes(parts, w, d, h);
+    } else { // cafe：彩色条纹遮阳篷
+      const cA = [0xb23a34, 0x2c7a52, 0x2a5fa8, 0xc07a22][Math.floor(rnd() * 4)];
+      const sn = 7, sw = (w * 0.8) / sn;
+      parts.push(box(w * 0.86, 0.1, 0.5, 0, fh - 0.55, d / 2 + 0.25, TRIM.metalDark));
+      for (let k = 0; k < sn; k++) {
+        parts.push(box(sw, 0.09, 0.86, -w * 0.4 + sw * (k + 0.5), fh - 0.5, d / 2 + 0.46, k % 2 ? 0xf6f1e2 : cA));
+      }
+      parts.push(box(w * 0.86, 0.07, 0.07, 0, fh - 0.86, d / 2 + 0.88, 0x6e747b));
+      parts.push(box(1.5, 0.62, 0.16, 0, fh + 0.28, d / 2 + 0.08, cA));
+      parts.push(box(1.34, 0.44, 0.1, 0, fh + 0.28, d / 2 + 0.12, 0xf6f1e2));
+      addParapet(parts, w, d, h, 0.5, 0.24);
+      addRoofAC(parts, rnd, w * 0.7, d * 0.7, h, 1);
+      addWaterTank(parts, -w * 0.26, h + 0.52, -d * 0.22, 0.46, 1.1);
+      addDrainPipes(parts, w, d, h);
+    }
+  } else if (level === 2) {
+    addParapet(parts, w, d, h, 0.62, 0.26);
+    addDrainPipes(parts, w, d, h);
+    if (spec.a === 'officeSlab') {
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.34, h - 7, 0.34, sx * (w / 2 - 0.08), 3.5 + (h - 7) / 2, sz * (d / 2 - 0.08), TRIM.metalLight));
+      }
+      addRoofAC(parts, rnd, w * 0.8, d * 0.8, h, 2);
+      addWaterTank(parts, w * 0.24, h + 0.62, -d * 0.2, 0.52, 1.3);
+    } else if (spec.a === 'mallMid') {
+      parts.push(box(w + 0.8, 0.22, d + 0.8, 0, fh - 0.3, 0, 0x8d939a));
+      parts.push(box(w + 0.86, 0.08, d + 0.86, 0, fh - 0.3 + 0.14, 0, TRIM.metalLight));
+      parts.push(box(w * 0.76, 1.2, 0.2, 0, h + 1.6, d / 2 - 0.17, signHex));
+      parts.push(box(w * 0.68, 0.86, 0.1, 0, h + 1.6, d / 2 - 0.06, 0xf6f1e2));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 2);
+      parts.push(box(w * 0.34, 1.3, d * 0.34, -w * 0.2, h + 0.75, -d * 0.2, TRIM.concreteLight));
+    } else if (spec.a === 'hotel') {
+      parts.push(box(w + 0.9, 0.22, 1.4, 0, fh - 0.3, d / 2 + 0.65, 0x8d939a));
+      parts.push(box(w * 0.7, 0.2, 1.0, 0, fh - 0.14, d / 2 + 0.5, TRIM.metalLight));
+      parts.push(box(w * 0.5, 0.62, 0.16, 0, fh - 0.75, d / 2 + 0.1, signHex));
+      parts.push(box(w * 0.44, 0.44, 0.1, 0, fh - 0.75, d / 2 + 0.15, 0xf6f1e2));
+      parts.push(cyl(0.05, 0.1, 4.2, 6, w * 0.28, h + 2.1, -d * 0.26, TRIM.antenna));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 2);
+      addWaterTank(parts, -w * 0.24, h + 0.62, -d * 0.18, 0.52, 1.3);
+    } else if (spec.a === 'step') {
+      parts.push(box(w * 0.66, 2.4, d * 0.66, 0, h + 1.2, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.66 + 0.22, 0.16, d * 0.66 + 0.22, 0, h + 2.48, 0, TRIM.metalLight));
+      parts.push(box(w * 0.4, 1.1, d * 0.4, 0, h + 2.9, 0, TRIM.metal));
+      addRoofAC(parts, rnd, w * 0.5, d * 0.5, h + 2.6, 1);
+    } else if (spec.a === 'officeTower') {
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.4, h - 8, 0.4, sx * (w / 2 - 0.1), 4 + (h - 8) / 2, sz * (d / 2 - 0.1), TRIM.metalLight));
+      }
+      parts.push(box(w * 0.62, 2.0, d * 0.62, 0, h + 1.1, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.62 + 0.24, 0.16, d * 0.62 + 0.24, 0, h + 2.18, 0, TRIM.metalLight));
+      parts.push(box(w * 0.42, 1.1, d * 0.42, 0, h + 2.75, 0, TRIM.metal));
+      parts.push(cyl(0.06, 0.12, 5.5, 6, 0, h + 3.3 + 2.75, 0, TRIM.antenna));
+      parts.push(cyl(0.03, 0.05, 2.0, 6, 0, h + 3.3 + 5.5 + 0.9, 0, 0xb84a3a));
+    } else { // twin
+      parts.push(box(w * 0.3, 1.6, d * 0.3, -w * 0.26, h + 0.9, -d * 0.2, TRIM.concreteLight));
+      parts.push(box(w * 0.3, 1.2, d * 0.3, w * 0.26, h + 0.7, d * 0.2, TRIM.concreteLight));
+      parts.push(box(w * 0.4, 0.9, 0.5, 0, h + 0.5, 0, TRIM.metal));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+    }
+  } else { // level 3 高层商业
+    addParapet(parts, w, d, h, 0.95, 0.28);
+    if (spec.a === 'glass') {
       for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         parts.push(box(0.42, h - 9, 0.42, sx * (w / 2 - 0.1), 4.5 + (h - 9) / 2, sz * (d / 2 - 0.1), TRIM.metalLight));
       }
@@ -938,6 +1265,51 @@ function makeCommercial(level, idx) {
       parts.push(cyl(0.06, 0.12, 6.5, 6, 0, h + 3.6 + 3.25, 0, TRIM.antenna));
       parts.push(cyl(0.03, 0.05, 2.4, 6, 0, h + 3.6 + 6.5 + 1.0, 0, 0xb84a3a));
       addRoofAC(parts, rnd, w * 0.8, d * 0.8, h + 2.4, 2);
+    } else if (spec.a === 'super') {
+      parts.push(box(w * 0.72, 2.6, d * 0.72, 0, h + 1.35, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.72 + 0.24, 0.16, d * 0.72 + 0.24, 0, h + 2.72, 0, TRIM.metalLight));
+      parts.push(box(w * 0.46, 2.2, d * 0.46, 0, h + 2.8 + 1.1, 0, TRIM.metal));
+      parts.push(box(w * 0.46 + 0.18, 0.12, d * 0.46 + 0.18, 0, h + 2.8 + 2.26, 0, TRIM.metalLight));
+      parts.push(cyl(0.14, 0.3, 2.6, 8, 0, h + 5.1 + 1.3, 0, TRIM.metal));
+      parts.push(cyl(0.04, 0.12, 11.0, 6, 0, h + 5.1 + 2.6 + 5.5, 0, TRIM.antenna));
+      parts.push(cyl(0.03, 0.04, 1.6, 6, 0, h + 5.1 + 2.6 + 11.0 + 0.8, 0, 0xb84a3a));
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.46, h - 10, 0.46, sx * (w / 2 - 0.1), 5 + (h - 10) / 2, sz * (d / 2 - 0.1), TRIM.metalLight));
+      }
+    } else if (spec.a === 'twin') {
+      parts.push(box(w * 0.36, 3.0, d * 0.36, w * 0.25, h + 1.5, -d * 0.22, TRIM.concreteLight));
+      parts.push(box(w * 0.36 + 0.2, 0.16, d * 0.36 + 0.2, w * 0.25, h + 3.06, -d * 0.22, TRIM.metalLight));
+      parts.push(box(w * 0.32, 2.4, d * 0.32, -w * 0.25, h + 1.2, d * 0.22, TRIM.concreteLight));
+      parts.push(box(w * 0.32 + 0.2, 0.16, d * 0.32 + 0.2, -w * 0.25, h + 2.46, d * 0.22, TRIM.metalLight));
+      parts.push(box(w * 0.52, 3.4, 0.6, 0, h + 1.6, 0, TRIM.metal));
+      parts.push(cyl(0.06, 0.12, 6.0, 6, w * 0.25, h + 3.1 + 3.0, -d * 0.22, TRIM.antenna));
+      parts.push(cyl(0.05, 0.1, 4.5, 6, -w * 0.25, h + 2.5 + 2.25, d * 0.22, TRIM.antenna));
+      addRoofAC(parts, rnd, w * 0.4, d * 0.4, h + 0.5, 1);
+    } else if (spec.a === 'slant') {
+      // 退台式斜顶：三段逐级退台
+      parts.push(box(w * 0.82, 2.0, d * 0.82, 0, h + 1.0, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.62, 2.0, d * 0.62, -w * 0.08, h + 2.0, 0, TRIM.metal));
+      parts.push(box(w * 0.42, 1.8, d * 0.42, -w * 0.15, h + 4.0, 0, TRIM.metalLight));
+      parts.push(cyl(0.05, 0.1, 4.5, 6, -w * 0.15, h + 4.9 + 2.25, 0, TRIM.antenna));
+      addRoofAC(parts, rnd, w * 0.4, d * 0.4, h + 1.9, 1);
+    } else if (spec.a === 'fin') {
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.5, h - 6, 0.5, sx * (w / 2 - 0.12), 3 + (h - 6) / 2, sz * (d / 2 - 0.12), TRIM.metalLight));
+      }
+      parts.push(box(w * 0.74, 1.8, d * 0.74, 0, h + 1.05, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.74 + 0.22, 0.16, d * 0.74 + 0.22, 0, h + 2.0, 0, TRIM.metalLight));
+      parts.push(box(w * 0.46, 1.4, d * 0.46, 0, h + 2.7, 0, TRIM.metal));
+      parts.push(cyl(0.05, 0.11, 5.0, 6, 0.3, h + 3.4 + 2.5, 0.2, TRIM.antenna));
+      addRoofAC(parts, rnd, w * 0.5, d * 0.5, h, 1);
+    } else { // spire
+      parts.push(box(w * 0.6, 1.8, d * 0.6, 0, h + 1.0, 0, TRIM.concreteLight));
+      parts.push(box(w * 0.6 + 0.2, 0.14, d * 0.6 + 0.2, 0, h + 1.95, 0, TRIM.metalLight));
+      parts.push(cyl(0.18, 0.46, 3.6, 8, 0, h + 2.0 + 1.8, 0, TRIM.metal));
+      parts.push(cyl(0.04, 0.16, 12.0, 6, 0, h + 2.0 + 3.6 + 6.0, 0, TRIM.antenna));
+      parts.push(cyl(0.035, 0.04, 1.8, 6, 0, h + 2.0 + 3.6 + 12.0 + 0.9, 0, 0xb84a3a));
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        parts.push(box(0.4, h - 10, 0.4, sx * (w / 2 - 0.1), 5 + (h - 10) / 2, sz * (d / 2 - 0.1), TRIM.metalLight));
+      }
     }
   }
   return {
@@ -948,17 +1320,57 @@ function makeCommercial(level, idx) {
   };
 }
 
+// 工业：双坡厂房 / 锯齿天窗 / 筒仓 / 双烟囱 / 装卸仓库 / 老厂房；大厂房 / 物流仓 / 罐区 / 水塔 / 双跨；重工 / 炼化 / 冷却塔 / 料仓 / 联合厂房 / 小型电厂
+const IND_SPEC = {
+  1: [
+    { a: 'gable', w: 6.0, d: 5.9, h: 5.0 },
+    { a: 'saw',   w: 6.2, d: 5.8, h: 5.2 },
+    { a: 'silo',  w: 5.8, d: 5.6, h: 5.1 },
+    { a: 'stack', w: 5.6, d: 5.8, h: 5.6 },
+    { a: 'dock',  w: 6.4, d: 5.6, h: 4.9 },
+    { a: 'gable', w: 5.6, d: 6.2, h: 5.6 },
+    { a: 'saw',   w: 5.9, d: 6.0, h: 5.5 },
+    { a: 'stack', w: 6.0, d: 5.6, h: 4.9 },
+    { a: 'dock',  w: 6.1, d: 5.8, h: 5.4 },
+    { a: 'silo',  w: 5.4, d: 5.6, h: 5.0 },
+    { a: 'gable', w: 6.3, d: 5.4, h: 5.3 },
+    { a: 'saw',   w: 6.0, d: 5.5, h: 4.8 },
+  ],
+  2: [
+    { a: 'sawFactory', w: 6.4, d: 6.0, h: 8.6 },
+    { a: 'warehouse',  w: 6.6, d: 5.8, h: 8.2 },
+    { a: 'tankFarm',   w: 6.2, d: 5.8, h: 8.8 },
+    { a: 'watertower', w: 6.2, d: 5.8, h: 9.0 },
+    { a: 'gable',      w: 6.0, d: 6.2, h: 9.8 },
+    { a: 'twinGable',  w: 6.4, d: 6.0, h: 8.4 },
+    { a: 'sawFactory', w: 6.6, d: 5.8, h: 10.0 },
+    { a: 'warehouse',  w: 6.5, d: 6.0, h: 9.2 },
+    { a: 'tankFarm',   w: 6.4, d: 6.0, h: 7.8 },
+    { a: 'watertower', w: 6.0, d: 6.0, h: 8.4 },
+    { a: 'twinGable',  w: 6.2, d: 6.2, h: 10.2 },
+    { a: 'gable',      w: 6.4, d: 5.6, h: 8.4 },
+  ],
+  3: [
+    { a: 'heavy',   w: 6.4, d: 6.0, h: 13.0 },
+    { a: 'refinery', w: 6.6, d: 6.0, h: 15.0 },
+    { a: 'cooling', w: 6.4, d: 6.0, h: 13.6 },
+    { a: 'silo',    w: 6.2, d: 6.0, h: 14.4 },
+    { a: 'double',  w: 6.6, d: 6.2, h: 12.4 },
+    { a: 'power',   w: 6.2, d: 6.0, h: 16.0 },
+    { a: 'heavy',   w: 6.6, d: 6.2, h: 16.4 },
+    { a: 'refinery', w: 6.4, d: 6.0, h: 12.2 },
+    { a: 'cooling', w: 6.2, d: 6.0, h: 11.6 },
+    { a: 'double',  w: 6.4, d: 6.0, h: 15.2 },
+    { a: 'power',   w: 6.4, d: 6.2, h: 12.6 },
+    { a: 'silo',    w: 6.0, d: 5.8, h: 17.2 },
+  ],
+};
+
 function makeIndustrial(level, idx) {
   const rnd = mulberry32(3000 + level * 100 + idx);
-  let w, d, h;
-  if (level === 1) {
-    w = d = pick([6.0, 6.2, 5.8, 6.1, 5.9], idx) + rnd() * 0.4; h = pick([5.0, 5.6, 5.2, 6.0, 4.8], idx) + rnd() * 0.9;
-  } else if (level === 2) {
-    w = d = pick([6.2, 6.4, 6.0, 6.3, 6.1], idx) + rnd() * 0.4; h = pick([8.4, 9.2, 8.8, 10.0, 7.6], idx) + rnd() * 1.2;
-  } else {
-    w = d = pick([6.4, 6.6, 6.3, 6.5, 6.2], idx) + rnd() * 0.4; h = pick([13, 15, 16.5, 12, 18], idx) + rnd() * 1.6;
-  }
-  const tex = paintIndustrial(rnd, level * 2, 3, level);
+  const spec = IND_SPEC[level][idx % IND_SPEC[level].length];
+  const { w, d, h } = spec;
+  const tex = texFor(3, level, level * 2, 3, idx % 3);
   const wallGeo = new THREE.BoxGeometry(w, h, d);
   wallGeo.translate(0, h / 2, 0);
   const parts = [];
@@ -966,36 +1378,183 @@ function makeIndustrial(level, idx) {
   // 侧墙外挂管道
   parts.push(cyl(0.12, 0.12, h * 0.86, 8, w / 2 + 0.16, h * 0.45, -d * 0.25, TRIM.pipe));
   parts.push(cyl(0.12, 0.12, h * 0.86, 8, w / 2 + 0.16, h * 0.45, -d * 0.05, TRIM.pipe));
+  const stack = (sx, sz, hh, r = 0.3) => {
+    parts.push(cyl(r * 0.72, r, hh, 12, sx, h + hh / 2, sz, TRIM.chimney));
+    parts.push(cyl(r * 0.9, r * 1.02, 0.22, 12, sx, h + hh * 0.72, sz, 0x8a6a5a));
+    parts.push(cyl(r * 0.8, r * 0.8, 0.34, 12, sx, h + hh + 0.1, sz, 0x8a4a3a));
+  };
+  const tank = (tx, tz, r = 0.95, th = 2.0) => {
+    parts.push(cyl(r, r, th, 14, tx, th / 2 + 0.12, tz, TRIM.tank));
+    parts.push(cyl(r + 0.04, r + 0.04, 0.12, 14, tx, th * 0.8, tz, TRIM.metalDark));
+    parts.push(cyl(r * 0.3, r + 0.02, 0.42, 14, tx, th + 0.35, tz, TRIM.metal));
+  };
+
   if (level === 1) {
-    parts.push(gable(w + 0.4, d + 0.4, 1.3 + rnd() * 0.4, 0x8a949c, 0, h + 0.2, 0));
-    parts.push(box(0.3, 0.12, d + 0.44, 0, h + 1.58, 0, 0x6e7880));
-    parts.push(cyl(0.26, 0.3, 1.1, 10, w * 0.25, h + 1.75, -d * 0.2, TRIM.metalDark));
-    parts.push(cyl(0.36, 0.3, 0.16, 10, w * 0.25, h + 2.36, -d * 0.2, TRIM.metal));
-    parts.push(cyl(0.26, 0.3, 1.1, 10, -w * 0.22, h + 1.75, d * 0.18, TRIM.metalDark));
-    parts.push(cyl(0.36, 0.3, 0.16, 10, -w * 0.22, h + 2.36, d * 0.18, TRIM.metal));
+    if (spec.a === 'gable') {
+      parts.push(gable(w + 0.4, d + 0.4, 1.3 + rnd() * 0.4, 0x8a949c, 0, h + 0.2, 0));
+      parts.push(box(0.3, 0.12, d + 0.44, 0, h + 1.58, 0, 0x6e7880));
+      parts.push(cyl(0.26, 0.3, 1.1, 10, w * 0.25, h + 1.75, -d * 0.2, TRIM.metalDark));
+      parts.push(cyl(0.36, 0.3, 0.16, 10, w * 0.25, h + 2.36, -d * 0.2, TRIM.metal));
+      parts.push(cyl(0.26, 0.3, 1.1, 10, -w * 0.22, h + 1.75, d * 0.18, TRIM.metalDark));
+      parts.push(cyl(0.36, 0.3, 0.16, 10, -w * 0.22, h + 2.36, d * 0.18, TRIM.metal));
+    } else if (spec.a === 'saw') {
+      // 锯齿天窗屋顶：三排连续小双坡
+      for (let k = 0; k < 3; k++) {
+        const zz = -d * 0.3 + k * d * 0.3;
+        parts.push(gable(w * 0.94, d * 0.3, 0.7, 0x8f99a1, 0, h + 0.2, zz));
+        parts.push(box(w * 0.94, 0.1, 0.14, 0, h + 0.2 + 0.68, zz + d * 0.15, 0x6e7880));
+      }
+      parts.push(cyl(0.36, 0.4, 1.3, 12, -w * 0.34, h + 1.4, -d * 0.32, TRIM.metalDark));
+      parts.push(cyl(0.46, 0.4, 0.16, 12, -w * 0.34, h + 2.1, -d * 0.32, TRIM.metal));
+    } else if (spec.a === 'silo') {
+      // 平顶厂房 + 侧边双筒仓 + 输送带
+      addParapet(parts, w, d, h, 0.5, 0.24);
+      const sx = w * 0.34, sz = d * 0.16;
+      parts.push(cyl(0.86, 0.86, 3.6, 14, sx, 1.85, sz, TRIM.metalLight));
+      parts.push(cyl(0.2, 0.9, 0.6, 14, sx, 3.95, sz, TRIM.metal));
+      parts.push(cyl(0.7, 0.7, 3.0, 14, sx + 0.1, 1.55, sz + 0.9, TRIM.tank));
+      parts.push(cyl(0.18, 0.74, 0.5, 14, sx + 0.1, 3.3, sz + 0.9, TRIM.metalDark));
+      parts.push(box(0.28, 0.26, 2.4, sx - 0.4, 4.2, -d * 0.1, TRIM.metalDark));
+      addRoofAC(parts, rnd, w * 0.5, d * 0.4, h, 1);
+    } else if (spec.a === 'stack') {
+      // 小厂：双烟囱 + 小屋
+      stack(w * 0.3, -d * 0.26, 3.0, 0.24);
+      stack(w * 0.18, -d * 0.3, 2.4, 0.2);
+      addParapet(parts, w, d, h, 0.42, 0.22);
+      parts.push(box(1.3, 0.8, 1.0, -w * 0.2, h + 0.55, d * 0.22, TRIM.metal));
+      parts.push(box(1.0, 0.5, 0.6, w * 0.05, h + 0.4, -d * 0.05, TRIM.metalDark));
+    } else { // dock 装卸仓库
+      addParapet(parts, w, d, h, 0.5, 0.24);
+      parts.push(box(w * 0.8, 0.14, 1.5, 0, 3.3, d / 2 + 0.7, TRIM.metal));
+      parts.push(box(w * 0.8, 0.08, 1.56, 0, 3.4, d / 2 + 0.7, TRIM.metalLight));
+      parts.push(cyl(0.06, 0.06, 3.2, 6, -w * 0.38, 1.6, d / 2 + 1.35, TRIM.metalDark));
+      parts.push(cyl(0.06, 0.06, 3.2, 6, w * 0.38, 1.6, d / 2 + 1.35, TRIM.metalDark));
+      parts.push(box(w * 0.86, 0.18, 0.3, 0, 0.2, d / 2 + 0.15, TRIM.darkConcrete));
+      addRoofAC(parts, rnd, w * 0.6, d * 0.5, h, 1);
+    }
   } else if (level === 2) {
-    parts.push(gable(w + 0.4, d + 0.4, 1.7 + rnd() * 0.3, 0x7f8991, 0, h + 0.2, 0));
-    parts.push(box(0.34, 0.14, d + 0.44, 0, h + 2.02, 0, 0x66707a));
-    // 屋面通风天窗（顺坡长条）
-    parts.push(box(w * 0.5, 0.85, d * 0.3, 0, h + 1.9, 0, TRIM.metalLight));
-    parts.push(box(w * 0.52, 0.12, d * 0.32, 0, h + 2.36, 0, TRIM.metalDark));
-    parts.push(cyl(0.32, 0.34, 1.4, 10, w * 0.26, h + 1.8, -d * 0.24, TRIM.metalDark));
-  } else {
-    addParapet(parts, w, d, h, 0.72, 0.28);
-    // 烟囱（带箍）
-    const sx = w * 0.3, sz = -d * 0.26;
-    parts.push(cyl(0.42, 0.64, 9.0, 12, sx, h + 4.5, sz, TRIM.chimney));
-    for (const ry of [h + 2.2, h + 5.2, h + 8.2]) parts.push(cyl(0.56, 0.6, 0.22, 12, sx, ry, sz, 0x8a6a5a));
-    parts.push(cyl(0.48, 0.48, 0.5, 12, sx, h + 9.1, sz, 0x8a4a3a));
-    // 储罐 + 管廊 + 机组
-    parts.push(cyl(1.0, 1.0, 2.2, 14, -w * 0.22, h + 1.3, d * 0.2, TRIM.tank));
-    parts.push(cyl(1.04, 1.04, 0.14, 14, -w * 0.22, h + 1.0, d * 0.2, TRIM.metalDark));
-    parts.push(cyl(0.3, 1.02, 0.5, 14, -w * 0.22, h + 2.65, d * 0.2, TRIM.metal));
-    parts.push(box(1.8, 0.9, 1.2, -w * 0.16, h + 0.65, -d * 0.22, TRIM.metal));
-    parts.push(cyl(0.3, 0.3, 0.22, 10, -w * 0.16, h + 1.2, -d * 0.22, TRIM.metalDark));
-    parts.push(box(w * 0.62, 0.28, 0.36, 0, h + 0.8, -d * 0.02, TRIM.pipe));
-    parts.push(box(0.36, 0.8, 0.36, -w * 0.28, h + 0.4, -d * 0.02, TRIM.metalDark));
-    parts.push(box(0.36, 0.8, 0.36, w * 0.26, h + 0.4, -d * 0.02, TRIM.metalDark));
+    if (spec.a === 'gable') {
+      parts.push(gable(w + 0.4, d + 0.4, 1.7 + rnd() * 0.3, 0x7f8991, 0, h + 0.2, 0));
+      parts.push(box(0.34, 0.14, d + 0.44, 0, h + 2.02, 0, 0x66707a));
+      parts.push(box(w * 0.5, 0.85, d * 0.3, 0, h + 1.9, 0, TRIM.metalLight));
+      parts.push(box(w * 0.52, 0.12, d * 0.32, 0, h + 2.36, 0, TRIM.metalDark));
+      stack(w * 0.28, -d * 0.26, 4.2, 0.3);
+    } else if (spec.a === 'sawFactory') {
+      parts.push(gable(w + 0.4, d + 0.4, 1.7, 0x7f8991, 0, h + 0.2, 0));
+      parts.push(box(w * 0.5, 0.85, d * 0.3, 0, h + 1.9, 0, TRIM.metalLight));
+      parts.push(box(w * 0.52, 0.12, d * 0.32, 0, h + 2.36, 0, TRIM.metalDark));
+      stack(w * 0.26, -d * 0.24, 3.6, 0.26);
+      addRoofAC(parts, rnd, w * 0.5, d * 0.4, h + 1.2, 1);
+    } else if (spec.a === 'warehouse') {
+      addParapet(parts, w, d, h, 0.55, 0.26);
+      // 两个装卸口雨棚 + 卷帘门
+      for (const sx of [-w * 0.24, w * 0.24]) {
+        parts.push(box(w * 0.3, 0.14, 1.3, sx, 3.6, d / 2 + 0.62, TRIM.metal));
+        parts.push(box(w * 0.3, 0.07, 1.36, sx, 3.7, d / 2 + 0.62, TRIM.metalLight));
+        parts.push(box(w * 0.2, 2.5, 0.08, sx, 1.35, d / 2 + 0.05, 0x9aa3ab));
+      }
+      addRoofAC(parts, rnd, w * 0.7, d * 0.6, h, 2);
+      parts.push(box(w * 0.3, 1.1, d * 0.3, -w * 0.24, h + 0.7, -d * 0.22, TRIM.concreteLight));
+    } else if (spec.a === 'tankFarm') {
+      addParapet(parts, w, d, h, 0.6, 0.26);
+      tank(-w * 0.22, -d * 0.18, 1.05, 2.4);
+      tank(w * 0.2, d * 0.1, 0.9, 2.2);
+      tank(-w * 0.14, d * 0.26, 0.7, 1.8);
+      parts.push(box(w * 0.62, 0.3, 0.32, 0, h + 0.75, -d * 0.06, TRIM.pipe));
+      parts.push(box(0.34, 0.8, 0.34, -w * 0.3, h + 0.42, -d * 0.04, TRIM.metalDark));
+      parts.push(box(0.34, 0.8, 0.34, w * 0.24, h + 0.42, -d * 0.02, TRIM.metalDark));
+      stack(w * 0.3, -d * 0.32, 2.6, 0.22);
+    } else if (spec.a === 'watertower') {
+      addParapet(parts, w, d, h, 0.55, 0.24);
+      // 屋顶水塔：四腿支架 + 圆柱水箱 + 锥顶
+      const tx = -w * 0.16, tz = d * 0.12, ty = h + 0.9;
+      for (const [lx, lz] of [[-0.75, -0.75], [0.75, -0.75], [-0.75, 0.75], [0.75, 0.75]]) {
+        parts.push(box(0.14, 2.2, 0.14, tx + lx, h + 1.25, tz + lz, TRIM.metalDark));
+      }
+      parts.push(box(1.8, 0.12, 1.8, tx, ty + 2.1, tz, TRIM.metalDark));
+      parts.push(cyl(1.05, 1.05, 1.9, 14, tx, ty + 3.1, tz, TRIM.tank));
+      parts.push(cyl(1.09, 1.09, 0.14, 14, tx, ty + 2.5, tz, TRIM.metalDark));
+      parts.push(cyl(0.16, 1.1, 0.8, 14, tx, ty + 4.45, tz, TRIM.metal));
+      stack(w * 0.28, -d * 0.24, 3.4, 0.26);
+      addRoofAC(parts, rnd, w * 0.5, d * 0.5, h, 1);
+    } else { // twinGable 双跨厂房
+      parts.push(gable(w + 0.4, d * 0.56, 1.5, 0x7f8991, 0, h + 0.2, -d * 0.25));
+      parts.push(gable(w + 0.4, d * 0.56, 1.5, 0x86909a, 0, h + 0.2, d * 0.25));
+      parts.push(box(0.3, 0.12, d + 0.44, 0, h + 1.72, 0, 0x66707a));
+      parts.push(box(w * 0.42, 0.75, d * 0.2, 0, h + 1.75, -d * 0.25, TRIM.metalLight));
+      parts.push(box(w * 0.42, 0.75, d * 0.2, 0, h + 1.75, d * 0.25, TRIM.metalLight));
+      stack(-w * 0.3, 0, 3.8, 0.28);
+    }
+  } else { // level 3 重工业
+    if (spec.a === 'heavy') {
+      addParapet(parts, w, d, h, 0.72, 0.28);
+      const sx = w * 0.3, sz = -d * 0.26;
+      parts.push(cyl(0.42, 0.64, 9.0, 12, sx, h + 4.5, sz, TRIM.chimney));
+      for (const ry of [h + 2.2, h + 5.2, h + 8.2]) parts.push(cyl(0.56, 0.6, 0.22, 12, sx, ry, sz, 0x8a6a5a));
+      parts.push(cyl(0.48, 0.48, 0.5, 12, sx, h + 9.1, sz, 0x8a4a3a));
+      parts.push(cyl(1.0, 1.0, 2.2, 14, -w * 0.22, h + 1.3, d * 0.2, TRIM.tank));
+      parts.push(cyl(1.04, 1.04, 0.14, 14, -w * 0.22, h + 1.0, d * 0.2, TRIM.metalDark));
+      parts.push(cyl(0.3, 1.02, 0.5, 14, -w * 0.22, h + 2.65, d * 0.2, TRIM.metal));
+      parts.push(box(1.8, 0.9, 1.2, -w * 0.16, h + 0.65, -d * 0.22, TRIM.metal));
+      parts.push(cyl(0.3, 0.3, 0.22, 10, -w * 0.16, h + 1.2, -d * 0.22, TRIM.metalDark));
+      parts.push(box(w * 0.62, 0.28, 0.36, 0, h + 0.8, -d * 0.02, TRIM.pipe));
+      parts.push(box(0.36, 0.8, 0.36, -w * 0.28, h + 0.4, -d * 0.02, TRIM.metalDark));
+      parts.push(box(0.36, 0.8, 0.36, w * 0.26, h + 0.4, -d * 0.02, TRIM.metalDark));
+    } else if (spec.a === 'refinery') {
+      addParapet(parts, w, d, h, 0.6, 0.26);
+      stack(w * 0.28, -d * 0.3, 8.5, 0.36);
+      stack(w * 0.12, -d * 0.34, 6.5, 0.3);
+      tank(-w * 0.22, d * 0.2, 1.1, 2.6);
+      tank(w * 0.16, d * 0.24, 0.85, 2.2);
+      tank(-w * 0.24, -d * 0.14, 0.8, 2.0);
+      parts.push(box(w * 0.8, 0.26, 0.3, 0, h + 1.5, d * 0.02, TRIM.pipe));
+      parts.push(cyl(0.08, 0.08, 1.6, 6, -w * 0.3, h + 0.8, d * 0.02, TRIM.metalDark));
+      parts.push(cyl(0.08, 0.08, 1.6, 6, w * 0.3, h + 0.8, d * 0.02, TRIM.metalDark));
+      parts.push(cyl(0.1, 0.1, 6.0, 6, w * 0.36, h + 3.0, d * 0.2, TRIM.metalLight));
+      for (let k = 0; k < 5; k++) parts.push(box(0.42, 0.08, 0.2, w * 0.36, h + 1.2 + k * 1.1, d * 0.2, TRIM.metalDark));
+      parts.push(box(1.6, 1.0, 1.1, -w * 0.08, h + 0.65, -d * 0.2, TRIM.metal));
+    } else if (spec.a === 'cooling') {
+      addParapet(parts, w, d, h, 0.55, 0.24);
+      // 冷却塔（双曲面近似：下大上小 + 顶部收口）
+      const cx = -w * 0.16, cz = -d * 0.16;
+      parts.push(cyl(1.25, 1.75, 4.6, 18, cx, h + 2.4, cz, 0xb9b7ae));
+      parts.push(cyl(1.45, 1.3, 0.9, 18, cx, h + 5.1, cz, 0xaaa89f));
+      parts.push(cyl(1.1, 1.42, 0.3, 18, cx, h + 5.65, cz, 0x8f8d86));
+      stack(w * 0.3, -d * 0.28, 6.2, 0.3);
+      tank(w * 0.22, d * 0.24, 0.8, 2.0);
+      parts.push(box(w * 0.4, 0.85, 1.0, -w * 0.1, h + 0.55, d * 0.26, TRIM.metal));
+      parts.push(box(w * 0.5, 0.24, 0.3, 0, h + 0.55, 0, TRIM.pipe));
+    } else if (spec.a === 'silo') {
+      addParapet(parts, w, d, h, 0.55, 0.24);
+      for (const [sx, sz, r, hh] of [[w * 0.26, -d * 0.2, 0.82, 6.2], [w * 0.26, d * 0.16, 0.82, 5.4], [-w * 0.24, -d * 0.22, 0.7, 4.6]]) {
+        parts.push(cyl(r, r, hh, 14, sx, h + hh / 2, sz, TRIM.metalLight));
+        parts.push(cyl(r + 0.04, r + 0.04, 0.14, 14, sx, h + hh * 0.66, sz, TRIM.metalDark));
+        parts.push(cyl(r * 0.25, r + 0.02, 0.7, 14, sx, h + hh + 0.3, sz, TRIM.metal));
+      }
+      parts.push(box(0.34, 0.3, d * 0.78, w * 0.1, h + 3.4, 0, TRIM.metalDark));
+      parts.push(box(1.5, 1.1, 1.1, -w * 0.16, h + 0.7, d * 0.2, TRIM.metal));
+    } else if (spec.a === 'double') {
+      // 联合厂房：主体 + 后侧附跨 + 烟囱 + 储罐
+      parts.push(box(w * 0.54, h * 0.72, d * 0.5, 0, h * 0.36, -(d * 0.5 + d * 0.24), TRIM.concrete));
+      parts.push(gable(w * 0.58, d * 0.54, 1.2, 0x808a92, 0, h * 0.72 + 0.02, -(d * 0.5 + d * 0.24)));
+      addParapet(parts, w, d, h, 0.6, 0.26);
+      stack(w * 0.3, -d * 0.24, 7.0, 0.34);
+      tank(-w * 0.24, d * 0.18, 0.95, 2.2);
+      parts.push(box(w * 0.5, 0.8, 1.0, 0, h + 0.55, -d * 0.1, TRIM.metal));
+      parts.push(cyl(0.3, 0.3, 0.2, 10, w * 0.05, h + 1.08, -d * 0.1, TRIM.metalDark));
+    } else { // power 小型电厂
+      addParapet(parts, w, d, h, 0.6, 0.26);
+      stack(w * 0.28, -d * 0.28, 9.5, 0.4);
+      stack(w * 0.1, -d * 0.3, 7.6, 0.34);
+      for (const [bx, bz] of [[-w * 0.24, d * 0.2], [-w * 0.02, d * 0.24], [w * 0.22, d * 0.18]]) {
+        parts.push(box(1.0, 0.85, 0.8, bx, h + 0.55, bz, TRIM.metal));
+        parts.push(cyl(0.16, 0.16, 0.6, 8, bx - 0.24, h + 1.25, bz, TRIM.metalDark));
+        parts.push(cyl(0.16, 0.16, 0.6, 8, bx + 0.24, h + 1.25, bz, TRIM.metalDark));
+      }
+      parts.push(box(w * 0.56, 0.26, 0.3, 0, h + 1.25, -d * 0.04, TRIM.pipe));
+      parts.push(box(0.32, 1.1, 0.32, -w * 0.3, h + 0.55, -d * 0.04, TRIM.metalDark));
+      parts.push(box(0.32, 1.1, 0.32, w * 0.26, h + 0.55, -d * 0.04, TRIM.metalDark));
+    }
   }
   return {
     type: 3, level, w, d, h, wallGeo, ...tex,
@@ -1005,8 +1564,7 @@ function makeIndustrial(level, idx) {
   };
 }
 
-// 生成套件：3 类 × 3 级 × 5 变体 = 45 种建筑
-export const BUILDING_VARIANTS = 5;
+// 生成套件：3 类 × 3 级 × 12 变体 = 108 种建筑（立面贴图按 层数/开间/样式 缓存共享）
 export function createBuildingKit() {
   const variants = { 1: [[], [], []], 2: [[], [], []], 3: [[], [], []] };
   for (let level = 1; level <= 3; level++) {
