@@ -208,6 +208,7 @@ export function placePlant(s, x, z, spec) {
   if (!adjacentToRoad(s, x, z)) return '必须紧挨地面道路建造';
   if (def.needRiver && !nearRiver(x, z)) return `${def.name}必须建在河边（离河面 3 格以内）`;
   if ((def.minPop || 0) > (s.maxPop || 0)) return `${def.name}需要人口达到 ${def.minPop} 才解锁`;
+  if (def.unique && (s.plants || []).some((p) => p.spec === spec)) return `${def.name}是地标，每座城市只能建造一座`;
   if (s.money < def.cost) return '资金不足';
   s.money -= def.cost;
   removeBuildingAt(s, i);
@@ -316,9 +317,11 @@ export function computeStats(s) {
   const net = s._net;
   const bs = s.buildings;
   let pDem = 0, wDem = 0, sDem = 0, gDem = 0;
+  // v1.8：随机事件可能让用电需求上升（热浪 / 寒潮），先把倍数乘进来
+  const pMul = s.powerMul || 1;
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
-    pDem += use(POWER_USE, b.type, b.level);
+    pDem += use(POWER_USE, b.type, b.level) * pMul;
     wDem += use(WATER_USE, b.type, b.level);
     sDem += use(WATER_USE, b.type, b.level);
     gDem += use(GARBAGE_USE, b.type, b.level);
@@ -327,6 +330,11 @@ export function computeStats(s) {
   let powered = 0, watered = 0, sewered = 0, garbaged = 0;
   let coveredFire = 0, coveredHealth = 0, coveredEdu = 0, coveredPolice = 0, coveredPark = 0, coveredBus = 0;
   let pCum = 0, wCum = 0, sCum = 0, gCum = 0;
+  let landmarkCount = 0;
+  for (const p of (s.plants || [])) {
+    const d = PLANT_SPECS[p.spec];
+    if (d && d.kind === 'landmark') landmarkCount++;
+  }
   const reach = (b, netKind) => {
     for (const [dx, dz] of DIRS) {
       const nx = b.x + dx, nz = b.z + dz;
@@ -336,7 +344,7 @@ export function computeStats(s) {
   };
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
-    const pu = use(POWER_USE, b.type, b.level);
+    const pu = use(POWER_USE, b.type, b.level) * pMul;
     const wu = use(WATER_USE, b.type, b.level);
     const su = use(WATER_USE, b.type, b.level);
     const gu = use(GARBAGE_USE, b.type, b.level);
@@ -374,7 +382,7 @@ export function computeStats(s) {
     powerDemand: Math.round(pDem), waterDemand: Math.round(wDem), sewageDemand: Math.round(sDem), garbageDemand: Math.round(gDem),
     powerUsed: Math.round(pCum), waterUsed: Math.round(wCum), sewageUsed: Math.round(sCum), garbageUsed: Math.round(gCum),
     powered, watered, sewered, garbaged, coveredFire, coveredHealth, coveredEdu,
-    coveredPolice, coveredPark, coveredBus, total: bs.length,
+    coveredPolice, coveredPark, coveredBus, total: bs.length, landmarkCount,
   };
   // 道路或建筑变化后立刻重算交通流量，界面和路面颜色不用等到第二天
   updateTraffic(s);

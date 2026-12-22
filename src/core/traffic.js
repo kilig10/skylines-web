@@ -116,6 +116,10 @@ export function updateTraffic(s) {
     // 公交覆盖 / 公交专用道：把一部分私家车出行转移到公交，路段流量打八折
     if (s._net && s._net.bus && s._net.bus[i]) load *= 0.78;
     if (ROAD_INFO[t] && ROAD_INFO[t].kind === 'bus') load *= 0.9;
+    // v1.8：公交线路把沿线出行转到公交（每条线路 −4%，最多 −16%）；随机事件（暴雪 / 大型活动）整体放大或缩小车流
+    const nRoute = s.busRoutes ? s.busRoutes.length : 0;
+    if (nRoute) load *= 1 - Math.min(0.16, 0.04 * nRoute);
+    if (s.trafficMul && s.trafficMul !== 1) load *= s.trafficMul;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
     jamSum += smooth(JAM_LO, JAM_HI, load);

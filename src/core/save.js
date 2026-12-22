@@ -1,8 +1,10 @@
-import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType } from './config.js';
+import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
 import { updateTraffic } from './traffic.js';
 
 const KEY = 'skylines-web-autosave-v1';
+export const SLOTS = 5;
+const slotKey = (n) => `skylines-web-slot-${n}`;
 
 export function serialize(s) {
   return {
@@ -24,7 +26,31 @@ export function serialize(s) {
     milestones: s.milestones || [],
     ledger: s.ledger || [],
     budget: s.budget || null,
+    // v1.8 新增
+    quests: s.quests || [],
+    questHidden: !!s.questHidden,
+    busRoutes: (s.busRoutes || []).map((r) => ({ stops: r.stops.map((p) => [p[0], p[1]]) })),
+    activeEvents: (s.activeEvents || []).map((e) => ({ ...e })),
+    eventCooldown: s.eventCooldown || 0,
   };
+}
+
+function normRoutes(data, roads) {
+  const out = [];
+  if (!Array.isArray(data)) return out;
+  for (const r of data) {
+    if (!Array.isArray(r && r.stops)) continue;
+    const stops = [];
+    for (const p of r.stops) {
+      if (!Array.isArray(p)) continue;
+      const x = p[0] | 0, z = p[1] | 0;
+      if (x >= 0 && z >= 0 && x < N && z < N && isGroundType(roads[z * N + x])) stops.push([x, z]);
+      if (stops.length >= MAX_ROUTE_STOPS) break;
+    }
+    if (stops.length >= 2) out.push({ stops, color: BUS_ROUTE_COLORS[out.length % BUS_ROUTE_COLORS.length] });
+    if (out.length >= MAX_BUS_ROUTES) break;
+  }
+  return out;
 }
 
 function normPlant(p) {
@@ -76,6 +102,14 @@ export function applyData(s, data) {
   s.ledger = Array.isArray(data.ledger) ? data.ledger.slice(-12) : [];
   s.budget = data.budget || null;
   s.lastEvent = null;
+  // v1.8：新手引导 / 公交线路 / 随机事件（旧存档给默认值）
+  s.quests = Array.isArray(data.quests) ? data.quests.slice() : [];
+  s.questHidden = !!data.questHidden;
+  s.busRoutes = normRoutes(data.busRoutes, s.roads).filter((r) => r.stops.every(([x, z]) => !isBankCell(x, z)));
+  s.busRoutes.forEach((r, i) => { r.color = BUS_ROUTE_COLORS[i % BUS_ROUTE_COLORS.length]; });
+  s.activeEvents = Array.isArray(data.activeEvents) ? data.activeEvents.filter((e) => e && typeof e.type === 'string' && Number.isFinite(e.until)) : [];
+  s.eventCooldown = Number(data.eventCooldown) || 0;
+  s.powerMul = 1; s.trafficMul = 1; s.eventHap = 0;
   recountRoads(s);
   rebuildBGrid(s);
   s.stats = computeStats(s);
@@ -120,4 +154,39 @@ export function exportFile(s) {
   a.download = `skylines-${stamp}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+// ---------------- 多存档槽（v1.8）：5 个手动槽位，互相独立，不影响自动存档 ----------------
+export function slotInfo(n) {
+  try {
+    const raw = localStorage.getItem(slotKey(n));
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    const d = o && o.data;
+    if (!d || d.v !== 1) return null;
+    return { n, savedAt: o.savedAt || 0, day: d.day || 0, pop: Math.round(d.pop || 0), money: Math.round(d.money || 0), maxPop: d.maxPop || 0, name: o.name || '' };
+  } catch (e) { return null; }
+}
+export function listSlots() {
+  const out = [];
+  for (let n = 1; n <= SLOTS; n++) out.push(slotInfo(n));
+  return out;
+}
+export function saveSlot(n, s) {
+  try {
+    const d = serialize(s);
+    localStorage.setItem(slotKey(n), JSON.stringify({ savedAt: Date.now(), data: d }));
+    return true;
+  } catch (e) { return false; }
+}
+export function loadSlot(n, s) {
+  try {
+    const raw = localStorage.getItem(slotKey(n));
+    if (!raw) return false;
+    const o = JSON.parse(raw);
+    applyData(s, o.data);
+    return true;
+  } catch (e) { return false; }
+}
+export function deleteSlot(n) {
+  try { localStorage.removeItem(slotKey(n)); return true; } catch (e) { return false; }
 }

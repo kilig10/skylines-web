@@ -1,6 +1,9 @@
 import { getDate } from '../core/sim.js';
 import { rushFactor } from '../core/traffic.js';
 import { MILESTONES } from '../core/config.js';
+import { QUESTS, questState } from '../core/quests.js';
+import { EVENTS, activeEvents } from '../core/events.js';
+import { SLOTS, listSlots } from '../core/save.js';
 
 const $ = (id) => document.getElementById(id);
 const SEASON_NAME = { 12: '冬', 1: '冬', 2: '冬', 3: '春', 4: '春', 5: '春', 6: '夏', 7: '夏', 8: '夏', 9: '秋', 10: '秋', 11: '秋' };
@@ -20,7 +23,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -55,6 +58,116 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
 
   let toastTimer = null;
   let lastToast = '', lastToastAt = 0;
+  let lastState = null;
+
+  // ---------------- 新手引导任务追踪条（v1.8） ----------------
+  const questEl = $('quest'), questLine = $('quest-line'), questBody = $('quest-body');
+  const qIco = $('q-ico'), qText = $('q-text'), qProg = $('q-prog'), qArrow = $('q-arrow');
+  let questOpen = false;
+  function renderQuests(s) {
+    if (!questEl || !s) return;
+    if (s.questHidden) { questEl.style.display = 'none'; return; }
+    questEl.style.display = '';
+    // 紧跟左上城市概况面板下方（顶栏换行变高时也不重叠）
+    const tb = $('topbar');
+    if (tb) { const r = tb.getBoundingClientRect(); if (r.height > 0) questEl.style.top = Math.round(r.bottom + 6) + 'px'; }
+    const qs = questState(s);
+    const cur = qs.current;
+    if (qs.allDone) {
+      qIco.textContent = '✅';
+      qText.textContent = '新手引导已全部完成，自由建设你的城市吧！';
+      qProg.textContent = `${qs.total}/${qs.total}`;
+      questEl.classList.add('done');
+    } else {
+      qIco.textContent = cur.icon;
+      qText.textContent = cur.title + (cur.desc ? ' — ' + cur.desc : '');
+      qProg.textContent = `${qs.done.length}/${qs.total}`;
+      questEl.classList.remove('done');
+    }
+    if (!questOpen) return;
+    let h = '';
+    for (const q of QUESTS) {
+      const dn = qs.done.includes(q.id);
+      const isCur = cur && q.id === cur.id;
+      h += `<div class="q-item${dn ? ' done' : ''}${isCur ? ' cur' : ''}"><span class="q-mark">${dn ? '✅' : isCur ? '▶' : '○'}</span><span class="q-name">${q.icon} ${q.title}</span><span class="q-rw">+${fmtY(q.reward)}</span>${isCur && q.desc ? `<div class="q-desc">${q.desc}</div>` : ''}</div>`;
+    }
+    h += `<button class="q-hide" id="q-hide" title="不再显示新手任务面板">跳过引导，隐藏此面板</button>`;
+    questBody.innerHTML = h;
+    $('q-hide')?.addEventListener('click', (e) => { e.stopPropagation(); if (onQuestHide) onQuestHide(); });
+  }
+  if (questLine && questBody) {
+    questLine.addEventListener('click', () => {
+      questOpen = !questOpen;
+      questBody.classList.toggle('hidden', !questOpen);
+      if (qArrow) qArrow.textContent = questOpen ? '▴' : '▾';
+      renderQuests(lastState);
+    });
+  }
+
+  // ---------------- 突发事件徽章（v1.8） ----------------
+  const eventChip = $('event-chip');
+  function renderEvents(s) {
+    if (!eventChip) return;
+    const list = activeEvents(s);
+    if (!list.length) { eventChip.classList.add('hidden'); return; }
+    const first = list[0];
+    const def = EVENTS[first.type] || { icon: '⚠️', name: '事件', desc: '', color: '#f2c14e' };
+    const left = Math.max(1, Math.ceil(first.until - s.day));
+    eventChip.classList.remove('hidden');
+    eventChip.innerHTML = `${def.icon} <b>${def.name}</b> · 还剩 ${left} 天` + (list.length > 1 ? ` ＋${list.length - 1}` : '');
+    eventChip.title = list.map((e) => { const d = EVENTS[e.type]; return d ? `${d.icon} ${d.name}（${d.desc}）` : e.type; }).join('\n');
+    eventChip.style.borderColor = def.color || '';
+    eventChip.style.color = def.color || '';
+  }
+
+  // ---------------- 多存档槽弹窗（v1.8） ----------------
+  const slotsEl = $('slots'), slotsBody = $('slots-body');
+  function fmtTime(ts) {
+    const d = new Date(ts);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+  function renderSlots() {
+    if (!slotsBody) return;
+    const list = listSlots();
+    let h = '';
+    for (let i = 0; i < list.length; i++) {
+      const info = list[i], n = i + 1;
+      if (info) {
+        const gd = getDate({ day: info.day || 0 });
+        h += `<div class="slot-row${info.n === n ? '' : ''}" data-n="${n}">
+          <div class="slot-info"><b>槽位 ${n}</b><span class="slot-meta">${fmtTime(info.savedAt)} 保存 · ${gd.year}年${gd.month}月${gd.day}日</span>
+          <span class="slot-meta">人口 ${fmt(info.pop || 0)} · 资金 ${fmtY(info.money || 0)}</span></div>
+          <div class="slot-btns"><button class="slot-btn" data-act="save" title="用当前城市覆盖这个槽位">💾 保存</button><button class="slot-btn primary" data-act="load" title="读取这个槽位（当前进度仍可用撤销返回）">📂 读取</button><button class="slot-btn danger" data-act="del" title="删除这个槽位">🗑</button></div>
+        </div>`;
+      } else {
+        h += `<div class="slot-row empty" data-n="${n}">
+          <div class="slot-info"><b>槽位 ${n}</b><span class="slot-meta">空槽位</span></div>
+          <div class="slot-btns"><button class="slot-btn" data-act="save" title="把当前城市保存到这个槽位">💾 保存到此</button></div>
+        </div>`;
+      }
+    }
+    slotsBody.innerHTML = h;
+    for (const btn of slotsBody.querySelectorAll('.slot-btn')) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const row = btn.closest('.slot-row');
+        const n = Number(row && row.dataset.n);
+        const act = btn.dataset.act;
+        if (act === 'save' && onSlotSave) onSlotSave(n);
+        else if (act === 'load' && onSlotLoad) onSlotLoad(n);
+        else if (act === 'del' && onSlotDelete) { if (btn.dataset.armed === '1') onSlotDelete(n); else { btn.dataset.armed = '1'; btn.textContent = '确认?'; setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ''; btn.textContent = '🗑'; } }, 2500); } }
+        btn.blur();
+      });
+    }
+  }
+  function showSlots() { if (!slotsEl) return; renderSlots(); slotsEl.classList.remove('hidden'); }
+  function hideSlots() { if (slotsEl) slotsEl.classList.add('hidden'); }
+  function isSlotsOpen() { return !!slotsEl && !slotsEl.classList.contains('hidden'); }
+  $('btn-close-slots')?.addEventListener('click', (e) => { hideSlots(); e.currentTarget.blur(); });
+  if (slotsEl) slotsEl.addEventListener('pointerdown', (e) => { if (e.target === slotsEl) hideSlots(); });
+  const fpsSel = $('fpscap');
+  if (fpsSel) fpsSel.addEventListener('change', () => { if (onFpsCap) onFpsCap(Number(fpsSel.value) || 0); fpsSel.blur(); });
 
   function toast(msg, ms = 1600) {
     const now = performance.now();
@@ -101,7 +214,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     edu: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
     police: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
     park: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
-    bus: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    bus: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖'], ['#2e86ff', '公交线路走线（各线不同色）'], ['#ffffff', '线路站点（白圈）']],
     garbage: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
   };
   function refreshLegend(mode) {
@@ -171,6 +284,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="rep-line pos"><span>住宅税</span><span>${fmtY(b.incRes)}</span></div>`;
       h += `<div class="rep-line pos"><span>商业税</span><span>${fmtY(b.incCom)}</span></div>`;
       h += `<div class="rep-line pos"><span>工业税</span><span>${fmtY(b.incInd)}</span></div>`;
+      if (b.incTour) h += `<div class="rep-line pos"><span>地标旅游${b.landmarks ? `（${b.landmarks} 座）` : ''}</span><span>${fmtY(b.incTour)}</span></div>`;
       h += `<div class="rep-line pos rep-total"><span>合计</span><span>${fmtY(b.income)}</span></div></div>`;
       h += `<div class="rep-box"><h4>支出</h4>`;
       h += `<div class="rep-line neg"><span>道路维护</span><span>${fmtY(b.expRoad)}</span></div>`;
@@ -276,11 +390,15 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       taxVals[k].textContent = s.taxes[k] + '%';
     }
 
+    lastState = s;
+    renderEvents(s);
+    renderQuests(s);
+
     pauseBtn.textContent = s.paused ? '▶' : '⏸';
     pauseBtn.classList.toggle('active', s.paused);
     for (const b of speedBtns) b.classList.toggle('active', !s.paused && Number(b.dataset.speed) === s.speed);
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderQuests };
 }

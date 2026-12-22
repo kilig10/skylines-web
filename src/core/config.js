@@ -92,8 +92,19 @@ export const PLANT_SPECS = {
   health2: { kind: 'health', name: '综合医院', cost: 30000, cap: 0, upkeep: 220, icon: '🏥', needRiver: false, radius: 36, minPop: 1100 },
   edu1: { kind: 'edu', name: '小学', cost: 10000, cap: 0, upkeep: 90, icon: '🏫', needRiver: false, radius: 20, minPop: 300 },
   edu2: { kind: 'edu', name: '大学', cost: 34000, cap: 0, upkeep: 240, icon: '🎓', needRiver: false, radius: 36, minPop: 1800 },
+  // ---- 地标（v1.8）：每座城市只能建一座，提供满意度（每座 +1.5，最多 +8）和旅游收入 ----
+  lm_ferris: { kind: 'landmark', name: '滨江摩天轮', cost: 90000, cap: 0, upkeep: 320, icon: '🎡', needRiver: true, radius: 0, minPop: 400, unique: true, tourism: 260, satisfy: 1.5, desc: '建在河边的城市地标，夜景灯光璀璨' },
+  lm_tv: { kind: 'landmark', name: '广播电视塔', cost: 180000, cap: 0, upkeep: 650, icon: '🗼', needRiver: false, radius: 0, minPop: 900, unique: true, tourism: 460, satisfy: 1.5, desc: '高耸入云的城市名片，带旋转观光层' },
+  lm_port: { kind: 'landmark', name: '客运码头', cost: 130000, cap: 0, upkeep: 500, icon: '⚓', needRiver: true, radius: 0, minPop: 1100, unique: true, tourism: 300, satisfy: 1.5, desc: '滨河客运码头，带灯塔与栈桥' },
+  lm_stadium: { kind: 'landmark', name: '奥体中心', cost: 160000, cap: 0, upkeep: 700, icon: '🏟️', needRiver: false, radius: 0, minPop: 1600, unique: true, tourism: 380, satisfy: 1.5, desc: '大型体育场，椭圆看台 + 环形顶棚' },
+  lm_station: { kind: 'landmark', name: '中央火车站', cost: 220000, cap: 0, upkeep: 800, icon: '🚄', needRiver: false, radius: 0, minPop: 2600, unique: true, tourism: 360, satisfy: 1.5, desc: '带钟楼与玻璃穹顶的枢纽车站' },
+  lm_airport: { kind: 'landmark', name: '国际机场', cost: 320000, cap: 0, upkeep: 1200, icon: '✈️', needRiver: false, radius: 0, minPop: 4000, unique: true, tourism: 620, satisfy: 1.5, desc: '航站楼 + 塔台 + 停机坪上的客机' },
 };
-export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu'];
+export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'landmark'];
+// 公交线路配色（v1.8）
+export const BUS_ROUTE_COLORS = [0x2e86ff, 0xe64a3c, 0x22b573, 0xf2a51f, 0xa25bd6, 0x18a6b8, 0xe86aa6, 0x7a8a2e];
+export const MAX_BUS_ROUTES = 12;   // 最多线路数
+export const MAX_ROUTE_STOPS = 14;  // 每条线路最多站点数
 export function plantKind(spec) { return (PLANT_SPECS[spec] || PLANT_SPECS.power1).kind; }
 
 // 城市里程碑：人口达到阈值时发奖励并弹提示（设施解锁由 PLANT_SPECS.minPop 控制）

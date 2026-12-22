@@ -2,6 +2,8 @@ import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inB
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
+import { tickEvents, floodCheck, hasEvent } from './events.js';
+import { updateQuests } from './quests.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -29,6 +31,8 @@ export function advanceDays(s, n) {
 }
 
 function onDay(s) {
+  // v1.8：先处理随机事件（过期 / 触发 / 全局倍率），再算城市统计，这样热浪的用电倍率当天就生效
+  tickEvents(s);
   const st = computeStats(s);
   s.stats = st;
 
@@ -40,6 +44,17 @@ function onDay(s) {
   if (s.jobsFilled < 0.05) s.jobsFilled = 0;
   s.maxPop = Math.max(s.maxPop || 0, s.pop);
   checkMilestones(s);
+  // 流感（v1.8）：医疗覆盖率不足 55% 时，居民每天流失 1.5%
+  if (hasEvent(s, 'flu')) {
+    const covH = st.total ? st.coveredHealth / st.total : 1;
+    if (covH < 0.55) {
+      s.pop *= 0.985;
+      if (!s._fluMsgDay || s.day - s._fluMsgDay >= 5) {
+        s._fluMsgDay = s.day;
+        s.lastEvent = { day: s.day, text: `🤒 流感蔓延：医疗覆盖率只有 ${Math.round(covH * 100)}%，部分居民离开城市（多建诊所 / 医院）` };
+      }
+    }
+  }
 
   // RCI 需求：岗位多于劳动力 → 住宅需求高；空置多 → 住宅需求低；人口多 → 商业/工业需求高；加税会抑制对应需求
   const tx = s.taxes;
@@ -55,6 +70,20 @@ function onDay(s) {
   growBuildings(s);
   levelUpBuildings(s);
   fireRisk(s);
+  // 暴雨内涝（v1.8）：临河低洼建筑有概率被淹损毁
+  {
+    const lost = floodCheck(s);
+    if (lost) {
+      const cells = [];
+      for (const b of s.buildings) if (b._flooded) { cells.push(idx(b.x, b.z)); b._flooded = false; }
+      let n = 0;
+      for (const ci of cells) if (removeBuildingAt(s, ci)) n++;
+      if (n) {
+        s.lastEvent = { day: s.day, text: `🌊 暴雨内涝：河边 ${n} 栋低洼建筑被淹损毁（远离河岸重建更安全）` };
+        s.stats = computeStats(s);
+      }
+    }
+  }
   crimeRisk(s);
   utilityRisk(s);
   // 交通：按最新建筑分布重算每条路的流量与拥堵
@@ -75,7 +104,9 @@ function onDay(s) {
     + ratio(st.coveredFire) * 3 + ratio(st.coveredHealth) * 7 + ratio(st.coveredEdu) * 5
     + ratio(st.coveredPolice) * 4 + ratio(st.coveredPark) * 5 + ratio(st.coveredBus) * 4
     - (avgTax - ECO.baseTax) * 2.2
-    - cong * 9;
+    - cong * 9
+    + (s.eventHap || 0)                        // 随机事件（热浪 −4 / 庆典 +8 …）
+    + Math.min(8, (st.landmarkCount || 0) * 1.5); // 地标提升城市自豪感
   // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
   if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
   if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
@@ -87,6 +118,8 @@ function onDay(s) {
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
+  // 新手引导任务链（v1.8）：满足条件自动完成并发奖励
+  updateQuests(s);
 }
 
 function growBuildings(s) {
@@ -245,7 +278,14 @@ function settleMonth(s, st) {
   const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul;
   const comTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.c / b) * landMul;
   const indTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.i / b) * landMul;
-  const income = resTax + comTax + indTax;
+  // 地标旅游收入（v1.8）：随人口增长放大，庆典期间再 +8%
+  let tour = 0;
+  for (const p of (s.plants || [])) {
+    const def = PLANT_SPECS[p.spec];
+    if (def && def.kind === 'landmark') tour += (def.tourism || 0) * (0.6 + Math.min(2.4, s.pop / 3000));
+  }
+  tour *= (s._eventIncomeMul || 1);
+  const income = resTax + comTax + indTax + tour;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
@@ -263,7 +303,8 @@ function settleMonth(s, st) {
   s.money += income - expense;
   s.budget = {
     day: s.day,
-    incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax),
+    incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
+    landmarks: st.landmarkCount || 0,
     expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),
     income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
     landMul: +landMul.toFixed(3),

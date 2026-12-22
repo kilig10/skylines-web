@@ -1,0 +1,17 @@
+{
+  "name": "天际线 Web · 城市建造原型",
+  "short_name": "天际线 Web",
+  "description": "浏览器里的《都市：天际线》风格城市建造游戏：道路 / 区划 / 水电网 / 公交 / 地标 / 季节与昼夜",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e141b",
+  "theme_color": "#0e141b",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

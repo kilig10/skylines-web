@@ -126,19 +126,66 @@ export function makeAsphaltTexture() {
         : `rgba(150,156,166,${0.05 + rnd() * 0.12})`;
       g.fillRect(x, y, s, s);
     }
-    // 细裂纹
-    g.strokeStyle = 'rgba(12,13,15,0.32)';
-    g.lineWidth = 1.2;
-    for (let i = 0; i < 5; i++) {
+    // v1.8 路面磨损：轮迹带（纵向两条被磨亮的行车轨迹 + 中央油渍带）
+    const wear = (cx, width, alpha) => {
+      const grd = g.createLinearGradient(cx - width, 0, cx + width, 0);
+      grd.addColorStop(0, 'rgba(0,0,0,0)');
+      grd.addColorStop(0.5, `rgba(0,0,0,${alpha})`);
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd;
+      g.fillRect(cx - width, 0, width * 2, h);
+    };
+    for (const cx of [w * 0.27, w * 0.73]) {
+      g.save(); g.globalCompositeOperation = 'source-over';
+      const grd = g.createLinearGradient(cx - 34, 0, cx + 34, 0);
+      grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.5, 'rgba(150,156,168,0.10)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd; g.fillRect(cx - 34, 0, 68, h);
+      g.restore();
+      wear(cx - 26, 8, 0.22); wear(cx + 26, 8, 0.22); // 轮胎磨痕两侧更暗
+    }
+    for (const v of [0, 1]) wear(w * 0.5, 38, 0.14); // 车行道中央滴油变暗
+    // 油渍斑
+    for (let i = 0; i < 14; i++) {
+      const x = w * (0.3 + rnd() * 0.4), y = rnd() * h, r = 5 + rnd() * 13;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, `rgba(8,9,11,${0.22 + rnd() * 0.16})`);
+      grd.addColorStop(1, 'rgba(8,9,11,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    // 细裂纹（分叉）
+    for (let i = 0; i < 9; i++) {
+      g.strokeStyle = `rgba(12,13,15,${0.3 + rnd() * 0.25})`;
+      g.lineWidth = 0.8 + rnd() * 1.1;
       let x = rnd() * w, y = rnd() * h;
       g.beginPath(); g.moveTo(x, y);
-      for (let k = 0; k < 7; k++) { x += (rnd() - 0.5) * 46; y += 8 + rnd() * 26; g.lineTo(x, y); }
+      const steps = 6 + (rnd() * 6 | 0);
+      for (let k = 0; k < steps; k++) {
+        const nx = x + (rnd() - 0.5) * 40, ny = y + 10 + rnd() * 26;
+        g.lineTo(nx, ny);
+        if (rnd() < 0.22) { // 分叉
+          const bx = nx + (rnd() - 0.5) * 30, by = ny + 14 + rnd() * 20;
+          g.lineTo(bx, by); g.moveTo(nx, ny);
+        }
+        x = nx; y = ny;
+      }
       g.stroke();
     }
-    // 浅色补丁
+    // 修补补丁：深色沥青块 + 接缝描边
+    for (let i = 0; i < 4; i++) {
+      const px = rnd() * (w - 120), py = rnd() * (h - 90), pw = 50 + rnd() * 70, ph = 30 + rnd() * 44;
+      g.fillStyle = `rgba(22,24,28,${0.22 + rnd() * 0.12})`;
+      g.fillRect(px, py, pw, ph);
+      g.strokeStyle = 'rgba(10,11,13,0.4)'; g.lineWidth = 1.4;
+      g.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+    }
+    // 柏油封缝（弯曲的黑色焦油线）
+    g.strokeStyle = 'rgba(10,10,12,0.5)';
     for (let i = 0; i < 3; i++) {
-      g.fillStyle = `rgba(88,92,100,${0.07 + rnd() * 0.05})`;
-      g.fillRect(rnd() * w, rnd() * h, 50 + rnd() * 70, 30 + rnd() * 40);
+      g.lineWidth = 2 + rnd() * 1.6;
+      let x = rnd() * w, y = 0;
+      g.beginPath(); g.moveTo(x, y);
+      while (y < h) { y += 30 + rnd() * 40; x += (rnd() - 0.5) * 30; g.lineTo(x, y); }
+      g.stroke();
     }
   }, { repeat: true, anisotropy: 8 });
 }

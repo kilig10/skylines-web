@@ -1,0 +1,42 @@
+// 新手引导（v1.8）：一条可勾选的任务链，完成后自动发放奖励。检查在每日结算后调用。
+import { PLANT_SPECS } from './config.js';
+
+export const QUESTS = [
+  { id: 'road', icon: '🛣️', title: '修第一条路', desc: '选底部「道路」，在地面拖一段路', reward: 800, check: (s) => (s.roadCount || 0) >= 1 },
+  { id: 'power', icon: '⚡', title: '建一座电厂', desc: '选「电力」建一座燃气电厂（紧挨道路）', reward: 1500, check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'power') },
+  { id: 'water', icon: '💧', title: '建一座水站', desc: '选「供水」建小型水站（要建在河边 3 格内）', reward: 1500, check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'water') },
+  { id: 'home', icon: '🏠', title: '规划住宅区', desc: '选「住宅」在通电通水的路边划区，等它长出第一栋楼', reward: 1200, check: (s) => (s.buildings || []).some((b) => b.type === 1) },
+  { id: 'jobs', icon: '🏬', title: '规划商业区', desc: '再划一片商业区，让居民有地方上班和消费', reward: 1500, check: (s) => (s.buildings || []).some((b) => b.type === 2) },
+  { id: 'month', icon: '📊', title: '等一次月度结算', desc: '让时间跑到月底，看看财政月报', reward: 2500, check: (s) => (s.ledger && s.ledger.length >= 1) },
+  { id: 'village', icon: '🏆', title: '人口达到 150', desc: '把城市发展到「小村庄」级别', reward: 4000, check: (s) => (s.maxPop || 0) >= 150 },
+];
+
+export function questState(s) {
+  if (!s.quests) s.quests = [];
+  const done = new Set(s.quests);
+  const current = QUESTS.find((q) => !done.has(q.id)) || null;
+  return { done: s.quests, current, allDone: !current, total: QUESTS.length, hidden: !!s.questHidden };
+}
+
+// 每日结算后调用：把满足条件的任务标为完成并发奖励。返回本次新完成的任务列表。
+export function updateQuests(s) {
+  if (!s.quests) s.quests = [];
+  const newly = [];
+  for (const q of QUESTS) {
+    if (s.quests.includes(q.id)) continue;
+    let ok = false;
+    try { ok = !!q.check(s); } catch (_) { ok = false; }
+    if (!ok) continue;
+    s.quests.push(q.id);
+    s.money += q.reward;
+    newly.push(q);
+  }
+  if (newly.length) {
+    const last = newly[newly.length - 1];
+    const all = QUESTS.every((q) => s.quests.includes(q.id));
+    const tot = newly.reduce((a, q) => a + q.reward, 0);
+    s.lastEvent = { day: s.day, text: all ? `🎉 新手引导全部完成！奖励 ¥${tot}` : `🎯 任务完成：${last.title}（+¥${tot}）` };
+    s.lastEventKind = 'quest';
+  }
+  return newly;
+}

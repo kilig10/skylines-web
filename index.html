@@ -2,13 +2,29 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>天际线 Web · 城市建造原型</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e141b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>天际线 Web · 城市建造原型（v1.8）</title>
   <link rel="icon" href="data:," />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <div id="viewport"></div>
+
+  <!-- 加载遮罩（v1.8）：启动进度条，着色器预热完淡出 -->
+  <div id="loading">
+    <div class="ld-box">
+      <div class="ld-logo">🏙️</div>
+      <div class="ld-title">天际线 Web</div>
+      <div class="ld-bar"><i id="ld-fill"></i></div>
+      <div id="ld-text">正在初始化…</div>
+      <div class="ld-tip">首次打开需要编译着色器，请稍等几秒；支持离线游玩（安装到桌面后断网也能打开）</div>
+    </div>
+  </div>
 
   <!-- 左上：城市概况（紧凑版） -->
   <div id="topbar" class="panel">
@@ -26,7 +42,19 @@
       <span class="chip">💧 <b id="water">0/0</b></span>
       <span class="chip">🚽 <b id="sewage">0/0</b></span>
       <span class="chip">🚗 <b id="traffic">畅通</b></span>
+      <span class="chip event hidden" id="event-chip"></span>
     </div>
+  </div>
+
+  <!-- 新手引导任务追踪（v1.8）：默认一行小字，点一下展开任务清单 -->
+  <div id="quest" class="panel">
+    <div id="quest-line" class="q-line" title="点击展开 / 收起新手任务清单">
+      <span class="q-ico" id="q-ico">🎯</span>
+      <span id="q-text" class="q-text">新手引导</span>
+      <span class="q-prog" id="q-prog">0/7</span>
+      <span id="q-arrow" class="q-arrow">▾</span>
+    </div>
+    <div id="quest-body" class="q-body hidden"></div>
   </div>
 
   <!-- 右上：时间控制 + 快捷操作 + 主菜单 -->
@@ -44,16 +72,17 @@
     </div>
   </div>
 
-  <!-- 主菜单弹层：存档 + 画质 + 其他 -->
+  <!-- 主菜单弹层：存档 + 画质 + 帧率 + 其他 -->
   <div id="menu" class="menu hidden">
     <div class="menu-head"><span>☰ 主菜单</span><button id="btn-close-menu" title="关闭 (Esc)">✕</button></div>
     <div class="menu-sec">存档</div>
     <div class="menu-grid">
-      <button id="btn-save" title="保存到浏览器本地">💾 保存</button>
-      <button id="btn-load" title="读取浏览器内的存档">📂 读取</button>
+      <button id="btn-save" title="保存到浏览器本地（自动存档位）">💾 保存</button>
+      <button id="btn-load" title="读取浏览器内的自动存档">📂 读取</button>
       <button id="btn-export" title="导出存档文件，可发给朋友">📤 导出</button>
       <button id="btn-import" title="导入存档文件">📥 导入</button>
     </div>
+    <button id="btn-slots" class="menu-wide" title="5 个手动存档槽位，可同时保存多座城市、互相切换">🗂 存档槽（5 座城市）</button>
     <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div class="menu-sec">画质</div>
@@ -63,6 +92,14 @@
       <option value="medium">画质：中</option>
       <option value="high">画质：高</option>
       <option value="ultra">画质：极致</option>
+    </select>
+    <div class="menu-sec">帧率上限（省电 / 降风扇噪音）</div>
+    <select id="fpscap" title="限制最高帧率：画面更稳、更省电；对高刷屏尤其有用">
+      <option value="0">帧率上限：不限制</option>
+      <option value="30">帧率上限：30 FPS</option>
+      <option value="60">帧率上限：60 FPS</option>
+      <option value="90">帧率上限：90 FPS</option>
+      <option value="120">帧率上限：120 FPS</option>
     </select>
     <div class="menu-sec">其他</div>
     <div class="menu-grid">
@@ -100,6 +137,13 @@
     <div id="report-body"></div>
   </div>
 
+  <!-- 多存档槽弹窗（v1.8） -->
+  <div id="slots" class="modal hidden">
+    <div class="modal-head"><span>🗂 存档槽（手动存档 · 5 座城市）</span><button id="btn-close-slots">✕</button></div>
+    <div id="slots-body"></div>
+    <div class="rep-note">右上「💾 保存 / 📂 读取」使用的是自动存档位（每 15 个游戏日自动覆盖）；这里的 5 个槽位互不影响，可以同时保存多座城市随时切换。</div>
+  </div>
+
   <!-- 右侧：需求 · 税率（合并为一行一项） -->
   <div id="demand" class="panel">
     <div class="demand-title">需求与税率</div>
@@ -124,27 +168,28 @@
     <div class="demand-note">左：需求 · 右：税率（加税增收入，压需求、降满意度）</div>
   </div>
 
-  <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类） -->
+  <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类 / 地标 / 公交线路） -->
   <div id="subbar" class="panel"></div>
 
   <!-- 底部工具栏 -->
   <div id="toolbar" class="panel">
     <button class="tool active" data-tool="none"><b>🖱</b><span>视角</span></button>
-    <button class="tool" data-tool="road"><b>🛣️</b><span>12 种道路 · 桥/隧道/环岛</span></button>
+    <button class="tool" data-tool="road"><b>🛣️</b><span>道路</span></button>
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
     <button class="tool" data-tool="power"><b>⚡</b><span>电力</span></button>
     <button class="tool" data-tool="water"><b>💧</b><span>供水</span></button>
     <button class="tool" data-tool="service"><b>🏥</b><span>市政服务</span></button>
+    <button class="tool" data-tool="landmark"><b>🗼</b><span>地标</span></button>
+    <button class="tool" data-tool="busroute"><b>🚌</b><span>公交线路</span></button>
     <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
   </div>
 
-  <!-- 左下：操作提示 -->
-  <div id="hint" class="panel">
-    左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
-    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音/恢复音效 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）<br />
-    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸，末端接地面路自动生成匝道；隧道可跨河、带洞门；电力/供水/污水图层会画出地下管网走向和每栋楼是否接通；存档与画质在右上「☰ 菜单」里；「🗺 图层」按钮可展开数据图层看覆盖与环境热力。
+  <!-- 左下：操作提示（精简版；完整说明放在 title 里，鼠标悬停可看） -->
+  <div id="hint" class="panel" title="左键 建造/规划（可按住拖动）；视角工具下左键拖动旋转；右键拖动旋转；中键拖动平移；滚轮缩放；WASD 移动镜头。触屏：视角工具下单指拖动平移、双指捏合缩放/旋转。快捷键：R 道路 · 1/2/3 住宅/商业/工业 · L 地标 · U 公交线路 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）。🗼 地标每城限一座，提供满意度与旅游收入；🚌 公交线路上点击道路加站、点「完成线路」开通；右上「☰ 菜单」里有 5 个手动存档槽、画质与帧率上限。">
+    左键 建造/拖动 · 右键 旋转 · 滚轮 缩放 · WASD 移镜头<br />
+    触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照
   </div>
 
   <div id="toast"></div>

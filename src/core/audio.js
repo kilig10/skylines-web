@@ -161,8 +161,37 @@ export function createAudio(opts = {}) {
       o.start(t); o.stop(t + 0.17);
     } catch (_) {}
   }
+  // v1.8：轻量 UI 音效（都很轻：单音 ≤0.045，双音 ≤0.05）
+  function tone(freq, t0, dur, gain, type = 'sine', f2) {
+    if (!ctx || muted) return;
+    try {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type; o.frequency.setValueAtTime(freq, t0);
+      if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(gain, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(master);
+      o.start(t0); o.stop(t0 + dur + 0.02);
+    } catch (_) {}
+  }
+  function playClick() { if (!ctx || muted) return; tone(660, ctx.currentTime, 0.05, 0.03, 'triangle'); }
+  function playSuccess() { // 任务完成 / 里程碑：上行三音
+    if (!ctx || muted) return;
+    const t = ctx.currentTime;
+    tone(523.25, t, 0.16, 0.04, 'sine');
+    tone(659.25, t + 0.09, 0.16, 0.04, 'sine');
+    tone(783.99, t + 0.18, 0.3, 0.045, 'sine');
+  }
+  function playAlert() { // 突发事件：两声低沉提醒
+    if (!ctx || muted) return;
+    const t = ctx.currentTime;
+    tone(392, t, 0.2, 0.04, 'triangle', 330);
+    tone(392, t + 0.26, 0.26, 0.04, 'triangle', 300);
+  }
+  function playCash() { if (!ctx || muted) return; const t = ctx.currentTime; tone(1318.5, t, 0.07, 0.03, 'sine'); tone(1760, t + 0.07, 0.14, 0.03, 'sine'); }
   return {
-    resume, setMuted, setAmbience, playBuild, build,
+    resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, build,
     get muted() { return muted; },
     get ready() { return !!ctx; },
     // 调试 / 自检：返回当前各层增益（离线渲染测试用）

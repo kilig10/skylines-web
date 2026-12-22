@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // ---------------------------------------------------------------------------
-// 公共设施模型库（14 种）：
-// 电力 3 级 / 供水 2 级 / 污水 2 级 / 垃圾 2 级 / 消防 / 医疗 2 级 / 教育 2 级
+// 公共设施模型库（20 种）：
+// 电力 3 级 / 供水 2 级 / 污水 2 级 / 垃圾 2 级 / 消防 / 医疗 2 级 / 教育 2 级 + 地标 6 座（v1.8）
 // 全部带顶点色，合并成单个几何体；正面朝 +Z；一格约 8m × 8m
 // ---------------------------------------------------------------------------
 function colored(geo, hex) {
@@ -500,6 +500,195 @@ function makeBusHub() { // bus2 公交枢纽
   return done(parts);
 }
 
+
+// ---------------------------------------------------------------------------
+// 地标（v1.8）：6 座独一无二的城市名片，模型比普通设施大一圈，夜景更醒目
+// ---------------------------------------------------------------------------
+function rbox(w, h, d, x, y, z, hex, rx = 0, ry = 0, rz = 0) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
+  g.translate(x, y, z);
+  return colored(g, hex);
+}
+function rgeo(geo, hex, x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
+  if (sx !== 1 || sy !== 1 || sz !== 1) geo.scale(sx, sy, sz);
+  if (rx) geo.rotateX(rx); if (ry) geo.rotateY(ry); if (rz) geo.rotateZ(rz);
+  geo.translate(x, y, z);
+  return colored(geo, hex);
+}
+
+function makeLandmarkFerris() { // lm_ferris 滨江摩天轮
+  const parts = [pad(0x6c7a88)];
+  const cy = 6.7, R = 5.1;
+  // A 字形支架
+  for (const sgn of [-1, 1]) {
+    parts.push(rbox(0.3, 7.6, 0.3, sgn * 1.75, 3.9, 0.45, 0xe6ebf0, 0, 0, -sgn * 0.42));
+    parts.push(rbox(0.3, 7.6, 0.3, sgn * 1.75, 3.9, -0.45, 0xe6ebf0, 0, 0, -sgn * 0.42));
+  }
+  parts.push(rbox(3.8, 0.24, 0.24, 0, 5.0, 0.45, 0xbfc7cf));
+  parts.push(rbox(3.8, 0.24, 0.24, 0, 5.0, -0.45, 0xbfc7cf));
+  // 轮毂（轴沿 Z）
+  parts.push(rgeo(new THREE.CylinderGeometry(0.42, 0.42, 0.9, 14), 0x8f99a3, 0, cy, 0, Math.PI / 2));
+  // 外圈双环 + 辐条
+  parts.push(rgeo(new THREE.TorusGeometry(R, 0.2, 8, 44), 0xf1f4f7, 0, cy, 0.12));
+  parts.push(rgeo(new THREE.TorusGeometry(R, 0.2, 8, 44), 0xf1f4f7, 0, cy, -0.12));
+  parts.push(rgeo(new THREE.TorusGeometry(R * 0.55, 0.11, 6, 30), 0xd9dfe5, 0, cy, 0.12));
+  parts.push(rgeo(new THREE.TorusGeometry(R * 0.55, 0.11, 6, 30), 0xd9dfe5, 0, cy, -0.12));
+  const GOND = [0xd9453c, 0x2f7fd6, 0xf2c14e, 0x3f9a55, 0xa25bd6, 0x18a6b8];
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    for (const zz of [0.12, -0.12]) parts.push(rbox(0.08, R, 0.08, Math.cos(a) * R * 0.5, cy + Math.sin(a) * R * 0.5, zz, 0xcdd4db, 0, 0, a + Math.PI / 2));
+    if (i % 2 === 0) {
+      const gx = Math.cos(a) * R, gy = cy + Math.sin(a) * R;
+      parts.push(rgeo(new THREE.CylinderGeometry(0.03, 0.03, 0.45, 5), 0x7c858e, gx, gy - 0.3, 0));
+      parts.push(rbox(0.72, 0.62, 0.62, gx, gy - 0.84, 0, GOND[(i / 2) % GOND.length]));
+      parts.push(rbox(0.76, 0.14, 0.66, gx, gy - 1.02, 0, 0x2c333a));
+      parts.push(rbox(0.74, 0.2, 0.1, gx, gy - 0.72, 0.31, 0xbfe4f5));
+    }
+  }
+  // 入口小亭
+  parts.push(rbox(1.6, 0.9, 1.0, 0, 0.7, 3.1, 0x2f6fd0));
+  parts.push(rbox(1.9, 0.14, 1.3, 0, 1.2, 3.1, 0xf1f4f7));
+  return done(parts);
+}
+
+function makeLandmarkTv() { // lm_tv 广播电视塔
+  const parts = [pad(0x7d8791)];
+  parts.push(cyl(3.0, 3.3, 1.1, 20, 0, 0.8, 0, 0xd6dbe0));
+  parts.push(cyl(2.2, 2.5, 0.5, 20, 0, 1.6, 0, 0x8fa6b8));
+  // 塔身：下粗上细
+  parts.push(cyl(0.62, 1.25, 10.5, 14, 0, 7.05, 0, 0xeef1f4));
+  for (const yy of [4.6, 7.6, 10.0]) parts.push(cyl(0.86 - (yy - 4.6) * 0.022, 0.9 - (yy - 4.6) * 0.022, 0.22, 14, 0, yy, 0, 0x6f7d8c));
+  // 观光层（两层圆盘 + 玻璃带）
+  parts.push(cyl(2.45, 1.9, 0.5, 22, 0, 12.0, 0, 0xc9d2da));
+  parts.push(cyl(2.25, 2.45, 1.25, 22, 0, 12.85, 0, 0x2c4a66));
+  parts.push(cyl(1.7, 2.25, 0.42, 22, 0, 13.68, 0, 0xd6dde4));
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    parts.push(rbox(0.14, 1.3, 0.22, Math.cos(a) * 2.36, 12.85, Math.sin(a) * 2.36, 0xe9edf1, 0, -a));
+  }
+  parts.push(cyl(1.1, 1.4, 0.55, 18, 0, 14.15, 0, 0xbfc9d2));
+  // 天线桅杆
+  parts.push(cyl(0.3, 0.42, 4.6, 12, 0, 16.7, 0, 0xf2f4f6));
+  parts.push(cyl(0.42, 0.42, 0.5, 12, 0, 16.0, 0, 0xd9453c));
+  parts.push(cyl(0.42, 0.42, 0.5, 12, 0, 18.2, 0, 0xd9453c));
+  parts.push(cyl(0.12, 0.2, 4.2, 10, 0, 21.1, 0, 0xe8ecef));
+  parts.push(cyl(0.14, 0.14, 0.4, 10, 0, 20.2, 0, 0xd9453c));
+  parts.push(sphere(0.24, 0, 23.35, 0, 0xff3b30, 10));
+  // 底座入口雨棚
+  parts.push(rbox(2.2, 0.16, 1.4, 0, 2.1, 2.7, 0x2f7fd6));
+  return done(parts);
+}
+
+function makeLandmarkPort() { // lm_port 客运码头
+  const parts = [];
+  // 木栈桥甲板
+  parts.push(box(7.4, 0.34, 5.2, 0, 0.17, -1.0, 0x9a7a58));
+  parts.push(box(2.6, 0.34, 2.2, 1.1, 0.34, 2.6, 0x8a6c4e));
+  for (const px of [0.2, 2.0]) for (const pz of [3.4, 2.0]) parts.push(cyl(0.14, 0.16, 1.4, 8, px, 0.75 + 0.34, pz, 0x5c4632));
+  // 候船厅
+  parts.push(...block(3.6, 2.5, 2.4, -1.4, -1.8, 0xf0eadc, 0x2f6db5, 0x2c4258, { bands: 2 }));
+  parts.push(rbox(4.2, 0.16, 3.0, -1.4, 3.0, -1.8, 0x2f6db5));
+  parts.push(rbox(0.24, 0.24, 0.24, 0.7, 2.92, 0.0, 0xe6ebf0));
+  for (const cx of [-2.8, 0.0]) parts.push(rbox(0.14, 2.7, 0.14, cx, 1.6, -0.3, 0xd9dee3));
+  // 灯塔（白色塔身 + 红色灯室）
+  parts.push(cyl(0.34, 0.5, 5.2, 14, 2.5, 2.95, -2.0, 0xf4f6f8));
+  parts.push(cyl(0.42, 0.42, 0.5, 14, 2.5, 3.7, -2.0, 0xd9453c));
+  parts.push(cyl(0.62, 0.62, 0.16, 14, 2.5, 5.6, -2.0, 0x4a5560));
+  parts.push(cyl(0.42, 0.42, 0.62, 14, 2.5, 5.95, -2.0, 0xffe08a));
+  parts.push(cyl(0.05, 0.6, 0.55, 14, 2.5, 6.55, -2.0, 0xd9453c));
+  // 缆桩与系船柱
+  for (const [bx, bz] of [[-0.6, 1.4], [2.6, 1.4], [-3.2, 1.2], [-3.2, -0.4]]) parts.push(cyl(0.12, 0.14, 0.42, 8, bx, 0.55, bz, 0x3c4248));
+  // 停靠的渡轮
+  parts.push(rbox(1.5, 0.55, 3.8, 0.2, 0.28, 3.2, 0xf2f4f6));
+  parts.push(rbox(1.52, 0.16, 3.82, 0.2, 0.12, 3.2, 0x2f6db5));
+  parts.push(rbox(1.15, 0.62, 2.2, 0.2, 0.86, 3.0, 0xffffff));
+  parts.push(rbox(1.17, 0.26, 2.22, 0.2, 0.92, 3.0, 0x2c4258));
+  parts.push(rbox(0.8, 0.42, 1.0, 0.2, 1.38, 2.7, 0xd9453c));
+  parts.push(cyl(0.06, 0.06, 0.6, 6, 0.2, 1.9, 3.0, 0x9aa2a9));
+  return done(parts);
+}
+
+function makeLandmarkStadium() { // lm_stadium 奥体中心
+  const parts = [pad(0x7f8b86)];
+  const ZS = 0.78;
+  // 看台外壳（椭圆）
+  parts.push(rgeo(new THREE.CylinderGeometry(3.55, 3.25, 1.9, 30, 1, true), 0xc9d1d8, 0, 1.2, 0, 0, 0, 0, 1, 1, ZS));
+  parts.push(rgeo(new THREE.CylinderGeometry(3.05, 3.55, 0.5, 30, 1, true), 0x4b6a8a, 0, 2.4, 0, 0, 0, 0, 1, 1, ZS));
+  // 环形顶棚
+  parts.push(rgeo(new THREE.TorusGeometry(3.5, 0.34, 8, 44), 0xeef2f5, 0, 3.55, 0, Math.PI / 2, 0, 0, 1, 1, ZS));
+  parts.push(rgeo(new THREE.TorusGeometry(3.5, 0.12, 6, 44), 0x2f7fd6, 0, 3.86, 0, Math.PI / 2, 0, 0, 1, 1, ZS));
+  // 看台内圈 + 草坪 + 跑道
+  parts.push(rgeo(new THREE.CylinderGeometry(2.95, 2.45, 1.25, 30, 1, true), 0x8e9aa6, 0, 1.1, 0, 0, 0, 0, 1, 1, ZS));
+  parts.push(rgeo(new THREE.CylinderGeometry(2.5, 2.5, 0.14, 30), 0xb5563d, 0, 0.42, 0, 0, 0, 0, 1, 1, ZS));
+  parts.push(rgeo(new THREE.CylinderGeometry(2.05, 2.05, 0.16, 30), 0x3f9a52, 0, 0.46, 0, 0, 0, 0, 1, 1, ZS));
+  parts.push(rbox(2.6, 0.05, 0.12, 0, 0.56, 0, 0xf2f4f6));
+  parts.push(rgeo(new THREE.TorusGeometry(0.65, 0.035, 5, 20), 0xf2f4f6, 0, 0.56, 0, Math.PI / 2));
+  // 四角灯塔
+  for (const [lx, lz] of [[-3.3, -2.5], [3.3, -2.5], [-3.3, 2.5], [3.3, 2.5]]) {
+    parts.push(cyl(0.09, 0.13, 6.6, 8, lx, 3.6, lz, 0x9aa4ad));
+    parts.push(rbox(0.9, 0.42, 0.24, lx, 6.95, lz, 0xf5f7e8, 0, Math.atan2(lx, lz)));
+    parts.push(rbox(0.94, 0.1, 0.28, lx, 7.2, lz, 0x5a6672, 0, Math.atan2(lx, lz)));
+  }
+  return done(parts);
+}
+
+function makeLandmarkStation() { // lm_station 中央火车站
+  const parts = [pad(0x8a8f94)];
+  // 主站房（红砖 + 拱窗带）
+  parts.push(...block(5.0, 4.0, 3.0, -0.6, -1.2, 0xb8835e, 0x4d5862, 0x27313d, { bands: 2 }));
+  // 玻璃拱顶
+  parts.push(rgeo(new THREE.SphereGeometry(1.54, 22, 9, 0, Math.PI * 2, 0, Math.PI / 2), 0x8fc9ea, -0.6, 4.25, -1.2, 0, 0, 0, 2.35, 1.25, 1.0));
+  for (const xx of [-2.6, -1.2, 0.2, 1.6]) parts.push(rgeo(new THREE.TorusGeometry(1.55, 0.06, 5, 16, Math.PI), 0xe7ecf0, xx, 4.25, -1.2, 0, Math.PI / 2, 0, 1, 1.0, 1.25));
+  // 钟楼
+  parts.push(rbox(1.6, 9.6, 1.6, 2.2, 5.05, -1.0, 0xc99a73));
+  parts.push(rbox(1.8, 0.3, 1.8, 2.2, 9.95, -1.0, 0xe9e4d8));
+  parts.push(rgeo(new THREE.ConeGeometry(1.25, 2.0, 4), 0x3d4a55, 2.2, 11.1, -1.0, 0, Math.PI / 4));
+  parts.push(rgeo(new THREE.CylinderGeometry(0.6, 0.6, 0.14, 20), 0xf6f2e4, 2.2, 8.4, -0.19, Math.PI / 2));
+  parts.push(rbox(0.07, 0.42, 0.06, 2.2, 8.55, -0.11, 0x1f2429));
+  parts.push(rbox(0.3, 0.07, 0.06, 2.31, 8.4, -0.11, 0x1f2429));
+  // 站台雨棚
+  parts.push(rbox(5.6, 0.18, 2.0, 0.4, 3.05, 1.6, 0x5d6b77));
+  parts.push(rbox(5.6, 0.07, 0.24, 0.4, 3.16, 1.6, 0x2f7fd6));
+  for (const cx of [-1.9, -0.4, 1.1, 2.6]) parts.push(rbox(0.16, 2.75, 0.16, cx, 1.62, 2.3, 0xcfd5db));
+  // 站前钟塔入口与旗杆
+  parts.push(rbox(2.2, 0.16, 1.2, -0.6, 2.4, 1.1, 0x2f7fd6));
+  for (const fx of [-3.2, -2.6]) { parts.push(cyl(0.05, 0.05, 3.2, 6, fx, 1.85, 3.0, 0xd9dee3)); parts.push(rbox(0.6, 0.4, 0.05, fx + 0.32, 3.15, 3.0, 0xd9453c)); }
+  return done(parts);
+}
+
+function makeLandmarkAirport() { // lm_airport 国际机场
+  const parts = [pad(0x4c5258)];
+  // 跑道与滑行道
+  parts.push(rbox(7.3, 0.06, 1.7, 0, 0.28, 2.6, 0x33383d));
+  for (const dx of [-3.0, -1.8, -0.6, 0.6, 1.8, 3.0]) parts.push(rbox(0.7, 0.05, 0.2, dx, 0.33, 2.6, 0xf2c14e));
+  parts.push(rbox(7.3, 0.06, 0.16, 0, 0.28, 1.2, 0x3d4247));
+  // 航站楼（白色壳体 + 蓝色玻璃幕墙）
+  parts.push(rbox(4.6, 1.7, 1.7, -1.1, 1.1, -1.5, 0xeef1f4));
+  parts.push(rbox(4.66, 0.45, 1.76, -1.1, 1.28, -1.5, 0x2b5f8f));
+  parts.push(rbox(1.2, 0.5, 1.8, 0.4, 2.05, -1.5, 0xeef1f4, 0, 0, 0.28));
+  parts.push(rbox(1.2, 0.5, 1.8, -2.2, 2.05, -1.5, 0xeef1f4, 0, 0, -0.28));
+  parts.push(rbox(0.7, 0.26, 0.5, 0.9, 0.42, -0.6, 0xcfd6dc));
+  parts.push(rbox(0.9, 1.0, 0.6, 2.5, 0.78, -0.2, 0xc3cbd2));
+  // 塔台
+  parts.push(cyl(0.3, 0.42, 7.2, 12, 2.75, 3.85, -2.4, 0xf3f5f7));
+  parts.push(cyl(0.42, 0.42, 0.5, 12, 2.75, 1.6, -2.4, 0x2f7fd6));
+  parts.push(cyl(0.86, 0.52, 0.9, 14, 2.75, 7.9, -2.4, 0x2b5f8f));
+  parts.push(cyl(0.95, 0.95, 0.16, 14, 2.75, 8.42, -2.4, 0xdfe5ea));
+  parts.push(cyl(0.05, 0.05, 1.1, 6, 2.75, 9.05, -2.4, 0xd0d6db));
+  parts.push(sphere(0.12, 2.75, 9.65, -2.4, 0xff3b30, 8));
+  // 停机坪上的客机（机头朝 +X）
+  const px = 0.4, py = 0.98, pz = 2.55;
+  parts.push(rgeo(new THREE.CapsuleGeometry(0.2, 2.4, 5, 10), 0xf4f6f8, px, py, pz, 0, 0, Math.PI / 2));
+  parts.push(rbox(0.5, 0.3, 0.16, px - 1.25, py + 0.5, pz, 0xd9453c, 0, 0, 0.35));
+  parts.push(rbox(2.7, 0.06, 0.52, px, py - 0.05, pz, 0xe9edf0));
+  parts.push(rbox(0.9, 0.05, 0.3, px - 1.15, py + 0.1, pz, 0xe9edf0));
+  parts.push(rgeo(new THREE.CylinderGeometry(0.13, 0.13, 0.5, 8), 0x5d6670, px - 0.3, py - 0.22, pz + 0.42, Math.PI / 2));
+  parts.push(rgeo(new THREE.CylinderGeometry(0.13, 0.13, 0.5, 8), 0x5d6670, px - 0.3, py - 0.22, pz - 0.42, Math.PI / 2));
+  for (const [wx, wz] of [[-0.9, 0], [0.7, 0]]) parts.push(rgeo(new THREE.CylinderGeometry(0.08, 0.08, 0.2, 6), 0x202428, px + wx, py - 0.32, pz + wz, Math.PI / 2));
+  return done(parts);
+}
+
 const BUILDERS = {
   power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
   water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],
@@ -511,6 +700,8 @@ const BUILDERS = {
   bus1: [makeBusDepot, 4.4], bus2: [makeBusHub, 5.8],
   health1: [makeClinic, 4.4], health2: [makeHospital, 9.2],
   edu1: [makePrimarySchool, 3.8], edu2: [makeUniversity, 10.2],
+  lm_ferris: [makeLandmarkFerris, 13.4], lm_tv: [makeLandmarkTv, 23.6], lm_port: [makeLandmarkPort, 6.9],
+  lm_stadium: [makeLandmarkStadium, 8.4], lm_station: [makeLandmarkStation, 12.6], lm_airport: [makeLandmarkAirport, 9.9],
 };
 
 const cache = {};
