@@ -10,22 +10,26 @@
 <body>
   <div id="viewport"></div>
 
-  <!-- 左上：城市数据 -->
+  <!-- 左上：城市概况（紧凑版） -->
   <div id="topbar" class="panel">
-    <div class="stat"><span class="label">城市等级</span><span id="tier" class="value">小村庄</span></div>
-    <div class="stat"><span class="label">资金</span><span id="money" class="value">¥0</span></div>
-    <div class="stat"><span class="label">人口</span><span id="pop" class="value">0</span></div>
-    <div class="stat"><span class="label">就业</span><span id="jobs" class="value">0</span></div>
-    <div class="stat"><span class="label">满意度</span><span id="happy" class="value">75%</span></div>
-    <div class="stat"><span class="label">日期</span><span id="date" class="value">2026年1月1日</span></div>
-    <div class="stat"><span class="label">月收支</span><span id="budget" class="value">¥0</span></div>
-    <div class="stat"><span class="label">电力 MW</span><span id="power" class="value">0/0</span></div>
-    <div class="stat"><span class="label">供水</span><span id="water" class="value">0/0</span></div>
-    <div class="stat"><span class="label">污水</span><span id="sewage" class="value">0/0</span></div>
-    <div class="stat"><span class="label">交通</span><span id="traffic" class="value">畅通</span></div>
+    <div class="tb-main">
+      <div class="stat"><span class="label">资金</span><span id="money" class="value">¥0</span></div>
+      <div class="stat"><span class="label">人口</span><span id="pop" class="value">0</span></div>
+      <div class="stat"><span class="label">满意度</span><span id="happy" class="value">75%</span></div>
+      <div class="stat stat-date"><span class="label">日期</span><span id="date" class="value">2026年1月1日</span></div>
+    </div>
+    <div class="tb-sub">
+      <span class="chip">等级 <b id="tier">小村庄</b></span>
+      <span class="chip">就业 <b id="jobs">0</b></span>
+      <span class="chip">月收支 <b id="budget">¥0</b></span>
+      <span class="chip">⚡ <b id="power">0/0</b></span>
+      <span class="chip">💧 <b id="water">0/0</b></span>
+      <span class="chip">🚽 <b id="sewage">0/0</b></span>
+      <span class="chip">🚗 <b id="traffic">畅通</b></span>
+    </div>
   </div>
 
-  <!-- 右上：时间控制 + 存档 -->
+  <!-- 右上：时间控制 + 快捷操作 + 主菜单 -->
   <div id="right-top">
     <div class="panel row">
       <button id="btn-pause" title="暂停 / 继续（空格）">⏸</button>
@@ -34,25 +38,37 @@
       <button class="speed" data-speed="3">3x</button>
     </div>
     <div class="panel row">
-      <button id="btn-save" title="保存到浏览器本地">保存</button>
-      <button id="btn-load" title="读取浏览器内的存档">读取</button>
-      <button id="btn-export" title="导出存档文件，可发给朋友">导出</button>
-      <button id="btn-import" title="导入存档文件">导入</button>
-      <button id="btn-new" title="重新开始">新游戏</button>
-      <input type="file" id="file-input" accept=".json,application/json" hidden />
-    </div>
-    <div class="panel row wrap">
       <button id="btn-undo" title="撤销上一次建造（Ctrl+Z）">↩ 撤销</button>
       <button id="btn-report" title="查看月度财政报告">📊 月报</button>
-      <select id="quality" title="画质 / 性能预设">
-        <option value="auto">画质: 自动</option>
-        <option value="low">画质: 低</option>
-        <option value="medium">画质: 中</option>
-        <option value="high">画质: 高</option>
-        <option value="ultra">画质: 极致</option>
-      </select>
-      <button id="btn-mute" title="开关环境音效">🔊</button>
-      <button id="btn-photo" title="导出高清截图（P 进入照片模式，Enter 拍照）">📷</button>
+      <button id="btn-menu" title="主菜单：存档 / 画质 / 其他">☰ 菜单</button>
+    </div>
+  </div>
+
+  <!-- 主菜单弹层：存档 + 画质 + 其他 -->
+  <div id="menu" class="menu hidden">
+    <div class="menu-head"><span>☰ 主菜单</span><button id="btn-close-menu" title="关闭 (Esc)">✕</button></div>
+    <div class="menu-sec">存档</div>
+    <div class="menu-grid">
+      <button id="btn-save" title="保存到浏览器本地">💾 保存</button>
+      <button id="btn-load" title="读取浏览器内的存档">📂 读取</button>
+      <button id="btn-export" title="导出存档文件，可发给朋友">📤 导出</button>
+      <button id="btn-import" title="导入存档文件">📥 导入</button>
+    </div>
+    <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
+    <input type="file" id="file-input" accept=".json,application/json" hidden />
+    <div class="menu-sec">画质</div>
+    <select id="quality" title="画质 / 性能预设">
+      <option value="auto">画质：自动</option>
+      <option value="low">画质：低</option>
+      <option value="medium">画质：中</option>
+      <option value="high">画质：高</option>
+      <option value="ultra">画质：极致</option>
+    </select>
+    <div class="menu-sec">其他</div>
+    <div class="menu-grid">
+      <button id="btn-mute" title="开关环境音效">🔊 音效</button>
+      <button id="btn-photo" title="导出高清截图（P 进入照片模式，Enter 拍照）">📷 拍照</button>
+      <button id="btn-home" title="镜头回到城市中心（Home）">⌂ 回城</button>
     </div>
   </div>
 
@@ -76,30 +92,34 @@
     <button class="dvbtn" data-mode="garbage">🗑️ 垃圾</button>
   </div>
 
-  <!-- 右下：小地图 -->
-  <div id="minimap" class="panel">
-    <div class="mm-head"><span class="mm-title">小地图</span><button id="btn-home" title="镜头回到城市中心（Home）">⌂<span class="mm-home-txt"> 回城</span></button><span id="fps">-- FPS</span></div>
-    <canvas id="minimap-canvas" width="340" height="340" title="点击 / 拖动小地图可移动镜头"></canvas>
-  </div>
-
   <!-- 月度财政报告弹窗 -->
   <div id="report" class="modal hidden">
     <div class="modal-head"><span>📊 月度财政报告</span><button id="btn-close-report">✕</button></div>
     <div id="report-body"></div>
   </div>
 
-  <!-- 右侧：RCI 需求 + 税率 -->
+  <!-- 右侧：需求 · 税率（合并为一行一项） -->
   <div id="demand" class="panel">
-    <div class="demand-title">需求</div>
-    <div class="demand-row"><span>住宅</span><div class="bar"><i id="bar-r" class="r"></i></div><em id="val-r">0</em></div>
-    <div class="demand-row"><span>商业</span><div class="bar"><i id="bar-c" class="c"></i></div><em id="val-c">0</em></div>
-    <div class="demand-row"><span>工业</span><div class="bar"><i id="bar-i" class="i"></i></div><em id="val-i">0</em></div>
-    <div class="demand-note">RCI 需求高时，对应区域才会长出建筑</div>
-    <div class="tax-title">税率（%）</div>
-    <div class="tax-row"><span>住宅</span><button class="taxbtn" data-tax="r" data-d="-1">−</button><em id="tax-r">9</em><button class="taxbtn" data-tax="r" data-d="1">+</button></div>
-    <div class="tax-row"><span>商业</span><button class="taxbtn" data-tax="c" data-d="-1">−</button><em id="tax-c">9</em><button class="taxbtn" data-tax="c" data-d="1">+</button></div>
-    <div class="tax-row"><span>工业</span><button class="taxbtn" data-tax="i" data-d="-1">−</button><em id="tax-i">9</em><button class="taxbtn" data-tax="i" data-d="1">+</button></div>
-    <div class="demand-note">加税收入多，但会压低需求、降低满意度</div>
+    <div class="demand-title">需求与税率</div>
+    <div class="rci-row" title="住宅需求：需求值高时住宅区才会长出建筑">
+      <span class="rci-name"><i class="dot r"></i>住宅</span>
+      <div class="bar"><i id="bar-r" class="r"></i></div>
+      <em id="val-r" class="rci-val">0</em>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="r" data-d="-1" title="降税">−</button><em id="tax-r">9%</em><button class="taxbtn" data-tax="r" data-d="1" title="加税">+</button></span>
+    </div>
+    <div class="rci-row" title="商业需求：需求值高时商业区才会长出建筑">
+      <span class="rci-name"><i class="dot c"></i>商业</span>
+      <div class="bar"><i id="bar-c" class="c"></i></div>
+      <em id="val-c" class="rci-val">0</em>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="c" data-d="-1" title="降税">−</button><em id="tax-c">9%</em><button class="taxbtn" data-tax="c" data-d="1" title="加税">+</button></span>
+    </div>
+    <div class="rci-row" title="工业需求：需求值高时工业区才会长出建筑">
+      <span class="rci-name"><i class="dot i"></i>工业</span>
+      <div class="bar"><i id="bar-i" class="i"></i></div>
+      <em id="val-i" class="rci-val">0</em>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="i" data-d="-1" title="降税">−</button><em id="tax-i">9%</em><button class="taxbtn" data-tax="i" data-d="1" title="加税">+</button></span>
+    </div>
+    <div class="demand-note">左：需求 · 右：税率（加税增收入，压需求、降满意度）</div>
   </div>
 
   <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类） -->
@@ -122,7 +142,7 @@
   <div id="hint" class="panel">
     左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
     快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）<br />
-    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸；人口增长会解锁更高级的设施与里程碑奖励。左侧「数据图层」可看覆盖，右下「小地图」可点击跳转镜头。
+    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸；存档与画质在右上「☰ 菜单」里；左侧「数据图层」可看覆盖与环境热力。
   </div>
 
   <div id="toast"></div>

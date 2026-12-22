@@ -8,7 +8,6 @@ import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize } from
 import { createAudio } from './core/audio.js';
 import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
-import { createMinimap } from './ui/minimap.js';
 
 let state = createState();
 let tool = 'none';
@@ -48,7 +47,7 @@ const hud = createHud({
 const canvas = view.renderer.domElement;
 let qualityPref = 'auto';
 
-// ---------- 小地图：点击/拖动跳转镜头 ----------
+// ---------- 镜头定位（Home 回城 / 调试用；小地图已移除） ----------
 function centerCameraAt(wx, wz) {
   const c = view.camera, t = view.controls.target;
   const lim = WORLD / 2 + 40;
@@ -57,10 +56,6 @@ function centerCameraAt(wx, wz) {
   t.x = nx; t.z = nz;
   view.controls.update();
 }
-const minimap = createMinimap({
-  canvas: document.getElementById('minimap-canvas'),
-  onJump: (wx, wz) => centerCameraAt(wx, wz),
-});
 const cellToWorldXZ = (x, z) => [(x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2];
 function homeCamera() {
   let sx = 0, sz = 0, n = 0;
@@ -84,9 +79,9 @@ function homeCamera() {
   if (qs) qs.value = savedPerf;
   view.applyPerf(savedPerf);
   const mb = document.getElementById('btn-mute');
-  if (mb) mb.textContent = mutedPref ? '🔇' : '🔊';
+  if (mb) mb.textContent = mutedPref ? '🔇 音效关' : '🔊 音效开';
 }
-document.getElementById('btn-home')?.addEventListener('click', (e) => { homeCamera(); e.currentTarget.blur(); });
+document.getElementById('btn-home')?.addEventListener('click', (e) => { hud.hideMenu(); homeCamera(); e.currentTarget.blur(); });
 
 // 首次用户手势后启动音频（浏览器的自动播放策略）
 let audioStarted = false;
@@ -108,7 +103,7 @@ window.__skylines = {
   bulldozeAt: (x, z) => bulldozeAt(state, x, z),
   undo, savePhoto, setPhotoMode, applyPerf: (q) => view.applyPerf(q),
   setDataView: (m) => { view.setDataView(m); hud.setDataViewActive(m); }, renderReport: () => { hud.renderReport(state); hud.showReport(); },
-  minimap, homeCamera, centerCameraAt,
+  homeCamera, centerCameraAt,
 };
 
 // ---------- 撤销栈 ----------
@@ -360,6 +355,7 @@ pauseBtn.addEventListener('click', () => { togglePause(); pauseBtn.blur(); });
 
 document.getElementById('btn-save').addEventListener('click', (e) => {
   hud.toast(saveLocal(state) ? '已保存到浏览器本地' : '保存失败：浏览器存储不可用');
+  hud.hideMenu();
   e.currentTarget.blur();
 });
 document.getElementById('btn-load').addEventListener('click', (e) => {
@@ -372,11 +368,13 @@ document.getElementById('btn-load').addEventListener('click', (e) => {
     hud.toast(hasLocal() ? '读取失败：存档损坏' : '没有找到本地存档');
   }
   hud.update(state, tool);
+  hud.hideMenu();
   e.currentTarget.blur();
 });
 document.getElementById('btn-export').addEventListener('click', (e) => {
   exportFile(state);
   hud.toast('已导出存档文件，可发给朋友导入');
+  hud.hideMenu();
   e.currentTarget.blur();
 });
 const fileInput = document.getElementById('file-input');
@@ -396,6 +394,7 @@ fileInput.addEventListener('change', async () => {
   }
   fileInput.value = '';
   hud.update(state, tool);
+  hud.hideMenu();
 });
 document.getElementById('btn-new').addEventListener('click', (e) => {
   e.currentTarget.blur();
@@ -406,6 +405,7 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   lastEventShown = -1;
   hud.toast('新的城市开始了');
   hud.update(state, tool);
+  hud.hideMenu();
 });
 
 // ---------- 键盘 ----------
@@ -425,7 +425,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
   else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
-    if (hud.isReportOpen()) hud.hideReport();
+    if (hud.isMenuOpen()) hud.hideMenu();
+    else if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
     else setTool('none');
   }
@@ -479,9 +480,8 @@ if (hasLocal() && loadLocal(state)) {
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
-let hudAcc = 0, autoAcc = 0, ambAcc = 0, mmAcc = 0;
+let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false;
-const fpsEl = document.getElementById('fps');
 
 function frame() {
   requestAnimationFrame(frame);
@@ -500,7 +500,6 @@ function frame() {
   if (bDirty) { view.syncBuildings(state); view.syncUtilities(state); state.dirtyBuildings = false; }
   if (roadsDirty || zonesDirty || bDirty) {
     view.syncTrees(state);
-    minimap.markDirty();
   }
 
   view.updateCars(dt, state);
@@ -510,21 +509,17 @@ function frame() {
   view.updateEnv(state, dt);
   view.render();
 
-  mmAcc += dt;
-  if (mmAcc >= 0.07) { mmAcc = 0; minimap.update(state, dt, view); }
-
-  // 帧率显示：连续 3 秒多低于 24 FPS 时提示降画质（仅提示，不自动改设置）
+  // 连续 3 秒多低于 24 FPS 时提示降画质（仅提示，不自动改设置；帧率不显示在界面上）
   if (!document.hidden) {
     fpsFrames++; fpsT += dt;
     if (fpsT >= 0.6) {
       const fps = Math.round(fpsFrames / fpsT);
       fpsFrames = 0; fpsT = 0;
-      if (fpsEl) { fpsEl.textContent = `${fps} FPS`; fpsEl.classList.toggle('low', fps < 26); }
       if (fps < 24) {
         lowStreak++;
         if (lowStreak >= 5 && !lowWarned && qualityPref === 'auto') {
           lowWarned = true;
-          hud.toast(`当前帧率偏低（${fps} FPS），可在右上角把画质调到「中」或「低」`, 3200);
+          hud.toast(`当前帧率偏低，可在「☰ 菜单」把画质调到「中」或「低」`, 3200);
         }
       } else lowStreak = 0;
     }

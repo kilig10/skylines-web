@@ -35,6 +35,22 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   const reportBody = $('report-body');
   const muteBtn = $('btn-mute');
   const qualitySel = $('quality');
+  const menuEl = $('menu'), menuBtn = $('btn-menu');
+
+  // 主菜单弹层（存档 / 画质 / 其他）：点菜单按钮或 ✕ 关闭，点外面空白处也会关闭
+  function hideMenu() { if (menuEl) menuEl.classList.add('hidden'); }
+  function isMenuOpen() { return !!menuEl && !menuEl.classList.contains('hidden'); }
+  if (menuBtn && menuEl) {
+    menuBtn.addEventListener('click', (e) => { e.stopPropagation(); menuEl.classList.toggle('hidden'); menuBtn.blur(); });
+    $('btn-close-menu')?.addEventListener('click', (e) => { hideMenu(); e.currentTarget.blur(); });
+    document.addEventListener('pointerdown', (e) => {
+      if (!isMenuOpen()) return;
+      if (menuEl.contains(e.target) || menuBtn.contains(e.target)) return;
+      hideMenu();
+      // 点菜单外部只关菜单，不穿透到画布触发建造
+      e.stopPropagation(); e.preventDefault();
+    }, true);
+  }
 
   let toastTimer = null;
   let lastToast = '', lastToastAt = 0;
@@ -74,7 +90,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
 
   if (qualitySel) qualitySel.addEventListener('change', () => { if (onQuality) onQuality(qualitySel.value); qualitySel.blur(); });
   if (muteBtn) muteBtn.addEventListener('click', () => {
-    if (onMute) { const m = onMute(); muteBtn.textContent = m ? '🔇' : '🔊'; }
+    if (onMute) { const m = onMute(); muteBtn.textContent = m ? '🔇 音效关' : '🔊 音效开'; }
     muteBtn.blur();
   });
   const photoBtn = $('btn-photo');
@@ -212,5 +228,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen };
 }
