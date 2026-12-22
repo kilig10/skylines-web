@@ -1,7 +1,7 @@
 import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, TILES, TILE, terraRaw, terraSetAll, terraReset } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats, underRoad } from './city.js';
 import { updateTraffic } from './traffic.js';
-import { updateFerryRoutes } from './sim.js';
+import { updateFerryRoutes, updateMetroRoutes } from './sim.js';
 
 const KEY = 'skylines-web-autosave-v1';
 export const SLOTS = 5;
@@ -50,7 +50,11 @@ export function serialize(s) {
     terra: rleEnc(terraRaw()),                 // 地形改造叠层（128 = 原样）
     unlocked: Array.from(s.unlocked || [], (v, i) => (v ? i : -1)).filter((i) => i >= 0), // 已解锁区块编号
     loan: { amount: (s.loan && s.loan.amount) || 0 },
-    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, ...(s.policies || {}) },
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(s.policies || {}) },
+    // ---- v2.4 ----
+    indSpec: { ...(s.indSpec || {}) },   // 工业区产业细分 { 格号: id }
+    ach: s.ach || [],                    // 已解锁成就
+    terraCount: s.terraCount || 0,       // 地形改造次数
     buildings: s.buildings.map((b) => ({ ...b })),
     plants: (s.plants || []).map((p) => ({ x: p.x, z: p.z, spec: p.spec })),
     taxes: { ...s.taxes },
@@ -151,7 +155,22 @@ export function applyData(s, data) {
     s.under = nu;
   }
   s.roads.set(roads);
-  s.zones.set(Uint8Array.from(zonesRaw, (v) => (v >= 0 && v <= 9 ? v : 0)));
+  s.zones.set(Uint8Array.from(zonesRaw, (v) => (v >= 0 && v <= 12 ? v : 0)));
+  // v2.4 工业产业细分（旧存档没有 → 空表；迁移旧网格时键号按偏移平移）
+  {
+    const sp = (data.indSpec && typeof data.indSpec === 'object') ? data.indSpec : {};
+    const nsp = {};
+    for (const k of Object.keys(sp)) {
+      const oi = parseInt(k, 10);
+      if (!Number.isFinite(oi) || oi < 0 || oi >= oldN * oldN) continue;
+      const ox = oi % oldN, oz = (oi / oldN) | 0;
+      const v = sp[k] | 0;
+      if (v <= 0 || v > 4) continue;
+      const ni = (oz + off) * N + (ox + off);
+      if (s.zones[ni] >= 7 && s.zones[ni] <= 9) nsp[ni] = v;
+    }
+    s.indSpec = nsp;
+  }
   // ---- v2.3 区域解锁：旧存档没有该字段 → 默认全图已解锁（不破坏之前的大地图城市） ----
   {
     const un = new Uint8Array(TILES * TILES);
@@ -161,7 +180,11 @@ export function applyData(s, data) {
     s.unlocked = un;
   }
   s.loan = { amount: clamp(Number((data.loan && data.loan.amount) || 0), 0, 200000) };
-  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.ach = Array.isArray(data.ach) ? data.ach.slice() : [];
+  s.terraCount = Number(data.terraCount) || 0;
+  s.reliefFor = -1;
+  s.floodLvl = 0;
   s.wind = { x: 1, z: 0, deg: 0 };
   s.buildings = (data.buildings || [])
     .filter((b) => b && inOld(b.x, b.z))
@@ -195,7 +218,7 @@ export function applyData(s, data) {
   s.day = Number(data.day) || 0;
   s.pop = Number(data.pop) || 0;
   s.jobsFilled = Number(data.jobsFilled) || 0;
-  s.demand = { r: 60, c: 45, i: 40, ...(data.demand || {}) };
+  s.demand = { r: 60, c: 45, i: 40, o: 10, ...(data.demand || {}) };
   s.happiness = Number(data.happiness) || 75;
   s.speed = data.speed || 1;
   s.paused = !!data.paused;
@@ -217,6 +240,7 @@ export function applyData(s, data) {
   s.stats = computeStats(s);
   updateTraffic(s);
   try { updateFerryRoutes(s); } catch (_) { s.ferryRoutes = []; }
+  try { updateMetroRoutes(s); } catch (_) { s.metroRoutes = []; }
   s.dirtyRoads = true;
   s.dirtyZones = true;
   s.dirtyBuildings = true;

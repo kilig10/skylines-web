@@ -1,13 +1,15 @@
-import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell } from './config.js';
+import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell, IND_SPECS, indSpecOf, METRO_MIN_LEN, METRO_MAX_LEN, MAX_METRO_ROUTES } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
 import { tickEvents, floodCheck, hasEvent } from './events.js';
 import { updateQuests } from './quests.js';
+import { updateAchievements } from './achievements.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
   if (type === ZONE_C) return s.demand.c;
+  if (type === ZONE_O) return s.demand.o === undefined ? 0 : s.demand.o;
   return s.demand.i;
 }
 
@@ -75,6 +77,34 @@ function updateFerryRoutes(s) {
 }
 export { updateFerryRoutes };
 
+// v2.4：地铁线路——每两座相距 10~46 格的地铁站自动配对成一条地铁线（按距离从近到远贪心配对）
+function updateMetroRoutes(s) {
+  const st = [];
+  for (const p of (s.plants || [])) {
+    const def = PLANT_SPECS[p.spec];
+    if (def && def.kind === 'metro') st.push(p);
+  }
+  const pairs = [];
+  for (let i = 0; i < st.length; i++) {
+    for (let j = i + 1; j < st.length; j++) {
+      const d = Math.hypot(st[j].x - st[i].x, st[j].z - st[i].z);
+      if (d >= METRO_MIN_LEN && d <= METRO_MAX_LEN) pairs.push([d, i, j]);
+    }
+  }
+  pairs.sort((a, b) => a[0] - b[0]);
+  const used = new Set(), routes = [];
+  for (const [d, i, j] of pairs) {
+    if (routes.length >= MAX_METRO_ROUTES) break;
+    if (used.has(i) || used.has(j)) continue;
+    used.add(i); used.add(j);
+    routes.push({ a: { x: st[i].x, z: st[i].z }, b: { x: st[j].x, z: st[j].z }, len: +d.toFixed(1) });
+  }
+  s.metroRoutes = routes;
+  if (s.stats) s.stats.metroRoutes = routes.length;
+  return routes;
+}
+export { updateMetroRoutes };
+
 export function takeLoan(s, amt = 50000) {
   if (!s.loan) s.loan = { amount: 0 };
   if (s.loan.amount + amt > 200000) return '贷款总额不能超过 ¥200,000';
@@ -98,6 +128,7 @@ function onDay(s) {
   const st = computeStats(s);
   s.stats = st;
   updateFerryRoutes(s);
+  updateMetroRoutes(s);
 
   // 居民与岗位逐步填充，避免数字瞬间跳变
   const workTarget = Math.min(st.jobCap, st.resCap * 0.55);
@@ -127,10 +158,13 @@ function onDay(s) {
   const pol = s.policies || {};
   const cd = 48 + clamp(s.pop * 0.28 - st.cJobs, -25, 30) - (tx.c - ECO.baseTax) * 1.8 + (pol.busSub ? 4 : 0) + ((s.ferryRoutes && s.ferryRoutes.length) ? 3 : 0);
   const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8 - (pol.indLimit ? 16 : 0);
+  const eduF = st.total ? st.coveredEdu / st.total : 0;
+  const od = 24 + clamp(s.pop * 0.24 - (st.oJobs || 0), -20, 32) - (tx.c - ECO.baseTax) * 1.2 + eduF * 16 + ((s.metroRoutes && s.metroRoutes.length) ? 4 : 0);
   s.demand.r = clamp(rd, 0, 100);
   s.demand.c = clamp(cd, 0, 100);
   s.demand.i = clamp(id, 0, 100);
-
+  s.demand.o = clamp(od, 0, 100);
+      // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
   growBuildings(s);
   levelUpBuildings(s);
   fireRisk(s);
@@ -172,7 +206,8 @@ function onDay(s) {
     + (s.eventHap || 0)                        // 随机事件（热浪 −4 / 庆典 +8 …）
     + Math.min(8, (st.landmarkCount || 0) * 1.5) // 地标提升城市自豪感
     + (pol.busSub ? 3 : 0) + (pol.ecoZone ? 2 : 0) - (pol.congFee ? 4 : 0) // v2.3 政策
-    + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2); // 渡轮航线
+    + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2)           // 渡轮航线
+    + Math.min(6, (s.metroRoutes ? s.metroRoutes.length : 0) * 1.5);       // v2.4 地铁线
   // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
   if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
   if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
@@ -186,6 +221,8 @@ function onDay(s) {
   if (s.day % 30 === 0) settleMonth(s, st);
   // 新手引导任务链（v1.8）：满足条件自动完成并发奖励
   updateQuests(s);
+  // 长期成就（v2.4）
+  updateAchievements(s);
 }
 
 function growBuildings(s) {
@@ -209,7 +246,9 @@ function growBuildings(s) {
       // 密度越高，长出一栋越慢（但容量大得多）
       const densSlow = dens === 2 ? 0.55 : dens === 1 ? 0.85 : 1.05;
       if (Math.random() < d * 0.002 * densSlow) {
-        bs.push({ x, z, type: t, level: 1, dens, seed: (Math.random() * 1e9) | 0, born: s.day });
+        const nb = { x, z, type: t, level: 1, dens, seed: (Math.random() * 1e9) | 0, born: s.day };
+        if (t === ZONE_I) nb.spec = (s.indSpec && s.indSpec[i]) || 0; // v2.4：记住这栋工厂的产业类型
+        bs.push(nb);
         s.bGrid[i] = bs.length - 1;
         built++;
         s.dirtyBuildings = true;
@@ -342,8 +381,28 @@ function settleMonth(s, st) {
   // 地价税收系数：平均地价高于 50 时最高 +10%，低于时最多 −7.5%
   const landMul = 1 + clamp(((s.env && s.env.land) || 50) - 50, -15, 20) / 200;
   const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul;
-  const comTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.c / b) * landMul;
-  const indTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.i / b) * landMul;
+  // 岗位税按商业 / 办公 / 工业拆开：先统计各自实际提供的岗位数（已供电供水）
+  let cCap = 0, oCap = 0, iCap = 0, iTaxCap = 0, exportVal = 0;
+  for (const bl of s.buildings) {
+    if (!bl.powered || !bl.watered) continue;
+    const cap = computeCap(bl.type, bl.level, bl.dens === undefined ? 1 : bl.dens);
+    if (bl.type === ZONE_C) cCap += cap;
+    else if (bl.type === ZONE_O) oCap += cap;
+    else if (bl.type === ZONE_I) {
+      const sp = IND_SPECS[bl.spec || 0] || IND_SPECS[0];
+      iCap += cap;
+      iTaxCap += cap * sp.tax;
+      // 产业分工（v2.4）：工业品出口——不同产业产出系数不同，随城市人口（外部市场）放大
+      exportVal += cap * 11 * sp.prod * (0.7 + Math.min(1.6, (s.pop || 0) / 2500));
+    }
+  }
+  // 实际填满的岗位按各类岗位容量比例分摊到 s.jobsFilled
+  const jf = s.jobsFilled || 0;
+  const totCap = cCap + oCap + iCap;
+  const share = (cap) => (totCap > 0 ? jf * (cap / totCap) : 0);
+  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul;
+  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul; // 办公按商业税率，产值更高
+  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1);
   // 地标旅游收入（v1.8）：随人口增长放大，庆典期间再 +8%
   let tour = 0;
   for (const p of (s.plants || [])) {
@@ -353,10 +412,14 @@ function settleMonth(s, st) {
   // v2.3：渡轮旅游收入（每条活跃航线） + 拥堵费
   updateFerryRoutes(s);
   tour += ((s.ferryRoutes && s.ferryRoutes.length) || 0) * 260 * (0.6 + Math.min(2.4, s.pop / 3000));
+  // v2.4：地铁月票收入（每条线）
+  updateMetroRoutes(s);
+  const metroInc = ((s.metroRoutes && s.metroRoutes.length) || 0) * 620 * (0.6 + Math.min(2, s.pop / 2500));
+  exportVal *= (s._eventIncomeMul || 1);
   tour *= (s._eventIncomeMul || 1);
   const pol = s.policies || {};
   const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
-  const income = resTax + comTax + indTax + tour + congFee;
+  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
@@ -369,7 +432,7 @@ function settleMonth(s, st) {
   }
   const buildUp = s.buildings.length * ECO.buildingUpkeep;
   // v2.3：政策月度成本 + 贷款月息（1.5%）
-  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0);
+  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0);
   const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
   const expense = roadUp + buildUp + plantUp + policyUp + interest;
   s.income = Math.round(income);
@@ -378,6 +441,7 @@ function settleMonth(s, st) {
   s.budget = {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
+    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc),
     landmarks: st.landmarkCount || 0,
     incFee: congFee, expPolicy: policyUp, expLoan: interest, loan: (s.loan && s.loan.amount) || 0,
     expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),

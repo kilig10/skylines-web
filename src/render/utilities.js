@@ -708,7 +708,27 @@ function makeFerryDock() {
   return done(parts);
 }
 
+// v2.4：地铁站（出入口亭 + 玻璃雨棚 + 地铁标志牌 + 通风井）
+function makeMetroStation() {
+  const parts = [];
+  parts.push(rbox(6.8, 0.3, 6.8, 0, 0.15, 0, 0x9aa4ad));                  // 站前广场基座
+  parts.push(rbox(3.6, 2.6, 3.2, -0.6, 1.6, -0.4, 0xe9eef2));              // 出入口亭主体
+  parts.push(rbox(4.0, 0.28, 3.6, -0.6, 3.05, -0.4, 0x18a89c));            // 青绿色屋顶（地铁线路色）
+  parts.push(rbox(2.8, 1.5, 0.1, -0.6, 1.7, 1.24, 0x8fd8f2));              // 正面玻璃
+  parts.push(rbox(0.9, 1.8, 0.1, -0.6, 1.35, 1.28, 0x22303c));             // 入口门洞
+  parts.push(rbox(0.9, 0.16, 0.9, -0.6, 3.3, 0.4, 0x2ec7bb));              // 站顶标志块
+  parts.push(rgeo(new THREE.CylinderGeometry(0.5, 0.5, 0.12, 16), 0xffffff, -0.6, 3.55, 0.4, 0)); // 圆形「M」标牌
+  parts.push(rgeo(new THREE.CylinderGeometry(0.34, 0.34, 0.14, 16), 0x0f8f85, -0.6, 3.56, 0.4, 0)); // 标牌内圈
+  parts.push(rbox(2.6, 0.18, 2.6, 1.8, 2.4, 1.6, 0xbfc8cf));               // 玻璃雨棚
+  for (const [px, pz] of [[0.7, 0.5], [2.9, 0.5], [0.7, 2.7], [2.9, 2.7]]) parts.push(rgeo(new THREE.CylinderGeometry(0.08, 0.08, 2.3, 6), 0x5d6670, px, 1.25, pz)); // 雨棚柱
+  parts.push(rbox(1.4, 1.0, 1.4, -2.4, 0.85, 2.3, 0x8b949c));              // 通风井
+  parts.push(rbox(1.6, 0.16, 1.6, -2.4, 1.42, 2.3, 0x4b555e));             // 通风井格栅
+  parts.push(rbox(0.14, 0.16, 3.0, 2.6, 1.0, -1.8, 0x18a89c));             // 导向标识条
+  return done(parts);
+}
+
 const BUILDERS = {
+  metro1: [makeMetroStation, 3.8],
   power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
   water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],
   sewage1: [makeSewageSmall, 3.2], sewage2: [makeSewageLarge, 4.4],

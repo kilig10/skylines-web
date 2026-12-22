@@ -1,5 +1,5 @@
 import {
-  N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp,
+  N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, ZONE_O, CAP_R, CAP_C, CAP_I, CAP_O, clamp,
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell, isHillCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
   isTunnelType, isRoundType, TILES, START_TILES, tileOfCell, tileCost,
@@ -98,10 +98,18 @@ export function createState() {
     // ---- v2.3 新增 ----
     unlocked: makeStartUnlocked(), // 区域解锁：10×10 区块，初始中心 2×2 已开
     loan: { amount: 0 },           // 银行贷款余额（月息 1.5%）
-    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false }, // 政策法令开关
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false }, // 政策法令开关
     wind: { x: 1, z: 0, deg: 0 },  // 当前风向（单位向量，deg = 风吹向的角度）
     ferryRoutes: [],               // 自动渡轮航线 [[{x,z},{x,z}]...]
     dirtyTerrain: false,
+    // ---- v2.4 新增 ----
+    demand: { r: 60, c: 45, i: 40, o: 10 }, // 办公需求
+    indSpec: {},                   // 工业细分：{ 格号: 产业 id }
+    metroRoutes: [],               // 自动地铁线 [{ a:{x,z}, b:{x,z}, len }]
+    ach: [],                       // 已解锁成就
+    terraCount: 0,                 // 地形改造次数（成就用）
+    floodLvl: 0,                   // 洪水水位（0..1，渲染水面抬升）
+    reliefFor: -1,                 // 已领取应急拨款的事件起始日
   };
   s.stats = computeStats(s);
   return s;
@@ -215,21 +223,26 @@ export function buildRoad(s, x, z, type = 1) {
   return null;
 }
 
-// code = (类型-1)*3 + 密度 + 1
-export function zoneAt(s, x, z, code) {
+// code = (类型-1)*3 + 密度 + 1；v2.4：indSpec 为工业区产业细分 id（0 综合 / 1 农业 / 2 林业 / 3 矿业 / 4 石油）
+export function zoneAt(s, x, z, code, indSpec) {
   if (!inBounds(x, z)) return '越界';
   if (!isUnlocked(s, x, z)) return '这块地还没解锁（用「🗺 扩地」工具解锁相邻地块）';
   if (isBankCell(x, z)) return isHillCell(x, z) ? '山坡上不能规划' : '河岸、河面和湖面上不能规划';
   const i = idx(x, z);
   if (s.roads[i]) return '道路上不能规划';
   if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
-  if (s.zones[i] === code) return null;
+  const type = codeType(code);
+  const sp = type === ZONE_I ? (indSpec | 0) : 0;
+  const curSp = (s.indSpec && s.indSpec[i]) || 0;
+  if (s.zones[i] === code && curSp === sp) return null;
   if (s.zones[i] === 0) {
     if (s.money < COST.zone) return '资金不足';
     s.money -= COST.zone;
   }
   removeBuildingAt(s, i);
   s.zones[i] = code;
+  if (!s.indSpec) s.indSpec = {};
+  if (sp) s.indSpec[i] = sp; else delete s.indSpec[i];
   s.dirtyZones = true;
   s.stats = computeStats(s);
   return null;
@@ -241,6 +254,7 @@ export function computeCap(type, level, dens = 1) {
   if (type === ZONE_R) base = CAP_R[level] || 0;
   else if (type === ZONE_C) base = CAP_C[level] || 0;
   else if (type === ZONE_I) base = CAP_I[level] || 0;
+  else if (type === ZONE_O) base = CAP_O[level] || 0;
   return Math.round(base * mul);
 }
 
@@ -301,6 +315,7 @@ export function placePlant(s, x, z, spec) {
   s.money -= def.cost;
   removeBuildingAt(s, i);
   if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; }
+  if (s.indSpec && s.indSpec[i] !== undefined) delete s.indSpec[i];
   s.plants.push({ x, z, spec });
   s.uGrid[i] = s.plants.length - 1;
   s.dirtyBuildings = true;
@@ -315,6 +330,7 @@ export function bulldozeAt(s, x, z) {
   if (s.bGrid[i] >= 0) { removeBuildingAt(s, i); changed = true; }
   if (s.uGrid[i] >= 0) { removePlantAt(s, i); changed = true; }
   if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; changed = true; }
+  if (s.indSpec && s.indSpec[i] !== undefined) { delete s.indSpec[i]; changed = true; }
   if (s.roads[i]) {
     // 高架压着地面路（立交）：先拆高架，桥下地面路恢复；再拆一次才清掉地面路
     if (isElevType(s.roads[i]) && s.under && s.under[i]) {
@@ -426,7 +442,7 @@ export function computeStats(s) {
     sDem += use(WATER_USE, b.type, b.level);
     gDem += use(GARBAGE_USE, b.type, b.level);
   }
-  let resCap = 0, cJobs = 0, iJobs = 0;
+  let resCap = 0, cJobs = 0, iJobs = 0, oJobs = 0;
   let powered = 0, watered = 0, sewered = 0, garbaged = 0;
   let coveredFire = 0, coveredHealth = 0, coveredEdu = 0, coveredPolice = 0, coveredPark = 0, coveredBus = 0;
   let pCum = 0, wCum = 0, sCum = 0, gCum = 0;
@@ -475,10 +491,11 @@ export function computeStats(s) {
       if (b.type === ZONE_R) resCap += cap;
       else if (b.type === ZONE_C) cJobs += cap;
       else if (b.type === ZONE_I) iJobs += cap;
+      else if (b.type === ZONE_O) oJobs += cap;
     }
   }
   const out = {
-    resCap, cJobs, iJobs, jobCap: cJobs + iJobs,
+    resCap, cJobs, iJobs, oJobs, jobCap: cJobs + iJobs + oJobs,
     powerCap: caps.power, waterCap: caps.water, sewageCap: caps.sewage, garbageCap: caps.garbage,
     powerDemand: Math.round(pDem), waterDemand: Math.round(wDem), sewageDemand: Math.round(sDem), garbageDemand: Math.round(gDem),
     powerUsed: Math.round(pCum), waterUsed: Math.round(wCum), sewageUsed: Math.round(sCum), garbageUsed: Math.round(gCum),
@@ -490,4 +507,4 @@ export function computeStats(s) {
   return out;
 }
 
-export { clamp, ZONE_R, ZONE_C, ZONE_I, codeType, codeDens, plantKind };
+export { clamp, ZONE_R, ZONE_C, ZONE_I, ZONE_O, codeType, codeDens, plantKind };

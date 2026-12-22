@@ -1,13 +1,14 @@
 import * as THREE from 'three';
-import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats } from './core/city.js';
-import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, getDate } from './core/sim.js';
+import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate } from './core/sim.js';
 import { updateEnvironment } from './core/environment.js';
-import { rushFactor } from './core/traffic.js';
+import { rushFactor, worstJamCell } from './core/traffic.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot } from './core/save.js';
 import { createAudio } from './core/audio.js';
 import { questState } from './core/quests.js';
-import { activeEvents } from './core/events.js';
+import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
+import { achState } from './core/achievements.js';
 import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
@@ -43,6 +44,7 @@ function resyncAll() {
     view.syncBusRoutes(state);
     view.refreshTerrain();            // v2.3：读档 / 撤销 / 新游戏后重建地面（地形叠层可能变了）
     view.syncFerries(state);
+    view.syncMetro(state);
     view.syncUnlock(state, tool === 'expand');
   }
 }
@@ -113,7 +115,7 @@ hud = createHud({
   onPolicy: (key) => {
     if (!state.policies) state.policies = {};
     state.policies[key] = !state.policies[key];
-    const names = { busSub: '公交补贴', indLimit: '重污染工业限制', congFee: '拥堵费', ecoZone: '环保限行' };
+    const names = { busSub: '公交补贴', indLimit: '重污染工业限制', congFee: '拥堵费', ecoZone: '环保限行', quakeProof: '抗震设防' };
     hud.toast(`${state.policies[key] ? '✅ 已开启' : '已关闭'}政策：${names[key] || key}`);
     try { updateEnvironment(state); } catch (_) {}
     hud.renderPolicy(state);
@@ -126,6 +128,18 @@ hud = createHud({
     hud.renderPolicy(state);
     hud.update(state, tool);
   },
+  // v2.4：应急拨款 / 分享码 / 最堵路口 / 单行箭头
+  onRelief: () => {
+    const res = claimRelief(state);
+    if (typeof res === 'string') hud.toast(res, 2200);
+    else { hud.toast(`🚨 应急拨款 ¥${res.amt.toLocaleString('zh-CN')} 已到账`, 2400); audio.playCash(); }
+    if (hud.isPolicyOpen()) hud.renderPolicy(state);
+    hud.update(state, tool);
+  },
+  onShare: () => copyShareCode(),
+  onShareImport: () => promptImportShare(),
+  onJam: () => gotoWorstJam(),
+  onOneWay: () => toggleOneWayHighlight(),
 });
 
 // ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
@@ -206,8 +220,7 @@ function homeCamera() {
   hud.toast('镜头已回到城市中心', 1200);
 }
 document.getElementById('btn-home')?.addEventListener('click', (e) => { hud.hideMenu(); homeCamera(); e.currentTarget.blur(); });
-// v1.9 手机界面右侧浮动「撤销」按钮
-document.getElementById('m-undo')?.addEventListener('click', (e) => { e.stopPropagation(); undo(); e.currentTarget.blur(); });
+// v1.9 手机界面右侧浮动「撤销」按钮在 bindUndoHold 中统一绑定（v2.4：支持长按连续撤销）
 
 // 首次用户手势后启动音频（浏览器的自动播放策略）
 let audioStarted = false;
@@ -252,6 +265,23 @@ window.__skylines = {
   togglePolicy: (k) => { state.policies[k] = !state.policies[k]; return state.policies[k]; },
   policy: (s) => { if (s) hud.showPolicy(); return hud.isPolicyOpen(); },
   syncFerries: () => { if (view) view.syncFerries(state); },
+  // v2.4 调试 / 自检入口
+  relief: () => claimRelief(state),
+  achievements: () => achState(state),
+  ach: () => { hud.showAch(); return hud.isAchOpen(); },
+  metroRoutes: () => state.metroRoutes || [],
+  gotoWorstJam,
+  oneWay: (on) => { oneWayHi = typeof on === 'boolean' ? on : !oneWayHi; if (view) view.setOneWayHighlight(oneWayHi); return oneWayHi; },
+  shareCode: () => encodeShare(state),
+  importShare: async (code) => { try { const d = await decodeShare(code); pushUndo(); applyData(state, d); resyncAll(); hud.update(state, tool); return true; } catch (e) { return false; } },
+  photoFilter: (n) => { applyPhotoFilter(n); return photoFilter; },
+  makePoster,
+  worstJam: () => worstJamCell(state),
+  syncMetro: () => { if (view) view.syncMetro(state); return (state.metroRoutes || []).length; },
+  amb: () => currentAmbience(),
+  zone4At: (x, z, d = 1) => zoneAt(state, x, z, zoneCode(ZONE_O, d)),
+  zone3At: (x, z, d = 1, sp = 0) => zoneAt(state, x, z, zoneCode(ZONE_I, d), sp),
+  flood: (lv = 1) => { state.floodLvl = lv; return state.floodLvl; },
   skipToMonthEnd: () => { const rem = state.day % 30; advanceDays(state, rem === 0 ? 30 : 30 - rem); hud.update(state, tool); },
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps }),
   ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
@@ -279,17 +309,19 @@ function undo() {
 }
 
 // 各工具的二级选项（道路等级 / 密度 / 设施种类 / 地标 / 公交线路）
-const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1', landmark: 'lm_ferris', terrain: 'up1', expand: 'tile' };
+const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1', landmark: 'lm_ferris', terrain: 'up1', expand: 'tile', zone3Ind: 0 };
 let terrainBox = null;        // v2.3：地形改造后需要局部刷新的格范围 [x0,z0,x1,z1]
 let lastFerrySig = '';        // 渡轮航线签名（变化才重建码头间航线）
+let lastMetroSig = '';        // 地铁线路签名（v2.4）
+let oneWayHi = false;         // 单行道箭头高亮开关（v2.4）
 let lastTerrainRefresh = 0;
-const dens = { 1: 0, 2: 0, 3: 0 }; // 住宅/商业/工业各自选中的密度
+const dens = { 1: 0, 2: 0, 3: 0, 4: 0 }; // 住宅/商业/工业/办公各自选中的密度
 
 let painting = false;
 let lastPaintKey = '';
 let lastPaintCell = null;
 let boxStart = null, boxCur = null; // Shift+拖动 框选
-const BOX_TOOLS = new Set(['zone1', 'zone2', 'zone3', 'bulldoze']);
+const BOX_TOOLS = new Set(['zone1', 'zone2', 'zone3', 'zone4', 'bulldoze']);
 
 // 鼠标快速拖动时事件会跳格，用 Bresenham 补齐中间经过的格子
 function paintLine(from, to) {
@@ -330,6 +362,7 @@ const TOOL_COLOR = {
   zone1: 0x4caf50,
   zone2: 0x2f8fe6,
   zone3: 0xf2b632,
+  zone4: 0x2fb6a8,
   bulldoze: 0xf44336,
   power: 0xffd23f,
   water: 0x35c4f0,
@@ -384,6 +417,7 @@ function applyTerrainAt(x, z) {
     return;
   }
   state.money -= cost;
+  state.terraCount = (state.terraCount || 0) + changed;
   state.dirtyTerrain = true;
   if (!terrainBox) terrainBox = [bx0, bz0, bx1, bz1];
   else { terrainBox[0] = Math.min(terrainBox[0], bx0); terrainBox[1] = Math.min(terrainBox[1], bz0); terrainBox[2] = Math.max(terrainBox[2], bx1); terrainBox[3] = Math.max(terrainBox[3], bz1); }
@@ -392,7 +426,7 @@ function applyTerrainAt(x, z) {
   if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
 }
 
-const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌', landmark: '🗼' };
+const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌', ferry: '⛴️', metro: '🚇', landmark: '🗼' };
 const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉', 11: '🔄', 12: '🚇' };
 const fmtMoney = (v) => (v >= 10000 ? `¥${+(v / 10000).toFixed(1)}万` : `¥${v}`);
 
@@ -468,10 +502,16 @@ function subItems() {
       const sub = `¥${r.cost} · ${r.kind === 'round' ? '环形' : r.kind === 'tunnel' ? '地下' : `${r.lanes}车道`}${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : r.kind === 'round' ? ' · 无红绿灯' : r.kind === 'tunnel' ? ' · 穿河' : ''}`;
       items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k, title: `${r.name}：${r.desc}（造价 ¥${r.cost}/格，维护 ¥${r.upkeep}/月）` });
     }
-  } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3') {
+  } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3' || tool === 'zone4') {
     const t = Number(tool.slice(4));
     for (let dd = 0; dd < 3; dd++) {
       items.push({ key: dd, icon: dd === 0 ? '▫️' : dd === 1 ? '◽' : '⬜', label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd, title: `${DENS_INFO[dd].name}：${dd === 0 ? '占地小、长得快，人口/岗位容量低' : dd === 1 ? '中等密度，容量与生长速度均衡' : '高密度，容量最大但长出最慢'}（最高 ${DENS_INFO[dd].maxLevel} 级）` });
+    }
+    // v2.4：工业区细分产业（农业 / 林业 / 矿业 / 石油）
+    if (t === 3) {
+      for (const sp of IND_SPECS) {
+        items.push({ key: 'ind:' + sp.id, icon: sp.icon, label: sp.name, sub: `税×${sp.tax} · 污染×${sp.poll}`, active: (opt.zone3Ind || 0) === sp.id, title: `${sp.name}：${sp.desc}` });
+      }
     }
   } else if (tool === 'power' || tool === 'water' || tool === 'service' || tool === 'landmark') {
     const specs = Object.keys(PLANT_SPECS).filter((sp) => {
@@ -484,7 +524,7 @@ function subItems() {
     for (const sp of specs) {
       const def = PLANT_SPECS[sp];
       const built = def.unique && (state.plants || []).some((p) => p.spec === sp);
-      const capTxt = def.kind === 'power' ? `${def.cap}MW` : def.kind === 'water' || def.kind === 'sewage' ? `${def.cap}m³` : def.kind === 'garbage' ? `${def.cap}吨` : def.kind === 'landmark' ? `旅游+${def.tourism} · 满意度+${def.satisfy}` : `覆盖${def.radius}格`;
+      const capTxt = def.kind === 'power' ? `${def.cap}MW` : def.kind === 'water' || def.kind === 'sewage' ? `${def.cap}m³` : def.kind === 'garbage' ? `${def.cap}吨` : def.kind === 'landmark' ? `旅游+${def.tourism} · 满意度+${def.satisfy}` : def.kind === 'metro' ? '两站自动成线' : `覆盖${def.radius}格`;
       const lock = (def.minPop || 0) > (state.maxPop || 0) ? ` · 人口${def.minPop}解锁` : '';
       items.push({
         key: sp, icon: SERVICE_ICON[def.kind] || def.icon,
@@ -515,12 +555,14 @@ function subItems() {
   return items;
 }
 
-const SUBBAR_TITLE = { road: '🛣️ 道路类型', zone1: '🏠 住宅密度', zone2: '🏬 商业密度', zone3: '🏭 工业密度', power: '⚡ 电厂类型', water: '💧 水务 / 污水设施', service: '🏥 市政设施', landmark: '🗼 地标（每城限一座）', busroute: '🚌 公交线路', terrain: '⛰️ 地形改造' };
+const SUBBAR_TITLE = { road: '🛣️ 道路类型', zone1: '🏠 住宅密度', zone2: '🏬 商业密度', zone3: '🏭 工业密度与产业', zone4: '🏢 办公密度', power: '⚡ 电厂类型', water: '💧 水务 / 污水设施', service: '🏥 市政设施', landmark: '🗼 地标（每城限一座）', busroute: '🚌 公交线路', terrain: '⛰️ 地形改造' };
 function refreshSubbar() {
   hud.renderSubbar(subItems(), (key) => {
     if (tool === 'busroute') { handleBusRoutePick(key); hud.update(state, tool); return; }
-    if ((tool === 'zone1' || tool === 'zone2' || tool === 'zone3') && typeof key === 'number') {
+    if ((tool === 'zone1' || tool === 'zone2' || tool === 'zone3' || tool === 'zone4') && typeof key === 'number') {
       dens[Number(tool.slice(4))] = key;
+    } else if (tool === 'zone3' && typeof key === 'string' && key.startsWith('ind:')) {
+      opt.zone3Ind = Number(key.slice(4)) || 0;
     } else {
       opt[tool] = key;
     }
@@ -584,7 +626,8 @@ function applyToolAt(x, z) {
   if (tool === 'road') err = buildRoad(state, x, z, currentRoadType());
   else if (tool === 'zone1') err = zoneAt(state, x, z, zoneCode(ZONE_R, dens[1]));
   else if (tool === 'zone2') err = zoneAt(state, x, z, zoneCode(ZONE_C, dens[2]));
-  else if (tool === 'zone3') err = zoneAt(state, x, z, zoneCode(ZONE_I, dens[3]));
+  else if (tool === 'zone3') err = zoneAt(state, x, z, zoneCode(ZONE_I, dens[3]), opt.zone3Ind || 0);
+  else if (tool === 'zone4') err = zoneAt(state, x, z, zoneCode(ZONE_O, dens[4]));
   else if (tool === 'bulldoze') bulldozeAt(state, x, z);
   else if (tool === 'power') err = placePlant(state, x, z, opt.power);
   else if (tool === 'water') err = placePlant(state, x, z, opt.water);
@@ -601,20 +644,39 @@ function applyToolAt(x, z) {
   }
 }
 
-// ---------- 照片模式 ----------
+// ---------- 照片模式（v2.4：滤镜 + 分享海报） ----------
 let photoMode = false;
+let photoFilter = 'none';
+const PHOTO_FILTERS = {
+  none: { label: '原图', css: 'none', ctx: 'none' },
+  warm: { label: '暖阳', css: 'saturate(1.15) contrast(1.04) sepia(0.16) brightness(1.04)', ctx: 'saturate(1.15) contrast(1.04) sepia(0.16) brightness(1.04)' },
+  cool: { label: '冷调', css: 'saturate(1.05) contrast(1.06) hue-rotate(-12deg) brightness(1.02)', ctx: 'saturate(1.05) contrast(1.06) hue-rotate(-12deg) brightness(1.02)' },
+  film: { label: '胶片', css: 'contrast(1.12) saturate(0.86) sepia(0.12) brightness(0.98)', ctx: 'contrast(1.12) saturate(0.86) sepia(0.12) brightness(0.98)' },
+  bw: { label: '黑白', css: 'grayscale(1) contrast(1.12) brightness(1.03)', ctx: 'grayscale(1) contrast(1.12) brightness(1.03)' },
+  night: { label: '夜色', css: 'contrast(1.1) saturate(1.25) brightness(0.94) hue-rotate(8deg)', ctx: 'contrast(1.1) saturate(1.25) brightness(0.94) hue-rotate(8deg)' },
+};
+function applyPhotoFilter(name) {
+  photoFilter = PHOTO_FILTERS[name] ? name : 'none';
+  if (canvas) canvas.style.filter = PHOTO_FILTERS[photoFilter].css === 'none' ? '' : PHOTO_FILTERS[photoFilter].css;
+  for (const b of document.querySelectorAll('#photo-bar button[data-filter]')) b.classList.toggle('active', b.dataset.filter === photoFilter);
+}
 function setPhotoMode(v) {
   photoMode = !!v;
   document.body.classList.toggle('photo', photoMode);
-  if (photoMode) hud.toast('照片模式：按 Enter 导出 2× 高清 PNG，按 P 退出', 2400);
-  else hud.toast('已退出照片模式', 1400);
+  if (photoMode) {
+    if (!photoFilter || photoFilter === 'none') applyPhotoFilter('warm');
+    hud.toast('照片模式：底部可选滤镜 / 分享海报，Enter 导出 2× 高清 PNG，P 退出', 2600);
+  } else {
+    applyPhotoFilter('none');
+    hud.toast('已退出照片模式', 1400);
+  }
 }
 function savePhoto() {
   try {
-    const url = view.capturePhoto(2);
-    if (!url) { hud.toast('截图失败'); return; }
+    const raw = view.capturePhoto(2);
+    if (!raw) { hud.toast('截图失败'); return; }
     const a = document.createElement('a');
-    a.href = url;
+    a.href = raw;
     a.download = `skylines-day${Math.round(state.day || 0)}.png`;
     document.body.appendChild(a);
     a.click();
@@ -622,6 +684,142 @@ function savePhoto() {
     hud.toast('已导出高清截图（2× 分辨率）', 2200);
   } catch (e) {
     hud.toast('截图失败');
+  }
+}
+// 分享海报：把当前画面 + 城市信息排版成 1280×720 海报
+function makePoster() {
+  try {
+    const raw = view.capturePhoto(1.5);
+    if (!raw) { hud.toast('海报生成失败'); return; }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const W = 1280, H = 720;
+        const cv = document.createElement('canvas');
+        cv.width = W; cv.height = H;
+        const g = cv.getContext('2d');
+        const f = PHOTO_FILTERS[photoFilter] || PHOTO_FILTERS.none;
+        try { g.filter = f.ctx; } catch (_) {}
+        const sc = Math.max(W / img.width, H / img.height);
+        const dw = img.width * sc, dh = img.height * sc;
+        g.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+        g.filter = 'none';
+        const grad = g.createLinearGradient(0, H - 190, 0, H);
+        grad.addColorStop(0, 'rgba(8,14,22,0)');
+        grad.addColorStop(1, 'rgba(8,14,22,0.86)');
+        g.fillStyle = grad; g.fillRect(0, H - 190, W, 190);
+        g.fillStyle = '#ffffff';
+        g.font = '700 40px "Microsoft YaHei", "PingFang SC", sans-serif';
+        g.fillText('🏙 天际线 Web · 我的城市', 40, H - 92);
+        const d = getDate(state);
+        const info = `${d.year} 年 ${d.month} 月 ${d.day} 日 · 人口 ${Math.round(state.pop || 0).toLocaleString('zh-CN')} · 满意度 ${state.happiness || 0}% · 资金 ¥${Math.round(state.money || 0).toLocaleString('zh-CN')} · 滤镜：${f.label}`;
+        g.font = '400 22px "Microsoft YaHei", "PingFang SC", sans-serif';
+        g.fillStyle = 'rgba(230,240,250,0.92)';
+        g.fillText(info, 42, H - 46);
+        cv.toBlob((blob) => {
+          if (!blob) { hud.toast('海报生成失败'); return; }
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `skylines-poster-day${Math.round(state.day || 0)}.png`;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          hud.toast('🖼 分享海报已生成（1280×720）', 2200);
+          audio.playCash();
+        }, 'image/png');
+      } catch (e) { hud.toast('海报生成失败'); }
+    };
+    img.onerror = () => hud.toast('海报生成失败');
+    img.src = raw;
+  } catch (e) { hud.toast('海报生成失败'); }
+}
+for (const b of document.querySelectorAll('#photo-bar button[data-filter]')) {
+  b.addEventListener('click', () => { applyPhotoFilter(b.dataset.filter); b.blur(); });
+}
+document.getElementById('btn-poster')?.addEventListener('click', (e) => { makePoster(); e.currentTarget.blur(); });
+document.getElementById('btn-photo-png')?.addEventListener('click', (e) => { savePhoto(); e.currentTarget.blur(); });
+document.getElementById('btn-photo-exit')?.addEventListener('click', (e) => { setPhotoMode(false); e.currentTarget.blur(); });
+
+// ---------- v2.4 城市工具：最堵路口 / 单行道箭头 / 分享码 ----------
+function gotoWorstJam() {
+  const w = worstJamCell(state);
+  if (!w) { hud.toast('当前道路都很通畅，没有明显堵点 🚗', 1800); return; }
+  const [wx, wz] = cellToWorldXZ(w.x, w.z);
+  centerCameraAt(wx, wz);
+  view.setDataView('traffic');
+  hud.setDataViewActive('traffic');
+  hud.toast(`🚦 已定位最堵路口（${w.x}, ${w.z}）：饱和度 ${Math.round(w.load * 100)}%，拥堵度 ${Math.round(w.jam * 100)}%`, 2800);
+}
+function toggleOneWayHighlight() {
+  oneWayHi = !oneWayHi;
+  if (view) view.setOneWayHighlight(oneWayHi);
+  hud.toast(oneWayHi ? '➡️ 已高亮单行道箭头（青蓝色为行车方向）' : '已关闭单行道箭头高亮', 1800);
+}
+// 分享码：JSON → gzip（浏览器支持时）→ base64，前缀 SKY2G:（压缩）/ SKY2R:（未压缩）
+function bytesToB64(bytes) {
+  let bin = '';
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(bin);
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function encodeShare(s) {
+  const json = JSON.stringify(serialize(s));
+  const bytes = new TextEncoder().encode(json);
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('gzip');
+      const w = cs.writable.getWriter();
+      w.write(bytes); w.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      return 'SKY2G:' + bytesToB64(new Uint8Array(buf));
+    } catch (_) {}
+  }
+  return 'SKY2R:' + bytesToB64(bytes);
+}
+async function decodeShare(code) {
+  const c = String(code || '').trim();
+  if (c.startsWith('SKY2G:')) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持解压分享码');
+    const bytes = b64ToBytes(c.slice(6));
+    const ds = new DecompressionStream('gzip');
+    const w = ds.writable.getWriter();
+    w.write(bytes); w.close();
+    const json = await new Response(ds.readable).text();
+    return JSON.parse(json);
+  }
+  if (c.startsWith('SKY2R:')) return JSON.parse(new TextDecoder().decode(b64ToBytes(c.slice(6))));
+  return JSON.parse(c); // 也接受直接粘贴存档 JSON
+}
+async function copyShareCode() {
+  try {
+    const code = await encodeShare(state);
+    let ok = false;
+    try { await navigator.clipboard.writeText(code); ok = true; } catch (_) {}
+    if (ok) hud.toast(`🔗 城市分享码已复制到剪贴板（${code.length} 字符），粘贴给朋友即可导入`, 3000);
+    else { window.prompt('复制下面这段城市分享码发给朋友（Ctrl+C）：', code); }
+  } catch (e) { hud.toast('分享码生成失败', 2000); }
+}
+async function promptImportShare() {
+  let code = '';
+  try { if (navigator.clipboard && navigator.clipboard.readText) code = await navigator.clipboard.readText(); } catch (_) {}
+  if (!code || !/^SKY2|^\{/.test(code.trim())) code = window.prompt('粘贴城市分享码：', code || '') || '';
+  if (!code.trim()) return;
+  try {
+    const data = await decodeShare(code);
+    pushUndo();
+    applyData(state, data);
+    resyncAll();
+    hud.toast('📥 分享城市已导入（当前进度可用撤销返回）', 2600);
+    audio.playSuccess();
+    hud.update(state, tool);
+  } catch (e) {
+    hud.toast('分享码无效或已损坏', 2200);
   }
 }
 
@@ -690,6 +888,16 @@ function bindCanvasEvents() {
   }
   canvas.addEventListener('pointerup', endPaint);
   canvas.addEventListener('pointercancel', endPaint);
+  // v2.4 手机手势：双指双击（两次双指点击间隔 < 360ms）→ 镜头回到城市中心
+  let lastTwoUp = -1e9;
+  canvas.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch') return;
+    if (touchIds.size >= 2) {
+      const now = performance.now();
+      if (now - lastTwoUp < 360) { lastTwoUp = -1e9; homeCamera(); }
+      else lastTwoUp = now;
+    }
+  });
   window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') touchIds.delete(e.pointerId); });
   window.addEventListener('blur', () => touchIds.clear());
 }
@@ -822,6 +1030,66 @@ document.getElementById('btn-eom')?.addEventListener('click', (e) => {
   });
 }
 
+// v2.4：撤销按钮长按连续撤销（PC 顶部 ↩ 撤销 与 手机右侧 ↩ 都支持：点一下撤 1 步，按住 0.42s 后每 0.3s 撤一步）
+function bindUndoHold(el) {
+  if (!el) return;
+  let holdTimer = 0, repTimer = 0, held = false;
+  const stop = () => { clearTimeout(holdTimer); clearInterval(repTimer); holdTimer = 0; repTimer = 0; };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    held = false;
+    holdTimer = setTimeout(() => {
+      held = true;
+      hud.toast('⏩ 连续撤销中（松开停止）', 1200);
+      undo();
+      repTimer = setInterval(() => { undo(); }, 300);
+    }, 420);
+  });
+  const end = () => stop();
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('pointerleave', end);
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (held) { held = false; el.blur(); return; }
+    stop();
+    undo();
+    el.blur();
+  });
+}
+bindUndoHold(document.getElementById('btn-undo'));
+bindUndoHold(document.getElementById('m-undo'));
+
+// v2.4 手机体验：长按工具按钮 0.5 秒弹出该工具的用法说明（触屏没有 hover 提示）
+const TOOL_TIPS = {
+  none: '🖱 视角：拖动旋转 / 平移镜头，滚轮或双指缩放',
+  road: '🛣️ 道路：在二级选项里选 12 种 CS2 风格道路（含高架 / 隧道 / 环岛 / 公交道）',
+  zone1: '🏠 住宅：划在通电通水的路边，居民会自己盖房',
+  zone2: '🏬 商业：提供岗位与税收，挨着住宅需求更旺',
+  zone3: '🏭 工业：可选综合 / 农业 / 林业 / 矿业 / 石油；污染大的放城市下风向',
+  zone4: '🏢 办公：提供白领岗位，受教育和地铁带动，按商业税率征税',
+  power: '⚡ 电力：紧挨道路建电厂，缺电的建筑不会长也不会升级',
+  water: '💧 供水：水站要建在河边或湖边 3 格以内',
+  service: '🏥 市政服务：垃圾 / 污水 / 消防 / 医疗 / 教育 / 治安 / 公园 / 公交 / 渡轮 / 地铁',
+  landmark: '🗼 地标：每座城市限建一座，旅游收入 + 满意度',
+  busroute: '🚌 公交线路：先在道路上点站点，再点「完成线路」开通',
+  terrain: '⛰️ 地形：抬高 / 降低 / 挖湖 / 整平（每格 ¥110 起）',
+  expand: '🗺️ 扩地：点击黄色高亮地块解锁周边区域，越往外越贵',
+  bulldoze: '💥 推土机：拆除道路 / 建筑 / 设施 / 规划；在地图上按住拖动可连续拆',
+};
+for (const btn of document.querySelectorAll('.tool')) {
+  let tipTimer = 0, hinted = false;
+  btn.addEventListener('pointerdown', () => {
+    hinted = false;
+    tipTimer = setTimeout(() => { hinted = true; hud.toast(TOOL_TIPS[btn.dataset.tool] || btn.dataset.tool, 2800); }, 500);
+  });
+  const cancel = () => clearTimeout(tipTimer);
+  btn.addEventListener('pointerup', cancel);
+  btn.addEventListener('pointercancel', cancel);
+  btn.addEventListener('pointerleave', cancel);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 // ---------- 键盘 ----------
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
@@ -835,6 +1103,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit1') setTool('zone1');
   else if (e.code === 'Digit2') setTool('zone2');
   else if (e.code === 'Digit3') setTool('zone3');
+  else if (e.code === 'Digit4') setTool('zone4');
   else if (e.code === 'KeyL') setTool('landmark');
   else if (e.code === 'KeyU') setTool('busroute');
   else if (e.code === 'KeyP') setPhotoMode(!photoMode);
@@ -846,6 +1115,7 @@ window.addEventListener('keydown', (e) => {
     if (hud.isSheetOpen()) hud.closeSheets();
     else if (hud.isSlotsOpen()) hud.hideSlots();
     else if (hud.isPolicyOpen && hud.isPolicyOpen()) hud.hidePolicy();
+    else if (hud.isAchOpen && hud.isAchOpen()) hud.hideAch();
     else if (hud.isMenuOpen()) hud.hideMenu();
     else if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
@@ -899,7 +1169,37 @@ function currentAmbience() {
   const rush = rushFactor(state);
   const popF = Math.min(1, (state.pop || 0) / 1500);
   const cong = Math.min(1, (state.congestionBase || 0) * rush);
-  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1) };
+  // v2.4：镜头所在区域（住宅 / 商业 / 工业 / 公园 / 湖边）→ 环境音层次；季节 → 虫鸟活跃度与夜曲
+  let district = '';
+  if (view) {
+    const tx = clamp(Math.floor((view.controls.target.x + WORLD / 2) / CELL), 0, N - 1);
+    const tz = clamp(Math.floor((view.controls.target.z + WORLD / 2) / CELL), 0, N - 1);
+    const cnt = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    let water = 0, tot = 0;
+    for (let dz = -14; dz <= 14; dz += 2) {
+      for (let dx = -14; dx <= 14; dx += 2) {
+        const x = tx + dx, z = tz + dz;
+        if (!inBounds(x, z)) continue;
+        tot++;
+        const c = state.zones[z * N + x];
+        if (c) cnt[Math.floor((c - 1) / 3) + 1]++;
+        if (state.plants) {
+          // 湖边 / 河边：按地形改造叠层与水深粗判
+          const dry = terrainY((x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2) < -0.9;
+          if (dry) water++;
+        }
+      }
+    }
+    if (tot) {
+      const fr = (k) => cnt[k] / tot;
+      if (fr(3) > 0.22) district = 'ind';
+      else if (fr(4) + fr(2) > 0.28) district = 'com';
+      else if (fr(1) > 0.22) district = 'res';
+      else if (water / tot > 0.25) district = 'water';
+      else district = 'park';
+    }
+  }
+  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day) };
 }
 
 // ---------- 主循环 ----------
@@ -959,9 +1259,16 @@ function frame() {
     lastFerrySig = fsig;
     view.syncFerries(state);
   }
+  // v2.4：地铁线路变化时重建线路 / 站台 / 列车
+  const msig = (state.metroRoutes || []).map((r) => `${r.a.x},${r.a.z}>${r.b.x},${r.b.z}`).join('|');
+  if (msig !== lastMetroSig || bDirty) {
+    lastMetroSig = msig;
+    view.syncMetro(state);
+  }
 
   view.updateCars(dt, state);
   view.updatePeds(dt, state);
+  if (view.updateMetro) view.updateMetro(dt);
   updateCameraPan(dt);
   view.controls.update();
   view.updateEnv(state, dt);

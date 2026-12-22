@@ -3,6 +3,7 @@ import { rushFactor, hourOf } from '../core/traffic.js';
 import { MILESTONES } from '../core/config.js';
 import { QUESTS, questState } from '../core/quests.js';
 import { EVENTS, activeEvents } from '../core/events.js';
+import { ACHIEVEMENTS, achState } from '../core/achievements.js';
 import { SLOTS, listSlots } from '../core/save.js';
 import { isMobileUI } from './uimode.js';
 
@@ -25,12 +26,12 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
-  const bars = { r: $('bar-r'), c: $('bar-c'), i: $('bar-i') };
-  const vals = { r: $('val-r'), c: $('val-c'), i: $('val-i') };
+  const bars = { r: $('bar-r'), c: $('bar-c'), i: $('bar-i'), o: $('bar-o') };
+  const vals = { r: $('val-r'), c: $('val-c'), i: $('val-i'), o: $('val-o') };
   const taxVals = { r: $('tax-r'), c: $('tax-c'), i: $('tax-i') };
   const toastEl = $('toast');
   const pauseBtn = $('btn-pause');
@@ -179,6 +180,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     { key: 'indLimit', name: '🏭 重污染工业限制', desc: '工业需求 −16，工业排污 ×0.65（工厂变少、空气变好）' },
     { key: 'congFee', name: '🚗 拥堵费', desc: '按拥堵程度每月收拥堵费（最高约 ¥6,000），满意度 −4' },
     { key: 'ecoZone', name: '🌿 环保限行', desc: '每月支出 ¥800：道路尾气 ×0.55、道路噪音 ×0.8，满意度 +2' },
+    { key: 'quakeProof', name: '🏗 抗震设防', desc: '每月支出 ¥700：地震对交通影响大幅减轻（+6% 而非 +20%）、震后满意度损失减半，洪涝损毁概率减半' },
   ];
   function renderPolicy(s) {
     if (!policyBody) return;
@@ -194,6 +196,15 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="policy-row"><div class="policy-txt"><b>${p.name}${on ? ' <em class="pol-on">已生效</em>' : ''}</b><span class="slot-meta">${p.desc}</span></div>
         <button class="slot-btn ${on ? 'danger' : 'primary'}" data-act="pol:${p.key}">${on ? '关闭' : '开启'}</button></div>`;
     }
+    // v2.4：突发事件期间可领取一次应急拨款
+    const evs = activeEvents(s);
+    if (evs.length) {
+      const def = EVENTS[evs[0].type] || { name: evs[0].type };
+      const used = s.reliefFor === evs[0].start;
+      h += `<div class="menu-sec">🚨 应急救灾（${def.name}进行中）</div>`;
+      h += `<div class="policy-loan"><div><b>应急拨款</b><span class="slot-meta">${used ? '本次事件已领取' : '每次突发事件可领取一次：¥12,000 + 人口 × ¥4（最高 ¥30,000）'}</span></div>
+        <div class="slot-btns"><button class="slot-btn primary" data-act="relief" ${used ? 'disabled' : ''}>${used ? '已领取' : '🚨 申请拨款'}</button></div></div>`;
+    }
     policyBody.innerHTML = h;
   }
   if (policyBody) policyBody.addEventListener('click', (e) => {
@@ -202,6 +213,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     const act = b.dataset.act;
     if (act === 'borrow' && onLoan) onLoan('borrow');
     else if (act === 'repay' && onLoan) onLoan('repay');
+    else if (act === 'relief' && onRelief) onRelief();
     else if (act.startsWith('pol:') && onPolicy) onPolicy(act.slice(4));
     b.blur();
   });
@@ -210,6 +222,30 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   function isPolicyOpen() { return !!policyEl && !policyEl.classList.contains('hidden'); }
   $('btn-close-policy')?.addEventListener('click', (e) => { hidePolicy(); e.currentTarget.blur(); });
   if (policyEl) policyEl.addEventListener('pointerdown', (e) => { if (e.target === policyEl) hidePolicy(); });
+
+  // ---------------- 成就弹窗（v2.4） ----------------
+  const achEl = $('ach'), achBody = $('ach-body');
+  function renderAch(s) {
+    if (!achBody) return;
+    const st = achState(s || {});
+    let h = `<div class="rep-note">已解锁 <b>${st.done.length}/${st.total}</b> 个成就 · 达成后自动发放奖金，长期目标接续在新手引导之后</div><div class="ach-list">`;
+    for (const a of ACHIEVEMENTS) {
+      const done = st.done.includes(a.id);
+      h += `<div class="ach-row${done ? ' done' : ''}"><span class="ach-ico">${a.icon}</span><div class="ach-txt"><b>${a.name}${done ? ' <em class="pol-on">已达成</em>' : ''}</b><span class="slot-meta">${a.desc}</span></div><span class="ach-rw">+${fmtY(a.reward)}</span></div>`;
+    }
+    h += `</div>`;
+    achBody.innerHTML = h;
+  }
+  function showAch() { if (!achEl) return; renderAch(lastState); achEl.classList.remove('hidden'); }
+  function hideAch() { if (achEl) achEl.classList.add('hidden'); }
+  function isAchOpen() { return !!achEl && !achEl.classList.contains('hidden'); }
+  $('btn-close-ach')?.addEventListener('click', (e) => { hideAch(); e.currentTarget.blur(); });
+  if (achEl) achEl.addEventListener('pointerdown', (e) => { if (e.target === achEl) hideAch(); });
+  $('btn-ach')?.addEventListener('click', (e) => { hideMenu(); showAch(); e.currentTarget.blur(); });
+  $('btn-jam')?.addEventListener('click', (e) => { hideMenu(); if (onJam) onJam(); e.currentTarget.blur(); });
+  $('btn-oneway')?.addEventListener('click', (e) => { if (onOneWay) onOneWay(); e.currentTarget.blur(); });
+  $('btn-share')?.addEventListener('click', (e) => { hideMenu(); if (onShare) onShare(); e.currentTarget.blur(); });
+  $('btn-share-in')?.addEventListener('click', (e) => { hideMenu(); if (onShareImport) onShareImport(); e.currentTarget.blur(); });
   const fpsSel = $('fpscap');
   if (fpsSel) fpsSel.addEventListener('change', () => { if (onFpsCap) onFpsCap(Number(fpsSel.value) || 0); fpsSel.blur(); });
 
@@ -384,8 +420,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   });
   const photoBtn = $('btn-photo');
   if (photoBtn) photoBtn.addEventListener('click', () => { if (onPhoto) onPhoto(); photoBtn.blur(); });
-  const undoBtn = $('btn-undo');
-  if (undoBtn) undoBtn.addEventListener('click', () => { if (onUndo) onUndo(); undoBtn.blur(); });
+  // v2.4：撤销按钮支持长按连续撤销，统一在 main.js 绑定（此处不再单独绑定 click）
   const reportBtn = $('btn-report');
   if (reportBtn) reportBtn.addEventListener('click', () => { if (onReport) onReport(); reportBtn.blur(); });
   const closeReport = $('btn-close-report');
@@ -407,7 +442,10 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="rep-line pos"><span>住宅税</span><span>${fmtY(b.incRes)}</span></div>`;
       h += `<div class="rep-line pos"><span>商业税</span><span>${fmtY(b.incCom)}</span></div>`;
       h += `<div class="rep-line pos"><span>工业税</span><span>${fmtY(b.incInd)}</span></div>`;
+      if (b.incOffice) h += `<div class="rep-line pos"><span>办公税</span><span>${fmtY(b.incOffice)}</span></div>`;
+      if (b.incExport) h += `<div class="rep-line pos"><span>产业出口（农业 / 林业 / 矿业 / 石油）</span><span>${fmtY(b.incExport)}</span></div>`;
       if (b.incTour) h += `<div class="rep-line pos"><span>地标 / 渡轮旅游${b.landmarks ? `（${b.landmarks} 座地标）` : ''}</span><span>${fmtY(b.incTour)}</span></div>`;
+      if (b.incMetro) h += `<div class="rep-line pos"><span>地铁票款</span><span>${fmtY(b.incMetro)}</span></div>`;
       if (b.incFee) h += `<div class="rep-line pos"><span>拥堵费</span><span>${fmtY(b.incFee)}</span></div>`;
       h += `<div class="rep-line pos rep-total"><span>合计</span><span>${fmtY(b.income)}</span></div></div>`;
       h += `<div class="rep-box"><h4>支出</h4>`;
@@ -547,12 +585,14 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       windEl.parentElement.title = `风吹向${WN[wi]}：污染羽流会往下风向拉长，工业区 / 电厂尽量放在上风向、住宅放下风向`;
     }
 
-    for (const k of ['r', 'c', 'i']) {
-      const v = Math.round(s.demand[k]);
-      bars[k].style.width = v + '%';
-      vals[k].textContent = v;
-      taxVals[k].textContent = s.taxes[k] + '%';
+    for (const k of ['r', 'c', 'i', 'o']) {
+      const v = Math.round(s.demand[k] || 0);
+      if (bars[k]) bars[k].style.width = v + '%';
+      if (vals[k]) vals[k].textContent = v;
+      if (taxVals[k]) taxVals[k].textContent = s.taxes[k] + '%';
     }
+    const taxO = $('tax-o');
+    if (taxO) taxO.textContent = s.taxes.c + '%';
 
     lastState = s;
     renderEvents(s);
@@ -564,5 +604,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
 }

@@ -9,7 +9,9 @@ export const EVENTS = {
   flu: { name: '流感', icon: '🤒', days: 5, color: '#b06ad6', desc: '医疗覆盖率不足 55% 时居民会离开城市，满意度 −5', seasons: [1, 3] },
   blizzard: { name: '暴雪寒潮', icon: '❄️', days: 3, color: '#7fd3ff', desc: '道路结冰难行：车流拥堵 +30%，取暖用电 +15%，满意度 −3', seasons: [3] },
   festival: { name: '城市庆典', icon: '🎉', days: 2, color: '#f2c14e', desc: '全城欢庆：满意度 +8，当月财政收入 +8%，车流 +15%', seasons: [2] },
-  quake: { name: '轻微地震', icon: '🌋', days: 2, color: '#e0603a', desc: '局部道路受损减速、满意度 −4，消防与医疗压力上升', seasons: [0, 1, 2, 3] },
+  quake: { name: '轻微地震', icon: '🌋', days: 2, color: '#e0603a', desc: '局部道路受损减速、满意度 −4，消防与医疗压力上升（开启「抗震设防」政策可大幅减轻）', seasons: [0, 1, 2, 3] },
+  // v2.4：流域洪水——与地形改造联动，低洼临水建筑更危险；水位上涨可从画面看到
+  flood: { name: '流域洪水', icon: '🌊', days: 3, color: '#2e86ff', desc: '水位上涨淹没低洼：临河低洼建筑有被淹风险、车流减速、满意度 −4', seasons: [1, 2] },
 };
 
 export const EVENT_KEYS = Object.keys(EVENTS);
@@ -52,6 +54,7 @@ export function tickEvents(s) {
     }
   }
   let powerMul = 1, trafficMul = 1, hap = 0, incomeMul = 1;
+  const qp = !!(s.policies && s.policies.quakeProof); // v2.4 抗震设防政策
   for (const e of s.activeEvents) {
     switch (e.type) {
       case 'heatwave': powerMul *= 1.25; hap -= 4; break;
@@ -59,19 +62,40 @@ export function tickEvents(s) {
       case 'flu': hap -= 5; break;
       case 'blizzard': powerMul *= 1.15; trafficMul *= 1.3; hap -= 3; break;
       case 'festival': hap += 8; trafficMul *= 1.15; incomeMul *= 1.08; break;
-      case 'quake': trafficMul *= 1.2; hap -= 4; break;
+      case 'quake': trafficMul *= qp ? 1.06 : 1.2; hap -= qp ? 2 : 4; break;
+      case 'flood': trafficMul *= 1.1; hap -= 4; incomeMul *= 0.96; break;
     }
   }
   s.powerMul = powerMul;
   s.trafficMul = trafficMul;
   s.eventHap = hap;
   s._eventIncomeMul = incomeMul;
+  // v2.4：洪水水位（供渲染层抬升水面 / 显示）
+  s.floodLvl = hasEvent(s, 'flood') ? 1 : hasEvent(s, 'rainstorm') ? 0.5 : 0;
+  // 没有进行中的事件时重置应急拨款记录
+  if (!s.activeEvents.length) s.reliefFor = -1;
   return { hap, powerMul, trafficMul, incomeMul };
+}
+
+// v2.4：应急拨款——每次突发事件期间可领取一次，金额随人口增长
+export function claimRelief(s) {
+  const ev = (s.activeEvents || [])[0];
+  if (!ev) return '当前没有灾害 / 突发事件，无需应急拨款';
+  if (s.reliefFor === ev.start) return '本次事件的应急拨款已经领取过了';
+  s.reliefFor = ev.start;
+  const amt = 12000 + Math.min(18000, Math.round((s.pop || 0) * 4));
+  s.money += amt;
+  const def = EVENTS[ev.type] || { name: ev.type };
+  s.lastEvent = { day: s.day, text: `🚨 应急拨款 ¥${amt.toLocaleString('zh-CN')} 已到账（${def.name}应急救灾）` };
+  return { ok: true, amt };
 }
 
 // 暴雨内涝：临河 1 格内的建筑可能被淹（返回被淹建筑 key 列表，由调用方处理）
 export function floodCheck(s) {
-  if (!hasEvent(s, 'rainstorm')) return 0;
+  const flood = hasEvent(s, 'flood');
+  if (!hasEvent(s, 'rainstorm') && !flood) return 0;
+  const qp = !!(s.policies && s.policies.quakeProof);
+  const chance = (flood ? 0.12 : 0.14) * (qp ? 0.5 : 1);
   let lost = 0;
   const nearRiver = (x, z) => {
     const wx = (x + 0.5) * CELL - WORLD / 2, wz = (z + 0.5) * CELL - WORLD / 2;
@@ -82,7 +106,7 @@ export function floodCheck(s) {
   };
   for (const b of s.buildings) {
     if (!nearRiver(b.x, b.z)) continue;
-    if (Math.random() < 0.14) { b._flooded = true; lost++; }
+    if (Math.random() < chance) { b._flooded = true; lost++; }
   }
   return lost;
 }

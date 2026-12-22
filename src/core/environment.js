@@ -1,7 +1,7 @@
 // 环境模拟（v1.2）：工业 / 电厂 / 焚烧厂 / 污水厂 / 车流产生「污染」与「噪音」，
 // 沿网格扩散后与临河、公园、市政覆盖共同决定每个格子的「地价」。
 // 结果写进 state.poll / state.noise / state.land（0..100 的 Uint8Array）与 state.env（全城平均）。
-import { N, CELL, WORLD, idx, clamp, terrainMap, ZONE_C, ZONE_I, ROAD_INFO, PLANT_SPECS } from './config.js';
+import { N, CELL, WORLD, idx, clamp, terrainMap, ZONE_C, ZONE_I, IND_SPECS, ROAD_INFO, PLANT_SPECS } from './config.js';
 import { computeStats } from './city.js';
 
 const N2 = N * N;
@@ -58,8 +58,10 @@ export function updateEnvironment(s, stIn) {
     const lv = (b.level || 1) - 1;
     const dm = b.dens === 2 ? 1.5 : b.dens === 1 ? 1.15 : 1;
     if (b.type === ZONE_I) {
-      polSrc[i] += (220 + lv * 80) * dm * indMul;
-      noiSrc[i] += (70 + lv * 20) * dm;
+      // v2.4：按产业类型区分污染（农业 / 林业很干净，矿业 / 石油污染更重）
+      const sp = (b.spec && IND_SPECS[b.spec]) || IND_SPECS[0];
+      polSrc[i] += (220 + lv * 80) * dm * indMul * sp.poll;
+      noiSrc[i] += (70 + lv * 20) * dm * (0.7 + 0.3 * sp.poll);
     } else if (b.type === ZONE_C) {
       noiSrc[i] += 22 + lv * 10;
     }

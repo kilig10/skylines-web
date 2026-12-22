@@ -18,13 +18,25 @@ export const ZONE_R = 1; // 住宅
 export const ZONE_C = 2; // 商业
 export const ZONE_I = 3; // 工业
 
+export const ZONE_O = 4; // 办公（v2.4）
 export const ZONE_INFO = {
   1: { key: 'r', name: '住宅', color: 0x4caf50, css: '#4caf50' },
   2: { key: 'c', name: '商业', color: 0x2f8fe6, css: '#2f8fe6' },
   3: { key: 'i', name: '工业', color: 0xf2b632, css: '#f2b632' },
+  4: { key: 'o', name: '办公', color: 0x2fb6a8, css: '#2fb6a8' },
 };
 
-// 密度：0 低 / 1 中 / 2 高。规划格用 1..9 的编码存：code = (type-1)*3 + dens + 1
+// v2.4 工业区细分（s.indSpec[格号] = id）：不同产业税收、污染、出口产出各不相同
+export const IND_SPECS = [
+  { id: 0, name: '综合工业', icon: '🏭', tax: 1, poll: 1, prod: 1, desc: '综合工厂：岗位与税收均衡，污染 1.0 倍' },
+  { id: 1, name: '农业', icon: '🌾', tax: 0.7, poll: 0.35, prod: 1.3, desc: '农田：污染只有 0.35 倍，税收 ×0.7，农产品出口 ×1.3' },
+  { id: 2, name: '林业', icon: '🌲', tax: 0.75, poll: 0.25, prod: 1.15, desc: '林场：污染 0.25 倍，税收 ×0.75，木材出口 ×1.15' },
+  { id: 3, name: '矿业', icon: '⛏️', tax: 1.35, poll: 1.6, prod: 1.3, desc: '矿区：税收 ×1.35、矿石出口 ×1.3，但污染 1.6 倍' },
+  { id: 4, name: '石油', icon: '🛢️', tax: 1.55, poll: 1.8, prod: 1.45, desc: '油田：税收最高 ×1.55、出口 ×1.45，污染最重 1.8 倍' },
+];
+export function indSpecOf(s, i) { return IND_SPECS[(s.indSpec && s.indSpec[i]) || 0] || IND_SPECS[0]; }
+
+// 密度：0 低 / 1 中 / 2 高。规划格用 1..12 的编码存：code = (type-1)*3 + dens + 1（住宅 1..3 / 商业 4..6 / 工业 7..9 / 办公 10..12）
 export const DENS_INFO = [
   { name: '低密度', scale: 0.84, capMul: 0.8, maxLevel: 1 },
   { name: '中密度', scale: 1.0, capMul: 1.0, maxLevel: 2 },
@@ -38,6 +50,7 @@ export function codeDens(code) { return (code - 1) % 3; }
 export const CAP_R = [0, 16, 36, 72];
 export const CAP_C = [0, 8, 18, 36];
 export const CAP_I = [0, 10, 22, 40];
+export const CAP_O = [0, 10, 22, 44]; // v2.4 办公区岗位容量
 
 // 道路等级：roads 数组里存的就是这里的编号（0 = 无路）
 // kind: street 双向地面道路 / oneway 单向地面道路 / highway 单向高速 / bus 含公交专用道 / elev 高架桥
@@ -74,9 +87,12 @@ export const START_MONEY = 200000;
 
 // 电力 / 供水消耗（下标为等级 1..3）
 export const POWER_USE = { 1: [0, 3, 6, 11], 2: [0, 3, 7, 13], 3: [0, 5, 10, 17] };
+POWER_USE[4] = [0, 4, 8, 14];
 export const WATER_USE = { 1: [0, 2, 5, 9], 2: [0, 2, 5, 9], 3: [0, 4, 8, 14] };
+WATER_USE[4] = [0, 3, 6, 11];
 // 垃圾产生量（每栋每天，简化为按等级）
 export const GARBAGE_USE = { 1: [0, 1, 2, 4], 2: [0, 1, 2, 4], 3: [0, 2, 4, 6] };
+GARBAGE_USE[4] = [0, 1, 2, 3];
 
 // 各类厂站 / 服务设施：
 //  kind: power 发电 | water 自来水 | sewage 污水处理 | garbage 垃圾 | fire 消防 | health 医疗 | edu 教育 | police 治安 | park 公园 | bus 公交
@@ -102,6 +118,8 @@ export const PLANT_SPECS = {
   health2: { kind: 'health', name: '综合医院', cost: 30000, cap: 0, upkeep: 220, icon: '🏥', needRiver: false, radius: 36, minPop: 1100 },
   edu1: { kind: 'edu', name: '小学', cost: 10000, cap: 0, upkeep: 90, icon: '🏫', needRiver: false, radius: 20, minPop: 300 },
   edu2: { kind: 'edu', name: '大学', cost: 34000, cap: 0, upkeep: 240, icon: '🎓', needRiver: false, radius: 36, minPop: 1800 },
+  // ---- 地铁（v2.4）：两座地铁站相距 10~46 格自动开通一条地铁线 ----
+  metro1: { kind: 'metro', name: '地铁站', cost: 26000, cap: 0, upkeep: 220, icon: '🚇', needRiver: false, radius: 20, minPop: 800, desc: '每两座相距 10~46 格的地铁站自动开通一条地铁线：沿线车流 −10%/线（最多 −30%），月票收入 +¥620/线，满意度提升' },
   // ---- 渡轮（v2.3）：码头 + 同水域两座以上自动开通航线 ----
   ferry1: { kind: 'ferry', name: '渡轮码头', cost: 18000, cap: 0, upkeep: 160, icon: '⛴️', needRiver: true, radius: 0, minPop: 500, desc: '建在河岸或湖畔；两座以上位于同一片水域的码头会自动开通渡轮航线（旅游收入 + 满意度）' },
   // ---- 地标（v1.8）：每座城市只能建一座，提供满意度（每座 +1.5，最多 +8）和旅游收入 ----
@@ -112,7 +130,9 @@ export const PLANT_SPECS = {
   lm_station: { kind: 'landmark', name: '中央火车站', cost: 220000, cap: 0, upkeep: 800, icon: '🚄', needRiver: false, radius: 0, minPop: 2600, unique: true, tourism: 360, satisfy: 1.5, desc: '带钟楼与玻璃穹顶的枢纽车站' },
   lm_airport: { kind: 'landmark', name: '国际机场', cost: 320000, cap: 0, upkeep: 1200, icon: '✈️', needRiver: false, radius: 0, minPop: 4000, unique: true, tourism: 620, satisfy: 1.5, desc: '航站楼 + 塔台 + 停机坪上的客机' },
 };
-export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'ferry', 'landmark'];
+export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'ferry', 'metro', 'landmark'];
+export const MAX_METRO_ROUTES = 8;
+export const METRO_MIN_LEN = 10, METRO_MAX_LEN = 46;
 // 公交线路配色（v1.8）
 export const BUS_ROUTE_COLORS = [0x2e86ff, 0xe64a3c, 0x22b573, 0xf2a51f, 0xa25bd6, 0x18a6b8, 0xe86aa6, 0x7a8a2e];
 export const MAX_BUS_ROUTES = 12;   // 最多线路数

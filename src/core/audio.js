@@ -12,7 +12,7 @@ export function createAudio(opts = {}) {
   let nodes = null;
   let timer = null;
   // 当前环境参数（由 setAmbience 更新，调度器读取）
-  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3 };
+  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3, district: '', season: 1 };
   let lastCk = 0;
   let nextBird = 0, nextDrop = 0;
   const nextCrick = [0, 0];
@@ -187,16 +187,22 @@ export function createAudio(opts = {}) {
       return;
     }
     const { dayF, nightF, rainF } = amb;
+    // v2.4：季节 + 区域对虫鸟活跃度的影响（春 1.25 / 夏 1.05 / 秋 0.55 / 冬 0.2 回放系数）
+    const season = amb.season | 0;
+    const bAct = [0.72, 1.25, 1.05, 0.5][season] || 1;
+    const dAct = amb.district === 'park' ? 1.7 : amb.district === 'ind' ? 0.3 : amb.district === 'water' ? 1.25 : amb.district === 'com' ? 0.55 : 1;
+    const birdMul = Math.max(0.2, bAct * dAct);
     // 鸟鸣：白天、雨小的时候
     if (dayF > 0.3 && rainF < 0.55) {
       if (nextBird < now - 0.5) nextBird = now + rnd(0.2, 1.0);
       while (nextBird < now + 1.4) {
-        scheduleBird(nextBird, dayF * (1 - rainF * 0.85));
-        nextBird += rnd(2.4, 6.8) * (1.2 - 0.4 * dayF);
+        scheduleBird(nextBird, dayF * (1 - rainF * 0.85) * Math.min(1, birdMul));
+        nextBird += rnd(2.4, 6.8) * (1.2 - 0.4 * dayF) / birdMul;
       }
     } else nextBird = now + 1.2;
-    // 蟋蟀：夜晚、雨小的时候，两只轮流叫
-    const ck = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF));
+    // 蟋蟀：夜晚、雨小的时候，两只轮流叫（夏秋最活跃，冬春基本安静）
+    const cAct = [0.05, 0.35, 1.15, 0.75][season] || 1;
+    const ck = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF) * cAct);
     lastCk = ck;
     for (let i = 0; i < 2; i++) {
       if (ck > 0.06) {
@@ -338,13 +344,19 @@ export function createAudio(opts = {}) {
     const dayF = clamp01(a.dayF || 0), nightF = clamp01(a.nightF || 0);
     const rainF = clamp01(a.rainF || 0), traffic = clamp01(a.traffic === undefined ? 0.3 : a.traffic);
     amb.dayF = dayF; amb.nightF = nightF; amb.rainF = rainF; amb.traffic = traffic;
+    amb.district = a.district || '';
+    if (a.season !== undefined) amb.season = a.season | 0;
     const t = ctx.currentTime;
     const ramp = (p, v) => { try { p.setTargetAtTime(v, t, 0.8); } catch (_) { p.value = v; } };
+    // v2.4：镜头所在区域的环境音层次——工业区车流更重、住宅区更安静、公园/湖边风与自然声更明显
+    const dTr = amb.district === 'ind' ? 1.4 : amb.district === 'com' ? 1.15 : amb.district === 'res' ? 0.78 : (amb.district === 'park' || amb.district === 'water') ? 0.55 : 1;
+    const dWind = amb.district === 'water' ? 1.55 : amb.district === 'park' ? 1.18 : 1;
+    const dHi = amb.district === 'ind' ? 1.45 : amb.district === 'res' ? 0.7 : 1;
     // 总音量预算：车流 ≤0.17、风 ≤0.05、雨 ≤0.1 —— 都远低于 1.0，实测全天候峰值约 -18 dBFS，不刺耳
-    ramp(nodes.traffic.g.gain, 0.035 + 0.12 * traffic + 0.02 * rainF);
+    ramp(nodes.traffic.g.gain, (0.035 + 0.12 * traffic) * dTr + 0.02 * rainF);
     ramp(nodes.traffic.f.frequency, 200 + 120 * traffic);
-    ramp(nodes.trafficHi.g.gain, 0.008 + 0.032 * traffic);
-    ramp(nodes.wind.g.gain, 0.028 + 0.012 * Math.abs(Math.sin(t * 0.11)));
+    ramp(nodes.trafficHi.g.gain, (0.008 + 0.032 * traffic) * dHi);
+    ramp(nodes.wind.g.gain, (0.028 + 0.012 * Math.abs(Math.sin(t * 0.11))) * dWind);
     ramp(nodes.rain.g.gain, 0.048 * rainF);
     ramp(nodes.rain.f.frequency, 980 + 420 * rainF);
     ramp(nodes.rainLow.g.gain, 0.032 * rainF);

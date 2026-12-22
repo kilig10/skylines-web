@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.3）</title>
+  <title>天际线 Web · 城市建造原型（v2.4）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -89,6 +89,14 @@
     </div>
     <button id="btn-slots" class="menu-wide" title="5 个手动存档槽位，可同时保存多座城市、互相切换">🗂 存档槽（5 座城市）</button>
     <button id="btn-policy" class="menu-wide" title="银行贷款与政策法令：贷款利率月息 1.5%；政策会影响满意度、需求与污染">🏛 政策与贷款</button>
+    <div class="menu-sec">城市工具（v2.4）</div>
+    <div class="menu-grid">
+      <button id="btn-jam" title="镜头跳到当前最拥堵的道路格，并打开交通图层">🚦 最堵路口</button>
+      <button id="btn-oneway" title="高亮显示所有单行道的行车方向箭头">➡️ 单行箭头</button>
+      <button id="btn-ach" title="查看全部成就与解锁进度">🏆 成就</button>
+      <button id="btn-share" title="把当前城市压缩成一段分享码，粘贴给朋友即可导入">🔗 分享码</button>
+    </div>
+    <button id="btn-share-in" class="menu-wide" title="粘贴朋友发来的城市分享码，导入这座城">📋 粘贴分享码导入</button>
     <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div class="menu-sec">画质</div>
@@ -164,6 +172,27 @@
     <div id="policy-body"></div>
   </div>
 
+  <!-- 成就弹窗（v2.4） -->
+  <div id="ach" class="modal hidden">
+    <div class="modal-head"><span>🏆 城市成就</span><button id="btn-close-ach">✕</button></div>
+    <div id="ach-body"></div>
+  </div>
+
+  <!-- 照片模式滤镜条（v2.4）：进入照片模式后显示在底部 -->
+  <div id="photo-bar">
+    <span class="pb-label">🎞 滤镜</span>
+    <button data-filter="none" class="active">原图</button>
+    <button data-filter="warm">暖阳</button>
+    <button data-filter="cool">冷调</button>
+    <button data-filter="film">胶片</button>
+    <button data-filter="bw">黑白</button>
+    <button data-filter="night">夜色</button>
+    <span class="pb-sep"></span>
+    <button id="btn-poster" title="生成带城市信息水印的分享海报（1280×720）">🖼 分享海报</button>
+    <button id="btn-photo-png" title="导出 2× 高清 PNG（Enter）">📷 高清截图</button>
+    <button id="btn-photo-exit" title="退出照片模式（P / Esc）">✕ 退出</button>
+  </div>
+
   <!-- 右侧：需求 · 税率（合并为一行一项） -->
   <div id="demand" class="panel">
     <div class="m-sheet-head"><span>📊 需求与税率</span><button class="m-sheet-x" data-close="all" title="关闭">✕</button></div>
@@ -186,7 +215,13 @@
       <em id="val-i" class="rci-val">0</em>
       <span class="tax-ctl"><button class="taxbtn" data-tax="i" data-d="-1" title="降税">−</button><em id="tax-i">9%</em><button class="taxbtn" data-tax="i" data-d="1" title="加税">+</button></span>
     </div>
-    <div class="demand-note">左：需求 · 右：税率（加税增收入，压需求、降满意度）</div>
+    <div class="rci-row" title="办公需求：有教育 / 地铁覆盖时更旺，办公区需要商业税率">
+      <span class="rci-name"><i class="dot o"></i>办公</span>
+      <div class="bar"><i id="bar-o" class="o"></i></div>
+      <em id="val-o" class="rci-val">0</em>
+      <span class="tax-ctl"><em id="tax-o" title="办公区按商业税率征税">9%</em></span>
+    </div>
+    <div class="demand-note">左：需求 · 右：税率（办公按商业税率；加税增收入，压需求、降满意度）</div>
   </div>
 
   <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类 / 地标 / 公交线路） -->
@@ -199,6 +234,7 @@
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
+    <button class="tool" data-tool="zone4"><b>🏢</b><span>办公 ¥8</span></button>
     <button class="tool" data-tool="power"><b>⚡</b><span>电力</span></button>
     <button class="tool" data-tool="water"><b>💧</b><span>供水</span></button>
     <button class="tool" data-tool="service"><b>🏥</b><span>市政服务</span></button>

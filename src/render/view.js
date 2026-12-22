@@ -734,11 +734,15 @@ export function createView(container) {
 
   // 单行道箭头
   const arrowGeo = new THREE.PlaneGeometry(2.3, 3.1).rotateX(-Math.PI / 2);
-  const arrowMesh = new THREE.InstancedMesh(
-    arrowGeo,
-    new THREE.MeshStandardMaterial({ map: makeArrowTexture(), transparent: true, alphaTest: 0.25, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide }),
-    MAX_ARROWS
-  );
+  const arrowMat = new THREE.MeshStandardMaterial({ map: makeArrowTexture(), transparent: true, alphaTest: 0.25, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide });
+  const arrowMesh = new THREE.InstancedMesh(arrowGeo, arrowMat, MAX_ARROWS);
+  // v2.4 交通管理：高亮单行道箭头
+  function setOneWayHighlight(on) {
+    arrowMat.color.setHex(on ? 0x35f0ff : 0xffffff);
+    arrowMat.emissive = new THREE.Color(on ? 0x0b6a78 : 0x000000);
+    arrowMat.needsUpdate = true;
+    arrowMesh.renderOrder = on ? 5 : 0;
+  }
   arrowMesh.frustumCulled = false;
   arrowMesh.count = 0;
   scene.add(arrowMesh);
@@ -942,7 +946,7 @@ export function createView(container) {
   // ---------------- 规划色块（颜色按类型，亮度按密度） ----------------
   const zoneMeshes = {};
   const zoneBase = {};
-  for (const t of [1, 2, 3]) {
+  for (const t of [1, 2, 3, 4]) {
     zoneBase[t] = new THREE.Color(ZONE_INFO[t].color);
     const m = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(CELL * 0.94, CELL * 0.94).rotateX(-Math.PI / 2),
@@ -1039,6 +1043,8 @@ export function createView(container) {
       }
     }
   }
+  // v2.4：办公区（类型 4）复用商业楼体模型，靠青绿色霓虹与规划色块区分
+  matrixGrid[4] = matrixGrid[2];
   // 屋顶霓虹广告牌面板（商业楼，夜间发光；颜色逐栋随机）
   const MAX_NEON = 600;
   const neonMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, opacity: 0 });
@@ -2396,7 +2402,7 @@ export function createView(container) {
   // ---------------- 规划色块 ----------------
   function syncZones(s) {
     dummy.rotation.set(0, 0, 0);
-    const counts = { 1: 0, 2: 0, 3: 0 };
+    const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
         const code = s.zones[idx(x, z)];
@@ -2413,7 +2419,7 @@ export function createView(container) {
         zoneMeshes[t].setColorAt(k, tmpColor.copy(zoneBase[t]).multiplyScalar(0.8 + dens * 0.2));
       }
     }
-    for (const t of [1, 2, 3]) {
+    for (const t of [1, 2, 3, 4]) {
       zoneMeshes[t].count = counts[t];
       zoneMeshes[t].instanceMatrix.needsUpdate = true;
       if (zoneMeshes[t].instanceColor) zoneMeshes[t].instanceColor.needsUpdate = true;
@@ -2483,7 +2489,7 @@ export function createView(container) {
         dummy.translateZ(entry.sign.z * scale);
         dummy.updateMatrix();
         neonMesh.setMatrixAt(neonN, dummy.matrix);
-        neonMesh.setColorAt(neonN, tmpColor.setHex(NEON_COLORS[(hashRnd(b.seed, 77) * NEON_COLORS.length) | 0]));
+        neonMesh.setColorAt(neonN, tmpColor.setHex(b.type === 4 ? 0x2fb6a8 : NEON_COLORS[(hashRnd(b.seed, 77) * NEON_COLORS.length) | 0]));
         neonN++;
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
@@ -3520,7 +3526,7 @@ export function createView(container) {
 
   function syncPedPopulation(s) {
     const people = s.pop + s.jobsFilled * 0.6;
-    const target = Math.min(MAXPEDS, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
+    const target = Math.min(MAXPEDS, lowFx ? 200 : MAXPEDS, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
     let guard = 0;
     while (peds.length < target && guard++ < 40) {
       const p = spawnPed(s);
@@ -3769,6 +3775,83 @@ export function createView(container) {
     ferryMesh.instanceMatrix.needsUpdate = true;
   }
 
+  // ---------------- 地铁（v2.4）：地面青色线路光带 + 站台圈 + 行驶列车的车厢 ----------------
+  const METRO_SEG_CAP = 1600, METRO_TRAIN_CAP = 16, METRO_ST_CAP = 40;
+  const metroLineMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({ color: 0x22d3c5, transparent: true, opacity: 0.55, depthWrite: false }),
+    METRO_SEG_CAP
+  );
+  metroLineMesh.count = 0; metroLineMesh.frustumCulled = false; metroLineMesh.renderOrder = 2; scene.add(metroLineMesh);
+  const metroStMesh = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(3.3, 3.3, 0.22, 18),
+    new THREE.MeshBasicMaterial({ color: 0x2ec7bb, transparent: true, opacity: 0.42, depthWrite: false }),
+    METRO_ST_CAP
+  );
+  metroStMesh.count = 0; metroStMesh.frustumCulled = false; metroStMesh.renderOrder = 2; scene.add(metroStMesh);
+  const metroTrainMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1.9, 1.5, 6.4),
+    new THREE.MeshStandardMaterial({ color: 0x2ec7bb, emissive: 0x18a89c, emissiveIntensity: 0.8, roughness: 0.4, metalness: 0.3 }),
+    METRO_TRAIN_CAP
+  );
+  metroTrainMesh.count = 0; metroTrainMesh.frustumCulled = false; metroTrainMesh.castShadow = true; scene.add(metroTrainMesh);
+  let metroData = [];
+  function syncMetro(s) {
+    metroData = [];
+    let sn = 0, stn = 0;
+    const rs = (s && s.metroRoutes) || [];
+    for (let r = 0; r < rs.length; r++) {
+      const A = rs[r].a, B = rs[r].b;
+      if (!A || !B) continue;
+      const ax = (A.x + 0.5) * CELL - HALF, az = (A.z + 0.5) * CELL - HALF;
+      const bx = (B.x + 0.5) * CELL - HALF, bz = (B.z + 0.5) * CELL - HALF;
+      const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1;
+      const nSeg = Math.min(64, Math.ceil(len / CELL));
+      const yaw = Math.atan2(dx, dz);
+      for (let k = 0; k < nSeg && sn < METRO_SEG_CAP; k++) {
+        const t = (k + 0.5) / nSeg;
+        dummy.position.set(ax + dx * t, 0.16, az + dz * t);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1.5, 0.06, len / nSeg);
+        dummy.updateMatrix();
+        metroLineMesh.setMatrixAt(sn++, dummy.matrix);
+      }
+      for (const P of [A, B]) {
+        if (stn >= METRO_ST_CAP) break;
+        const [px, pz] = cellToWorld(P.x, P.z);
+        dummy.position.set(px, 0.14, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        metroStMesh.setMatrixAt(stn++, dummy.matrix);
+      }
+      const nT = Math.min(2, METRO_TRAIN_CAP - metroData.length);
+      for (let k = 0; k < nT; k++) metroData.push({ ax, az, bx, bz, len, phase: (k * 0.5 + r * 0.17) % 1, speed: 14, dir: k ? -1 : 1 });
+    }
+    metroLineMesh.count = sn; metroLineMesh.instanceMatrix.needsUpdate = true;
+    metroStMesh.count = stn; metroStMesh.instanceMatrix.needsUpdate = true;
+    metroTrainMesh.count = metroData.length;
+    dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+  }
+  function updateMetro(dt) {
+    if (!metroData.length) return;
+    const d = Math.min(dt || 0.016, 0.1);
+    for (let i = 0; i < metroData.length; i++) {
+      const m = metroData[i];
+      m.phase += (m.speed * d) / m.len * m.dir;
+      if (m.phase > 1) { m.phase = 1; m.dir = -1; } else if (m.phase < 0) { m.phase = 0; m.dir = 1; }
+      const x = m.ax + (m.bx - m.ax) * m.phase, z = m.az + (m.bz - m.az) * m.phase;
+      const yaw = Math.atan2(m.bx - m.ax, m.bz - m.az) + (m.dir < 0 ? Math.PI : 0);
+      dummy.position.set(x, 1.05, z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      metroTrainMesh.setMatrixAt(i, dummy.matrix);
+    }
+    metroTrainMesh.instanceMatrix.needsUpdate = true;
+    dummy.rotation.set(0, 0, 0);
+  }
+
   // ---------------- 区域解锁（v2.3）：已解锁边界立黄色界桩；扩地工具模式高亮可解锁地块 ----------------
   const FENCE_CAP = 1100, EXPAND_CAP = 110;
   const fenceMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 4.4, 0.45).translate(0, 2.2, 0), new THREE.MeshStandardMaterial({ color: 0xffd24d, emissive: 0xffa800, emissiveIntensity: 0.75, roughness: 0.45 }), FENCE_CAP);
@@ -3838,14 +3921,20 @@ export function createView(container) {
   }
 
   function updateEnv(s, dt) {
+    const dte = Math.min(dt || 0.016, 0.1);
     // v2.2：近裁剪面随镜头距离自适应——拉远时抬高 near，深度缓冲精度提升几十倍，
     // 否则 4000 单位宽的大地图在远景俯瞰时，地面与水面（y=-0.85）会在深度上打架出现一条条横向条纹
     {
       const camD = camera.position.distanceTo(controls.target);
       const wantNear = clamp(camD * 0.035, 1, 220);
       if (Math.abs(wantNear - camera.near) > wantNear * 0.08) { camera.near = wantNear; camera.updateProjectionMatrix(); }
-      // v2.3：树木远景 LOD——镜头拉远到 1500 外换低模替身
-      setTreeLod(camD > 1500);
+      // v2.3：树木远景 LOD——镜头拉远到 1500 外换低模替身（v2.4：低画质预设下 900 就切换，更省性能）
+      setTreeLod(camD > (lowFx ? 900 : 1500));
+    }
+    // v2.4 洪水：事件期间水面平滑抬升，沿岸低洼格被淹
+    {
+      const targetY = -0.85 + (s.floodLvl || 0) * 0.62;
+      if (Math.abs(water.position.y - targetY) > 0.004) water.position.y += (targetY - water.position.y) * Math.min(1, dte * 0.9);
     }
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
@@ -4208,7 +4297,9 @@ export function createView(container) {
   let hwGpuName = '';
   let hwLevel = 'high';
   let autoIdx = 0; // 自动模式下当前处于 AUTO_LADDER 的第几档（0 = 硬件对应最高档）
+  let lowFx = false; // v2.4：低画质预设标记（更激进的行人 / 树木 LOD）
   function applyPreset(key) {
+    lowFx = key === 'low';
     const p = PERF_PRESETS[key] || PERF_PRESETS.medium;
     effPreset = key;
     curPR = p.pr;
@@ -4284,7 +4375,7 @@ export function createView(container) {
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, capturePhoto, warmup,
     syncBusRoutes, setBusDraft,
-    refreshTerrain, syncFerries, syncUnlock, thumbnail,
+    refreshTerrain, syncFerries, syncMetro, updateMetro, setOneWayHighlight, syncUnlock, thumbnail,
     get perf() { return perfLevel; },
     get effPerf() { return effPreset; },
     get hw() { return { gpu: hwGpuName, level: hwLevel, autoIdx }; },

@@ -1,4 +1,4 @@
-import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ROAD_INFO, clamp, isOneWayType, isGroundType } from './config.js';
+import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ROAD_INFO, clamp, isOneWayType, isGroundType, IND_SPECS } from './config.js';
 import { computeCap } from './city.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -39,6 +39,30 @@ export function oneWayDirOf(s, x, z) {
   return [1, 0];
 }
 
+// v2.4：地铁走廊——每条地铁线沿线 ±3 格内的道路格记录经过的线路数（多线换乘路段减流更多）
+function metroCorridor(s) {
+  const routes = s.metroRoutes || [];
+  if (!routes.length) return null;
+  const map = new Map();
+  for (const r of routes) {
+    if (!r || !r.a || !r.b) continue;
+    const x0 = Math.min(r.a.x, r.b.x) - 3, x1 = Math.max(r.a.x, r.b.x) + 3;
+    const z0 = Math.min(r.a.z, r.b.z) - 3, z1 = Math.max(r.a.z, r.b.z) + 3;
+    const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z;
+    const l2 = dx * dx + dz * dz || 1;
+    for (let z = Math.max(0, z0); z <= Math.min(N - 1, z1); z++) {
+      for (let x = Math.max(0, x0); x <= Math.min(N - 1, x1); x++) {
+        const t = clamp(((x - r.a.x) * dx + (z - r.a.z) * dz) / l2, 0, 1);
+        const px = r.a.x + dx * t, pz = r.a.z + dz * t;
+        if (Math.hypot(x - px, z - pz) > 3.2) continue;
+        const i = z * N + x;
+        map.set(i, (map.get(i) || 0) + 1);
+      }
+    }
+  }
+  return map;
+}
+
 // 由饱和度算拥堵度 0..1
 export function jamOfLoad(load, rush = 1) {
   return smooth(JAM_LO, JAM_HI, load * rush);
@@ -55,8 +79,12 @@ export function updateTraffic(s) {
     const b = bs[k];
     if (!b.powered || !b.watered) continue;
     const cap = computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
-    // 住宅按居民出行、商业/工业按岗位通勤折算日出行量
-    const trips = b.type === ZONE_R ? cap * 0.9 : b.type === ZONE_C ? cap * 1.1 : cap * 0.85;
+    // 住宅按居民出行、商业/办公按岗位通勤、工业按产业类型折算日出行量
+    let trips;
+    if (b.type === ZONE_R) trips = cap * 0.9;
+    else if (b.type === ZONE_C) trips = cap * 1.1;
+    else if (b.type === ZONE_O) trips = cap * 1.05;
+    else trips = cap * 0.85 * ((IND_SPECS[b.spec || 0] || IND_SPECS[0]).prod);
     if (trips <= 0) continue;
     let cnt = 0;
     for (const [dx, dz] of DIRS) {
@@ -109,6 +137,7 @@ export function updateTraffic(s) {
     if (!any) break;
   }
   let jamSum = 0, cnt = 0, maxLoad = 0;
+  const metroMap = metroCorridor(s);
   for (let i = 0; i < n; i++) {
     const t = R[i];
     if (!t) { s.traffic[i] = 0; continue; }
@@ -119,6 +148,8 @@ export function updateTraffic(s) {
     // v1.8：公交线路把沿线出行转到公交（每条线路 −4%，最多 −16%）；随机事件（暴雪 / 大型活动）整体放大或缩小车流
     const nRoute = s.busRoutes ? s.busRoutes.length : 0;
     if (nRoute) load *= 1 - Math.min(0.16, 0.04 * nRoute);
+    // v2.4：地铁沿线分流——每条地铁线 −10%，最多 −30%
+    if (metroMap) { const mc = metroMap.get(i); if (mc) load *= 1 - Math.min(0.30, 0.10 * mc); }
     if (s.trafficMul && s.trafficMul !== 1) load *= s.trafficMul;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
@@ -130,4 +161,18 @@ export function updateTraffic(s) {
   s.trafficMax = maxLoad;
   s.trafficVersion = (s.trafficVersion || 0) + 1;
   return s.congestion;
+}
+
+// v2.4：当前最拥堵的道路格（交通管理工具「定位最堵路口」用）
+export function worstJamCell(s) {
+  if (!s.traffic) return null;
+  let best = -1, bi = -1;
+  const R = s.roads;
+  for (let i = 0; i < s.traffic.length; i++) {
+    if (!R[i]) continue;
+    const v = s.traffic[i];
+    if (v > best) { best = v; bi = i; }
+  }
+  if (bi < 0 || best <= 0.3) return null;
+  return { x: bi % N, z: (bi / N) | 0, load: best, jam: jamOfLoad(best, rushFactor(s)) };
 }
