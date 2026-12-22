@@ -1,31 +1,102 @@
 import * as THREE from 'three';
-import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, PLANT_KINDS, zoneCode, ECO, codeType } from './core/config.js';
+import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
 import { simStep, advanceDays } from './core/sim.js';
-import { saveLocal, loadLocal, hasLocal, exportFile, applyData } from './core/save.js';
+import { rushFactor } from './core/traffic.js';
+import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize } from './core/save.js';
+import { createAudio } from './core/audio.js';
 import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
 
+let state = createState();
+let tool = 'none';
+let lastEventShown = -1;
+const audio = createAudio();
 const view = createView(document.getElementById('viewport'));
+
+// ---------- 画质 / 音效偏好（记忆在浏览器本地） ----------
+const readPref = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (_) { return d; } };
+const writePref = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+let mutedPref = readPref('skylines-mute', '0') === '1';
+audio.setMuted(mutedPref);
+
 const hud = createHud({
   onTax: (k, d) => {
     state.taxes[k] = clamp(state.taxes[k] + d, 0, ECO.maxTax);
     hud.update(state, tool);
   },
+  onDataView: (mode) => { view.setDataView(mode); },
+  onQuality: (q) => {
+    writePref('skylines-perf', q);
+    view.applyPerf(q);
+    const names = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
+    hud.toast(`画质预设：${names[q] || q}`, 1500);
+  },
+  onMute: () => {
+    mutedPref = !audio.muted;
+    audio.setMuted(mutedPref);
+    writePref('skylines-mute', mutedPref ? '1' : '0');
+    return mutedPref;
+  },
+  onPhoto: () => savePhoto(),
+  onUndo: () => undo(),
+  onReport: () => { hud.renderReport(state); hud.showReport(); },
 });
 const canvas = view.renderer.domElement;
 
-let state = createState();
-let tool = 'none';
-let lastEventShown = -1;
+// 初始化画质与静音按钮
+{
+  const qs = document.getElementById('quality');
+  const savedPerf = readPref('skylines-perf', 'auto');
+  if (qs) qs.value = savedPerf;
+  view.applyPerf(savedPerf);
+  const mb = document.getElementById('btn-mute');
+  if (mb) mb.textContent = mutedPref ? '🔇' : '🔊';
+}
+
+// 首次用户手势后启动音频（浏览器的自动播放策略）
+let audioStarted = false;
+function startAudioOnce() {
+  if (audioStarted) return;
+  audioStarted = true;
+  audio.resume();
+  audio.setMuted(mutedPref);
+}
+window.addEventListener('pointerdown', startAudioOnce, { capture: true });
+window.addEventListener('keydown', startAudioOnce, { capture: true });
+
 // 调试入口：控制台可用 __skylines.state 查看/修改游戏状态
 window.__skylines = {
-  get state() { return state; }, view, advanceDays: (n) => advanceDays(state, n),
+  get state() { return state; }, view, audio, advanceDays: (n) => advanceDays(state, n),
   buildRoad: (x, z, t = 1) => buildRoad(state, x, z, t),
   zoneAt: (x, z, t, d = 0) => zoneAt(state, x, z, zoneCode(t, d)),
   placePlant: (x, z, spec) => placePlant(state, x, z, spec),
   bulldozeAt: (x, z) => bulldozeAt(state, x, z),
+  undo, savePhoto, setPhotoMode, applyPerf: (q) => view.applyPerf(q),
+  setDataView: (m) => { view.setDataView(m); hud.setDataViewActive(m); }, renderReport: () => { hud.renderReport(state); hud.showReport(); },
 };
+
+// ---------- 撤销栈 ----------
+const undoStack = [];
+function pushUndo() {
+  try {
+    undoStack.push(JSON.stringify(serialize(state)));
+    if (undoStack.length > 25) undoStack.shift();
+  } catch (_) {}
+}
+function undo() {
+  if (!undoStack.length) { hud.toast('没有可撤销的操作'); return; }
+  const snap = undoStack.pop();
+  try {
+    applyData(state, JSON.parse(snap));
+    view.resetCars();
+    lastEventShown = -1;
+    hud.toast('已撤销上一步');
+    hud.update(state, tool);
+  } catch (e) {
+    hud.toast('撤销失败');
+  }
+}
 
 // 各工具的二级选项（道路等级 / 密度 / 设施种类）
 const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1' };
@@ -34,6 +105,8 @@ const dens = { 1: 0, 2: 0, 3: 0 }; // 住宅/商业/工业各自选中的密度
 let painting = false;
 let lastPaintKey = '';
 let lastPaintCell = null;
+let boxStart = null, boxCur = null; // Shift+拖动 框选
+const BOX_TOOLS = new Set(['zone1', 'zone2', 'zone3', 'bulldoze']);
 
 // 鼠标快速拖动时事件会跳格，用 Bresenham 补齐中间经过的格子
 function paintLine(from, to) {
@@ -61,6 +134,13 @@ function paintLine(from, to) {
   }
 }
 
+function applyRect(a, b) {
+  const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]);
+  const z0 = Math.min(a[1], b[1]), z1 = Math.max(a[1], b[1]);
+  if ((x1 - x0 + 1) * (z1 - z0 + 1) > 1600) { hud.toast('框选范围太大（最多 40×40 格）'); return; }
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) applyToolAt(x, z);
+}
+
 const TOOL_COLOR = {
   none: null,
   road: 0xf4f4f4,
@@ -74,17 +154,18 @@ const TOOL_COLOR = {
 };
 const isPlantTool = (t) => t === 'power' || t === 'water' || t === 'service';
 
-const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫' };
+const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌' };
+const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉' };
 const fmtMoney = (v) => (v >= 10000 ? `¥${+(v / 10000).toFixed(1)}万` : `¥${v}`);
 
 // ---------- 二级选项栏 ----------
 function subItems() {
   const items = [];
   if (tool === 'road') {
-    for (const k of [1, 2, 3, 4]) {
+    for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
       const r = ROAD_INFO[k];
-      const ic = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉' }[k];
-      items.push({ key: k, icon: ic, label: r.name, sub: `¥${r.cost}`, active: opt.road === k });
+      const sub = `¥${r.cost} · ${r.lanes}车道${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : ''}`;
+      items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k });
     }
   } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3') {
     const t = Number(tool.slice(4));
@@ -101,7 +182,8 @@ function subItems() {
     for (const sp of specs) {
       const def = PLANT_SPECS[sp];
       const capTxt = def.kind === 'power' ? `${def.cap}MW` : def.kind === 'water' || def.kind === 'sewage' ? `${def.cap}m³` : def.kind === 'garbage' ? `${def.cap}吨` : `覆盖${def.radius}格`;
-      items.push({ key: sp, icon: SERVICE_ICON[def.kind] || def.icon, label: def.name, sub: `${fmtMoney(def.cost)} · ${capTxt}`, active: opt[tool] === sp });
+      const lock = (def.minPop || 0) > (state.maxPop || 0) ? ` · 人口${def.minPop}解锁` : '';
+      items.push({ key: sp, icon: SERVICE_ICON[def.kind] || def.icon, label: def.name + (lock ? ' 🔒' : ''), sub: `${fmtMoney(def.cost)} · ${capTxt}${lock}`, active: opt[tool] === sp });
     }
   }
   return items;
@@ -123,6 +205,7 @@ function refreshSubbar() {
 function setTool(t) {
   tool = t;
   lastPaintKey = '';
+  boxStart = null; boxCur = null;
   // 视角工具下允许左键拖动旋转镜头；选中建造工具时左键留给建造
   view.controls.mouseButtons.LEFT = t === 'none' ? THREE.MOUSE.ROTATE : null;
   hud.update(state, tool);
@@ -132,6 +215,7 @@ view.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
 
 function currentRoadType() { return opt.road; }
 
+let lastBuildSound = 0;
 function applyToolAt(x, z) {
   let err = null;
   if (tool === 'road') err = buildRoad(state, x, z, currentRoadType());
@@ -143,6 +227,34 @@ function applyToolAt(x, z) {
   else if (tool === 'water') err = placePlant(state, x, z, opt.water);
   else if (tool === 'service') err = placePlant(state, x, z, opt.service);
   if (err) hud.toast(err);
+  else if (tool !== 'bulldoze' && tool !== 'none') {
+    const now = performance.now();
+    if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
+  }
+}
+
+// ---------- 照片模式 ----------
+let photoMode = false;
+function setPhotoMode(v) {
+  photoMode = !!v;
+  document.body.classList.toggle('photo', photoMode);
+  if (photoMode) hud.toast('照片模式：按 Enter 导出 2× 高清 PNG，按 P 退出', 2400);
+  else hud.toast('已退出照片模式', 1400);
+}
+function savePhoto() {
+  try {
+    const url = view.capturePhoto(2);
+    if (!url) { hud.toast('截图失败'); return; }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `skylines-day${Math.round(state.day || 0)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    hud.toast('已导出高清截图（2× 分辨率）', 2200);
+  } catch (e) {
+    hud.toast('截图失败');
+  }
 }
 
 // ---------- 鼠标交互 ----------
@@ -152,6 +264,14 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || tool === 'none') return;
   const cell = view.pickCell(e.clientX, e.clientY);
   if (!cell) return;
+  // Shift + 拖动：区划/推土机框选
+  if (e.shiftKey && BOX_TOOLS.has(tool)) {
+    boxStart = cell; boxCur = cell;
+    painting = false;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    return;
+  }
+  pushUndo();
   painting = !isPlantTool(tool); // 厂站/设施只单击放置一座，不随拖动连建
   lastPaintKey = cell[0] + ',' + cell[1];
   lastPaintCell = cell;
@@ -162,6 +282,7 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointermove', (e) => {
   const cell = view.pickCell(e.clientX, e.clientY);
   view.setHover(cell, TOOL_COLOR[tool]);
+  if (boxStart) { if (cell) boxCur = cell; return; }
   if (!painting || !cell) return;
   const key = cell[0] + ',' + cell[1];
   if (key === lastPaintKey) return;
@@ -171,7 +292,14 @@ canvas.addEventListener('pointermove', (e) => {
   lastPaintCell = cell;
 });
 
-function endPaint() { painting = false; lastPaintKey = ''; lastPaintCell = null; }
+function endPaint() {
+  if (boxStart && boxCur) {
+    pushUndo();
+    applyRect(boxStart, boxCur);
+  }
+  boxStart = null; boxCur = null;
+  painting = false; lastPaintKey = ''; lastPaintCell = null;
+}
 canvas.addEventListener('pointerup', endPaint);
 canvas.addEventListener('pointercancel', endPaint);
 window.addEventListener('pointerup', endPaint);
@@ -201,6 +329,7 @@ document.getElementById('btn-save').addEventListener('click', (e) => {
 });
 document.getElementById('btn-load').addEventListener('click', (e) => {
   if (loadLocal(state)) {
+    pushUndo();
     view.resetCars();
     lastEventShown = -1;
     hud.toast('已读取存档');
@@ -222,6 +351,7 @@ fileInput.addEventListener('change', async () => {
   if (!f) return;
   try {
     const text = await f.text();
+    pushUndo();
     applyData(state, JSON.parse(text));
     view.resetCars();
     lastEventShown = -1;
@@ -235,6 +365,7 @@ fileInput.addEventListener('change', async () => {
 document.getElementById('btn-new').addEventListener('click', (e) => {
   e.currentTarget.blur();
   if (!window.confirm('确定要重新开始吗？当前进度不会自动保留（建议先导出）。')) return;
+  pushUndo();
   state = createState();
   view.resetCars();
   lastEventShown = -1;
@@ -246,15 +377,22 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   keys.add(e.code);
-  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  if (e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); }
+  else if (e.code === 'Space') { e.preventDefault(); togglePause(); }
   else if (e.code === 'KeyR') setTool('road');
   else if (e.code === 'KeyB' || e.code === 'KeyX') setTool('bulldoze');
   else if (e.code === 'Digit1') setTool('zone1');
   else if (e.code === 'Digit2') setTool('zone2');
   else if (e.code === 'Digit3') setTool('zone3');
-  else if (e.code === 'Escape') setTool('none');
+  else if (e.code === 'KeyP') setPhotoMode(!photoMode);
+  else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
+  else if (e.code === 'Escape') {
+    if (hud.isReportOpen()) hud.hideReport();
+    else if (photoMode) setPhotoMode(false);
+    else setTool('none');
+  }
   else if (e.code === 'KeyT') { state.day += 15; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -283,6 +421,21 @@ function updateCameraPan(dt) {
   t.x = nx; t.z = nz;
 }
 
+// ---------- 环境音 ----------
+function currentAmbience() {
+  const dayF0 = state.day + (state._dayAcc || 0);
+  const frac = (((dayF0 / 120) + 0.375) % 1 + 1) % 1;
+  const hour = frac * 24;
+  const elev = Math.sin(((hour - 6) / 12) * Math.PI);
+  const dayF = clamp((elev + 0.05) / 0.25, 0, 1);
+  const dd = ((dayF0 % 15) + 15) % 15;
+  const rainF = clamp((dd - 10.0) / 0.8, 0, 1) * (1 - clamp((dd - 13.6) / 0.8, 0, 1));
+  const rush = rushFactor(state);
+  const popF = Math.min(1, (state.pop || 0) / 1500);
+  const cong = Math.min(1, (state.congestionBase || 0) * rush);
+  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1) };
+}
+
 // ---------- 启动时自动读取本地存档 ----------
 if (hasLocal() && loadLocal(state)) {
   setTimeout(() => hud.toast('已载入上次的进度'), 400);
@@ -290,7 +443,7 @@ if (hasLocal() && loadLocal(state)) {
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
-let hudAcc = 0, autoAcc = 0;
+let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 
 function frame() {
   requestAnimationFrame(frame);
@@ -320,6 +473,8 @@ function frame() {
 
   hudAcc += dt;
   if (hudAcc >= 0.15) { hudAcc = 0; hud.update(state, tool); }
+  ambAcc += dt;
+  if (ambAcc >= 1.0) { ambAcc = 0; if (audioStarted) audio.setAmbience(currentAmbience()); }
   autoAcc += dt;
   if (autoAcc >= 15) { autoAcc = 0; saveLocal(state); }
 }

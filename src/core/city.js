@@ -1,12 +1,12 @@
 import {
   N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp,
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell,
-  ROAD_INFO, DENS_INFO, codeType, codeDens, ECO,
+  ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
 } from './config.js';
 import { updateTraffic } from './traffic.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-const COV_KINDS = ['garbage', 'fire', 'health', 'edu'];
+const COV_KINDS = ['garbage', 'fire', 'health', 'edu', 'police', 'park', 'bus'];
 const NET_KINDS = ['power', 'water', 'sewage'];
 
 export function createState() {
@@ -35,6 +35,10 @@ export function createState() {
     traffic: new Float32Array(N * N), // 每条道路的流量饱和度（每日由 core/traffic.js 重算）
     congestion: 0,
     congestionBase: 0,
+    maxPop: 0,          // 历史最高人口（设施解锁 / 里程碑用）
+    milestones: [],     // 已达成的里程碑编号
+    ledger: [],         // 财政月报（最近 12 个月）
+    budget: null,       // 当月收支明细
     dirtyRoads: true,
     dirtyZones: true,
     dirtyBuildings: true,
@@ -47,7 +51,7 @@ const roadType = (s, x, z) => (inBounds(x, z) ? s.roads[idx(x, z)] : 0);
 // 任何道路（含高架）：供电网/车流用
 export function hasRoad(s, x, z) { return roadType(s, x, z) > 0; }
 // 地面道路（双车道/单行道/六车道）：建筑只能贴着这种路，行人只走这种路
-export function hasGroundRoad(s, x, z) { const t = roadType(s, x, z); return t >= 1 && t <= 3; }
+export function hasGroundRoad(s, x, z) { return isGroundType(roadType(s, x, z)); }
 
 export function adjacentToRoad(s, x, z) {
   return hasGroundRoad(s, x - 1, z) || hasGroundRoad(s, x + 1, z) || hasGroundRoad(s, x, z - 1) || hasGroundRoad(s, x, z + 1);
@@ -87,23 +91,27 @@ export function rebuildBGrid(s) {
   }
 }
 
-// 修路 / 改路：type = 1 双车道, 2 单行道, 3 六车道, 4 高架桥。返回 null 表示成功
+// 修路 / 改路 / 升级：type 见 config.ROAD_INFO（1..10）。返回 null 表示成功
 export function buildRoad(s, x, z, type = 1) {
   if (!inBounds(x, z)) return '越界';
   if (!ROAD_INFO[type]) type = 1;
   const i = idx(x, z);
-  const cost = ROAD_INFO[type].cost;
   const cur = s.roads[i];
   if (cur === type) return null;
-  if (type === 4) {
-    // 高架桥：可以跨河、跨河岸，但不能重叠在现有道路/建筑/设施上
-    if (cur) return '这里已有道路，高架桥不能重叠（可先拆除）';
+  const elevNew = isElevType(type), elevCur = isElevType(cur);
+  if (elevNew) {
+    // 高架桥：可以跨河、跨河岸，但不能叠在地面道路/建筑/设施上（高架之间可升级）
+    if (cur && !elevCur) return '这里已有地面道路，高架桥不能重叠（可先拆除）';
     if (s.uGrid[i] >= 0) return '这里有设施，不能架高架桥';
     if (s.bGrid[i] >= 0) return '这里有建筑，不能架高架桥';
   } else {
+    if (elevCur) return '这里已是高架桥，不能直接改成地面道路（可先拆除）';
     if (isBankCell(x, z)) return '河岸和河面上不能修路（改用高架桥可跨河）';
     if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
   }
+  // 同类道路之间直接改建只补差价（升级 / 降级）
+  let cost = ROAD_INFO[type].cost;
+  if (cur && elevCur === elevNew) cost = Math.max(0, cost - ROAD_INFO[cur].cost);
   if (s.money < cost) return '资金不足';
   s.money -= cost;
   s.roads[i] = type;
@@ -191,6 +199,7 @@ export function placePlant(s, x, z, spec) {
   if (s.uGrid[i] >= 0) return '这里已经有设施了';
   if (!adjacentToRoad(s, x, z)) return '必须紧挨地面道路建造';
   if (def.needRiver && !nearRiver(x, z)) return `${def.name}必须建在河边（离河面 3 格以内）`;
+  if ((def.minPop || 0) > (s.maxPop || 0)) return `${def.name}需要人口达到 ${def.minPop} 才解锁`;
   if (s.money < def.cost) return '资金不足';
   s.money -= def.cost;
   removeBuildingAt(s, i);
@@ -308,7 +317,7 @@ export function computeStats(s) {
   }
   let resCap = 0, cJobs = 0, iJobs = 0;
   let powered = 0, watered = 0, sewered = 0, garbaged = 0;
-  let coveredFire = 0, coveredHealth = 0, coveredEdu = 0;
+  let coveredFire = 0, coveredHealth = 0, coveredEdu = 0, coveredPolice = 0, coveredPark = 0, coveredBus = 0;
   let pCum = 0, wCum = 0, sCum = 0, gCum = 0;
   const reach = (b, netKind) => {
     for (const [dx, dz] of DIRS) {
@@ -331,6 +340,9 @@ export function computeStats(s) {
     b.covFire = reach(b, 'fire');
     b.covHealth = reach(b, 'health');
     b.covEdu = reach(b, 'edu');
+    b.covPolice = reach(b, 'police');
+    b.covPark = reach(b, 'park');
+    b.covBus = reach(b, 'bus');
     if (okP) powered++;
     if (okW) watered++;
     if (okS) sewered++;
@@ -338,6 +350,9 @@ export function computeStats(s) {
     if (b.covFire) coveredFire++;
     if (b.covHealth) coveredHealth++;
     if (b.covEdu) coveredEdu++;
+    if (b.covPolice) coveredPolice++;
+    if (b.covPark) coveredPark++;
+    if (b.covBus) coveredBus++;
     if (okP && okW) {
       const cap = computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
       if (b.type === ZONE_R) resCap += cap;
@@ -350,7 +365,8 @@ export function computeStats(s) {
     powerCap: caps.power, waterCap: caps.water, sewageCap: caps.sewage, garbageCap: caps.garbage,
     powerDemand: Math.round(pDem), waterDemand: Math.round(wDem), sewageDemand: Math.round(sDem), garbageDemand: Math.round(gDem),
     powerUsed: Math.round(pCum), waterUsed: Math.round(wCum), sewageUsed: Math.round(sCum), garbageUsed: Math.round(gCum),
-    powered, watered, sewered, garbaged, coveredFire, coveredHealth, coveredEdu, total: bs.length,
+    powered, watered, sewered, garbaged, coveredFire, coveredHealth, coveredEdu,
+    coveredPolice, coveredPark, coveredBus, total: bs.length,
   };
   // 道路或建筑变化后立刻重算交通流量，界面和路面颜色不用等到第二天
   updateTraffic(s);

@@ -392,12 +392,123 @@ function makeUniversity() { // edu2 大学
   return done(parts);
 }
 
+// -------- 治安 --------
+function makePoliceStation() { // police1 派出所
+  const parts = [pad(0x8f9296)];
+  parts.push(...block(3.6, 3.4, 3.4, 0.2, -0.6, 0xdfe4e8, 0x2f5f9e, 0x3b6ea8, { bands: 2 }));
+  parts.push(box(3.9, 0.42, 3.7, 0.2, 3.75, -0.6, 0x2457a6));
+  parts.push(box(1.3, 0.44, 0.14, 0.2, 3.05, 1.14, 0x1f4fa0));
+  parts.push(cyl(0.34, 0.34, 0.14, 16, 0.2, 4.05, 1.1, 0x2b62c4));
+  // 车库
+  parts.push(...block(1.9, 2.0, 2.2, 2.75, 2.2, 0xc9ced3, 0x5c646c, 0x33404d, { door: false }));
+  // 警车
+  parts.push(box(1.05, 0.5, 1.9, -2.45, 0.72, 2.3, 0xf0f2f4));
+  parts.push(box(1.09, 0.28, 0.8, -2.45, 0.7, 2.3, 0x2457a6));
+  parts.push(box(0.46, 0.14, 0.22, -2.45, 1.14, 2.3, 0x2a63c8));
+  // 旗杆
+  parts.push(cyl(0.05, 0.05, 3.1, 6, -3.1, 1.8, -2.7, 0xb9c0c7));
+  parts.push(box(0.85, 0.5, 0.05, -2.68, 2.95, -2.7, 0xc8322e));
+  return done(parts);
+}
+function makePoliceHQ() { // police2 警察总局
+  const parts = [pad(0x898d92)];
+  parts.push(...block(4.6, 6.2, 4.0, 0, -0.2, 0xd8dee4, 0x2d5da3, 0x3a72b5, { bands: 4 }));
+  parts.push(box(5.0, 0.5, 4.4, 0, 0.25 + 6.2 + 0.3, -0.2, 0x2457a6));
+  parts.push(box(2.4, 1.0, 0.16, 0, 5.9, 1.85, 0x1f4fa0));
+  parts.push(box(1.7, 0.62, 0.15, 0, 5.9, 1.95, 0xd9e2ee));
+  parts.push(cyl(0.06, 0.08, 2.2, 6, 1.5, 7.6, -1.4, 0xaab3bc));
+  parts.push(...block(1.7, 2.3, 2.8, -3.0, 1.5, 0xc6ccd2, 0x5c646c, 0x33404d, { door: false }));
+  parts.push(...block(1.7, 2.3, 2.8, 3.0, 1.5, 0xc6ccd2, 0x5c646c, 0x33404d, { door: false }));
+  for (const [px, col] of [[-2.5, 0x2a63c8], [0.3, 0x2a63c8], [2.7, 0xc8322e]]) {
+    parts.push(box(0.98, 0.5, 1.85, px, 0.74, 3.05, 0xf0f2f4));
+    parts.push(box(0.44, 0.14, 0.22, px, 1.13, 3.05, col));
+  }
+  return done(parts);
+}
+
+// -------- 公园 --------
+function makeParkSmall() { // park1 社区公园
+  const parts = [box(7.4, 0.22, 7.4, 0, 0.11, 0, 0x5f9455)];
+  parts.push(box(1.1, 0.09, 7.0, 0, 0.27, 0, 0xcfc6b2));
+  parts.push(box(7.0, 0.09, 1.1, 0, 0.27, 0, 0xcfc6b2));
+  parts.push(cyl(1.0, 1.1, 0.5, 16, 0, 0.5, 0, 0xb9b3a6));
+  parts.push(cyl(0.78, 0.78, 0.1, 16, 0, 0.72, 0, 0x4fa7d8));
+  parts.push(cyl(0.12, 0.16, 0.9, 8, 0, 1.05, 0, 0xd7dde2));
+  parts.push(sphere(0.3, 0, 1.6, 0, 0xcfeaf8, 10));
+  for (const [tx, tz, col] of [[-2.5, -2.4, 0x3e7a3c], [2.4, -2.6, 0x4a8a42], [-2.6, 2.3, 0x387236], [2.6, 2.2, 0x4f9146], [-1.9, 0.7, 0x3f8040], [1.9, -0.9, 0x468a44]]) {
+    parts.push(cyl(0.12, 0.16, 1.3, 7, tx, 0.85, tz, 0x6b4f33));
+    parts.push(sphere(0.8, tx, 1.85, tz, col, 10));
+    parts.push(sphere(0.52, tx + 0.42, 2.15, tz - 0.22, col, 8));
+  }
+  for (const [bx, bz] of [[-1.5, -1.3], [1.6, 1.2]]) {
+    parts.push(box(1.2, 0.12, 0.42, bx, 0.55, bz, 0x8a5a34));
+    parts.push(box(1.2, 0.42, 0.1, bx, 0.78, bz - 0.2, 0x8a5a34));
+  }
+  parts.push(cyl(0.05, 0.07, 2.8, 6, -3.0, 1.6, 3.0, 0x3d4248));
+  parts.push(sphere(0.16, -3.0, 3.05, 3.0, 0xffe2a0, 8));
+  return done(parts);
+}
+function makeParkLarge() { // park2 中央公园
+  const parts = [box(7.4, 0.22, 7.4, 0, 0.11, 0, 0x5a9050)];
+  parts.push(cyl(3.05, 3.05, 0.09, 28, 0, 0.26, 0, 0xd2c9b5));
+  parts.push(cyl(2.45, 2.45, 0.1, 28, 0, 0.275, 0, 0x609655));
+  parts.push(cyl(1.55, 1.55, 0.14, 24, -1.4, 0.32, 1.2, 0x4a9fd4));
+  parts.push(box(3.3, 0.14, 0.5, -0.3, 0.44, 0.3, 0x9b6b3f));
+  for (const [tx, tz, col, r] of [[-2.7, -2.5, 0x35703a, 1.2], [2.6, -2.4, 0x3f7f3e, 1.1], [2.7, 2.6, 0x4a8a44, 1.2], [-2.6, 2.5, 0x35703a, 0.95], [0.4, -1.8, 0x488a46, 0.9], [0.6, 2.4, 0x3f8040, 1.0]]) {
+    parts.push(cyl(0.16 * r, 0.22 * r, 1.5 * r, 8, tx, 0.9, tz, 0x6b4f33));
+    parts.push(sphere(0.95 * r, tx, 2.0 * r, tz, col, 12));
+    parts.push(sphere(0.66 * r, tx + 0.5 * r, 2.5 * r, tz - 0.25 * r, col, 10));
+    parts.push(sphere(0.6 * r, tx - 0.45 * r, 2.4 * r, tz + 0.3 * r, col, 10));
+  }
+  // 音乐亭
+  parts.push(cyl(0.95, 0.95, 0.18, 12, 1.55, 0.45, -0.1, 0xcfc6b2));
+  for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; parts.push(cyl(0.07, 0.07, 2.2, 6, 1.55 + Math.cos(a) * 0.8, 1.6, -0.1 + Math.sin(a) * 0.8, 0xeae6dc)); }
+  parts.push(cyl(1.15, 0.2, 0.8, 12, 1.55, 3.05, -0.1, 0x8a3b2f));
+  // 喷泉
+  parts.push(cyl(0.6, 0.68, 0.4, 14, 0, 0.5, 0, 0xbfb9ac));
+  parts.push(cyl(0.46, 0.46, 0.08, 14, 0, 0.7, 0, 0x59b4e0));
+  parts.push(sphere(0.24, 0, 1.05, 0, 0xd7effc, 10));
+  return done(parts);
+}
+
+// -------- 公交 --------
+function makeBusDepot() { // bus1 公交总站
+  const parts = [pad(0x8c8f92)];
+  parts.push(...block(2.2, 2.1, 2.4, -2.3, -1.9, 0xe8eaec, 0x3f8a4a, 0x3a72b5, { bands: 1 }));
+  parts.push(box(5.2, 0.22, 3.2, 0.9, 3.25, -1.7, 0x3f8a4a));
+  for (const [px, pz] of [[-1.3, -3.0], [3.1, -3.0], [-1.3, -0.4], [3.1, -0.4]]) parts.push(cyl(0.1, 0.1, 3.05, 8, px, 1.78, pz, 0xcfd4d8));
+  for (const bz of [0.7, 2.5]) {
+    parts.push(box(1.85, 1.45, 1.15, 0.7, 1.02, bz, 0x3f9a55));
+    parts.push(box(1.89, 0.42, 1.19, 0.7, 1.3, bz, 0xdfeaf2));
+    parts.push(box(1.89, 0.3, 1.19, 0.7, 0.6, bz, 0xf1c93c));
+  }
+  parts.push(cyl(0.06, 0.06, 2.4, 6, 3.0, 1.45, 2.7, 0x9aa2a9));
+  parts.push(box(0.9, 0.5, 0.08, 3.0, 2.5, 2.7, 0x2f7fd6));
+  return done(parts);
+}
+function makeBusHub() { // bus2 公交枢纽
+  const parts = [pad(0x878a8d)];
+  parts.push(...block(4.2, 4.4, 3.2, -0.5, -1.5, 0xe4e8ec, 0x2f7fd6, 0x3a72b5, { bands: 3 }));
+  parts.push(box(4.6, 0.4, 3.6, -0.5, 4.85, -1.5, 0x2f7fd6));
+  parts.push(box(5.8, 0.2, 2.3, 0.5, 3.05, 2.4, 0xd8dde2));
+  for (const px of [-1.9, 0.5, 3.0]) parts.push(cyl(0.09, 0.09, 2.85, 8, px, 1.67, 2.4, 0xbfc6cc));
+  for (const [bx, col] of [[-1.3, 0x3f9a55], [0.8, 0x2f7fd6], [2.9, 0x3f9a55]]) {
+    parts.push(box(1.7, 1.5, 1.25, bx, 1.05, 3.05, col));
+    parts.push(box(1.74, 0.42, 1.29, bx, 1.34, 3.05, 0xdfeaf2));
+    parts.push(box(1.74, 0.3, 1.29, bx, 0.62, 3.05, 0xf1c93c));
+  }
+  return done(parts);
+}
+
 const BUILDERS = {
   power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
   water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],
   sewage1: [makeSewageSmall, 3.2], sewage2: [makeSewageLarge, 4.4],
   garbage1: [makeGarbageTransfer, 3.4], garbage2: [makeGarbageIncinerator, 8.2],
   fire1: [makeFireStation, 7.8],
+  police1: [makePoliceStation, 5.0], police2: [makePoliceHQ, 8.8],
+  park1: [makeParkSmall, 4.6], park2: [makeParkLarge, 5.6],
+  bus1: [makeBusDepot, 4.4], bus2: [makeBusHub, 5.8],
   health1: [makeClinic, 4.4], health2: [makeHospital, 9.2],
   edu1: [makePrimarySchool, 3.8], edu2: [makeUniversity, 10.2],
 };

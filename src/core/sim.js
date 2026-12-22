@@ -1,4 +1,4 @@
-import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS } from './config.js';
+import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 
@@ -37,6 +37,8 @@ function onDay(s) {
   if (s.pop < 0.05) s.pop = 0;
   s.jobsFilled += (workTarget - s.jobsFilled) * 0.1;
   if (s.jobsFilled < 0.05) s.jobsFilled = 0;
+  s.maxPop = Math.max(s.maxPop || 0, s.pop);
+  checkMilestones(s);
 
   // RCI 需求：岗位多于劳动力 → 住宅需求高；空置多 → 住宅需求低；人口多 → 商业/工业需求高；加税会抑制对应需求
   const tx = s.taxes;
@@ -52,6 +54,8 @@ function onDay(s) {
   growBuildings(s);
   levelUpBuildings(s);
   fireRisk(s);
+  crimeRisk(s);
+  utilityRisk(s);
   // 交通：按最新建筑分布重算每条路的流量与拥堵
   updateTraffic(s);
   const cong = Math.min(1.2, (s.congestionBase || 0) * rushFactor(s));
@@ -66,6 +70,7 @@ function onDay(s) {
     - unserved * 30
     + ratio(st.sewered) * 6 + ratio(st.garbaged) * 6
     + ratio(st.coveredFire) * 3 + ratio(st.coveredHealth) * 7 + ratio(st.coveredEdu) * 5
+    + ratio(st.coveredPolice) * 4 + ratio(st.coveredPark) * 5 + ratio(st.coveredBus) * 4
     - (avgTax - ECO.baseTax) * 2.2
     - cong * 9;
   s.happiness = Math.round(clamp(hap, 0, 100));
@@ -150,23 +155,76 @@ function fireRisk(s) {
   }
 }
 
+// 里程碑：人口达到阈值 → 发奖励 + 弹提示
+function checkMilestones(s) {
+  if (!s.milestones) s.milestones = [];
+  for (let i = 0; i < MILESTONES.length; i++) {
+    if (s.milestones.includes(i)) continue;
+    const m = MILESTONES[i];
+    if ((s.maxPop || 0) >= m.pop) {
+      s.milestones.push(i);
+      s.money += m.reward;
+      s.lastEvent = { day: s.day, text: `🏆 里程碑「${m.name}」达成（人口 ${m.pop}）！奖励 ¥${m.reward.toLocaleString('zh-CN')}` };
+    }
+  }
+}
+
+// 没有治安覆盖的楼：偶尔发生盗窃案（破财 + 提示）
+function crimeRisk(s) {
+  if (!s.buildings.length) return;
+  if (Math.random() > 0.012) return;
+  for (let k = 0; k < s.buildings.length; k++) {
+    const b = s.buildings[k];
+    if (b.covPolice) continue;
+    if (Math.random() < 0.06) {
+      s.money -= 300;
+      s.lastEvent = { day: s.day, text: '🚓 一栋没有治安覆盖的建筑失窃，损失 ¥300（建派出所 / 警察总局可覆盖）' };
+      return;
+    }
+  }
+}
+
+// 垃圾 / 污水处理能力不足时的事件提示
+function utilityRisk(s) {
+  const st = s.stats;
+  if (!st) return;
+  if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5 && s.day % 30 === 15) {
+    s.lastEvent = { day: s.day, text: '🗑️ 垃圾处理能力已满，部分垃圾无人清运（加建垃圾中转站 / 焚烧厂）' };
+  } else if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5 && s.day % 30 === 5) {
+    s.lastEvent = { day: s.day, text: '🚽 污水厂满负荷，部分污水溢流（加建污水厂）' };
+  }
+}
+
 function settleMonth(s, st) {
   const tx = s.taxes, b = ECO.baseTax;
-  const income = s.pop * ECO.taxPop * (tx.r / b) + s.jobsFilled * ECO.taxJob * ((tx.c + tx.i) / 2 / b);
+  const resTax = s.pop * ECO.taxPop * (tx.r / b);
+  const comTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.c / b);
+  const indTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.i / b);
+  const income = resTax + comTax + indTax;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
-    if (t) roadUp += ROAD_INFO[t].upkeep;
+    if (t && ROAD_INFO[t]) roadUp += ROAD_INFO[t].upkeep;
   }
   let plantUp = 0;
   for (const p of (s.plants || [])) {
     const def = PLANT_SPECS[p.spec];
     if (def) plantUp += def.upkeep;
   }
-  const expense = roadUp + s.buildings.length * ECO.buildingUpkeep + plantUp;
+  const buildUp = s.buildings.length * ECO.buildingUpkeep;
+  const expense = roadUp + buildUp + plantUp;
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;
+  s.budget = {
+    day: s.day,
+    incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax),
+    expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),
+    income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
+  };
+  if (!s.ledger) s.ledger = [];
+  s.ledger.push({ day: s.day, income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop) });
+  if (s.ledger.length > 12) s.ledger.shift();
 }
 
 export function getDate(s) {

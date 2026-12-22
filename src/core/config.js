@@ -30,13 +30,25 @@ export const CAP_C = [0, 8, 18, 36];
 export const CAP_I = [0, 10, 22, 40];
 
 // 道路等级：roads 数组里存的就是这里的编号（0 = 无路）
+// kind: street 双向地面道路 / oneway 单向地面道路 / highway 单向高速 / bus 含公交专用道 / elev 高架桥
+// lanes: 车道数（仅渲染与说明用）；cap: 交通容量系数（core/traffic.js 使用）；speed: 车速系数
 export const ROAD_INFO = {
-  1: { name: '双车道', cost: 30, upkeep: 1.2, speed: 1.0, desc: '双向两车道，两侧人行道' },
-  2: { name: '单行道', cost: 24, upkeep: 1.0, speed: 1.05, desc: '单向通行，便宜、占地小' },
-  3: { name: '六车道', cost: 70, upkeep: 2.8, speed: 1.45, desc: '双向六车道大道，通行快' },
-  4: { name: '高架桥', cost: 160, upkeep: 5.0, speed: 1.7, desc: '凌空架设，可跨河、跨路' },
+  1: { name: '双车道', cost: 30, upkeep: 1.2, speed: 1.0, cap: 1.0, lanes: 2, kind: 'street', desc: '双向两车道，两侧人行道' },
+  2: { name: '单行道', cost: 24, upkeep: 1.0, speed: 1.05, cap: 1.05, lanes: 2, kind: 'oneway', desc: '两车道单向通行，便宜、占地小' },
+  3: { name: '四车道', cost: 52, upkeep: 1.9, speed: 1.2, cap: 1.45, lanes: 4, kind: 'street', desc: '双向四车道，中央双黄线' },
+  4: { name: '高架双车道', cost: 160, upkeep: 5.0, speed: 1.7, cap: 1.95, lanes: 2, kind: 'elev', desc: '两车道高架桥，可跨河、跨河岸' },
+  5: { name: '四车道单行', cost: 46, upkeep: 1.7, speed: 1.3, cap: 1.5, lanes: 4, kind: 'oneway', desc: '四车道单向，路口通行效率高' },
+  6: { name: '六车道', cost: 76, upkeep: 3.0, speed: 1.45, cap: 2.1, lanes: 6, kind: 'street', desc: '双向六车道大道，通行快' },
+  7: { name: '六车道单行', cost: 66, upkeep: 2.6, speed: 1.55, cap: 2.3, lanes: 6, kind: 'oneway', desc: '六车道单向主干道' },
+  8: { name: '高速公路', cost: 110, upkeep: 4.2, speed: 1.95, cap: 2.6, lanes: 3, kind: 'highway', desc: '三车道单向高速，带硬路肩' },
+  9: { name: '公交专用道', cost: 58, upkeep: 2.0, speed: 1.15, cap: 1.4, lanes: 4, kind: 'bus', desc: '双向四车道，外侧设公交专用道' },
+  10: { name: '高架四车道', cost: 230, upkeep: 7.0, speed: 1.8, cap: 2.4, lanes: 4, kind: 'elev', desc: '四车道高架桥，运力更大' },
 };
 export const ELEVATED_Y = 4.75; // 高架桥面离地高度
+export const isOneWayType = (t) => t === 2 || t === 5 || t === 7 || t === 8;
+export const isElevType = (t) => t === 4 || t === 10;
+export const isGroundType = (t) => t >= 1 && !!ROAD_INFO[t] && !isElevType(t);
+export const roadLanes = (t) => (ROAD_INFO[t] && ROAD_INFO[t].lanes) || 2;
 
 export const COST = {
   road: 30,
@@ -52,26 +64,43 @@ export const WATER_USE = { 1: [0, 2, 5, 9], 2: [0, 2, 5, 9], 3: [0, 4, 8, 14] };
 export const GARBAGE_USE = { 1: [0, 1, 2, 4], 2: [0, 1, 2, 4], 3: [0, 2, 4, 6] };
 
 // 各类厂站 / 服务设施：
-//  kind: power 发电 | water 自来水 | sewage 污水处理 | garbage 垃圾 | fire 消防 | health 医疗 | edu 教育
-//  cap: 处理容量（power MW / water·sewage m³ / garbage 吨）；radius: 沿路网覆盖距离（格）
+//  kind: power 发电 | water 自来水 | sewage 污水处理 | garbage 垃圾 | fire 消防 | health 医疗 | edu 教育 | police 治安 | park 公园 | bus 公交
+//  cap: 处理容量（power MW / water·sewage m³ / garbage 吨）；radius: 沿路网覆盖距离（格）；minPop: 解锁所需人口
 export const PLANT_SPECS = {
-  power1: { kind: 'power', name: '燃气电厂', cost: 25000, cap: 220, upkeep: 220, icon: '⚡', needRiver: false, radius: 0 },
-  power2: { kind: 'power', name: '燃煤电厂', cost: 70000, cap: 620, upkeep: 560, icon: '⚡', needRiver: false, radius: 0 },
-  power3: { kind: 'power', name: '核电站', cost: 280000, cap: 2600, upkeep: 1400, icon: '☢️', needRiver: false, radius: 0 },
-  water1: { kind: 'water', name: '小型水站', cost: 12000, cap: 260, upkeep: 90, icon: '💧', needRiver: true, radius: 0 },
-  water2: { kind: 'water', name: '大型水厂', cost: 38000, cap: 820, upkeep: 240, icon: '💧', needRiver: true, radius: 0 },
-  sewage1: { kind: 'sewage', name: '小型污水厂', cost: 15000, cap: 320, upkeep: 120, icon: '🚽', needRiver: true, radius: 0 },
-  sewage2: { kind: 'sewage', name: '大型污水厂', cost: 46000, cap: 980, upkeep: 300, icon: '🚽', needRiver: true, radius: 0 },
-  garbage1: { kind: 'garbage', name: '垃圾中转站', cost: 8000, cap: 140, upkeep: 60, icon: '🗑️', needRiver: false, radius: 22 },
-  garbage2: { kind: 'garbage', name: '垃圾焚烧厂', cost: 28000, cap: 520, upkeep: 190, icon: '🗑️', needRiver: false, radius: 36 },
-  fire1: { kind: 'fire', name: '消防局', cost: 12000, cap: 0, upkeep: 110, icon: '🚒', needRiver: false, radius: 26 },
-  health1: { kind: 'health', name: '社区诊所', cost: 10000, cap: 0, upkeep: 90, icon: '🏥', needRiver: false, radius: 20 },
-  health2: { kind: 'health', name: '综合医院', cost: 30000, cap: 0, upkeep: 220, icon: '🏥', needRiver: false, radius: 36 },
-  edu1: { kind: 'edu', name: '小学', cost: 10000, cap: 0, upkeep: 90, icon: '🏫', needRiver: false, radius: 20 },
-  edu2: { kind: 'edu', name: '大学', cost: 34000, cap: 0, upkeep: 240, icon: '🎓', needRiver: false, radius: 36 },
+  power1: { kind: 'power', name: '燃气电厂', cost: 25000, cap: 220, upkeep: 220, icon: '⚡', needRiver: false, radius: 0, minPop: 0 },
+  power2: { kind: 'power', name: '燃煤电厂', cost: 70000, cap: 620, upkeep: 560, icon: '⚡', needRiver: false, radius: 0, minPop: 900 },
+  power3: { kind: 'power', name: '核电站', cost: 280000, cap: 2600, upkeep: 1400, icon: '☢️', needRiver: false, radius: 0, minPop: 4000 },
+  water1: { kind: 'water', name: '小型水站', cost: 12000, cap: 260, upkeep: 90, icon: '💧', needRiver: true, radius: 0, minPop: 0 },
+  water2: { kind: 'water', name: '大型水厂', cost: 38000, cap: 820, upkeep: 240, icon: '💧', needRiver: true, radius: 0, minPop: 600 },
+  sewage1: { kind: 'sewage', name: '小型污水厂', cost: 15000, cap: 320, upkeep: 120, icon: '🚽', needRiver: true, radius: 0, minPop: 0 },
+  sewage2: { kind: 'sewage', name: '大型污水厂', cost: 46000, cap: 980, upkeep: 300, icon: '🚽', needRiver: true, radius: 0, minPop: 600 },
+  garbage1: { kind: 'garbage', name: '垃圾中转站', cost: 8000, cap: 140, upkeep: 60, icon: '🗑️', needRiver: false, radius: 22, minPop: 0 },
+  garbage2: { kind: 'garbage', name: '垃圾焚烧厂', cost: 28000, cap: 520, upkeep: 190, icon: '🗑️', needRiver: false, radius: 36, minPop: 700 },
+  fire1: { kind: 'fire', name: '消防局', cost: 12000, cap: 0, upkeep: 110, icon: '🚒', needRiver: false, radius: 26, minPop: 0 },
+  police1: { kind: 'police', name: '派出所', cost: 14000, cap: 0, upkeep: 110, icon: '🚓', needRiver: false, radius: 18, minPop: 350 },
+  police2: { kind: 'police', name: '警察总局', cost: 36000, cap: 0, upkeep: 240, icon: '🚓', needRiver: false, radius: 34, minPop: 1500 },
+  park1: { kind: 'park', name: '社区公园', cost: 6000, cap: 0, upkeep: 45, icon: '🌳', needRiver: false, radius: 14, minPop: 200 },
+  park2: { kind: 'park', name: '中央公园', cost: 22000, cap: 0, upkeep: 160, icon: '🌳', needRiver: false, radius: 28, minPop: 900 },
+  bus1: { kind: 'bus', name: '公交总站', cost: 15000, cap: 0, upkeep: 130, icon: '🚌', needRiver: false, radius: 18, minPop: 500 },
+  bus2: { kind: 'bus', name: '公交枢纽', cost: 38000, cap: 0, upkeep: 260, icon: '🚌', needRiver: false, radius: 30, minPop: 1600 },
+  health1: { kind: 'health', name: '社区诊所', cost: 10000, cap: 0, upkeep: 90, icon: '🏥', needRiver: false, radius: 20, minPop: 0 },
+  health2: { kind: 'health', name: '综合医院', cost: 30000, cap: 0, upkeep: 220, icon: '🏥', needRiver: false, radius: 36, minPop: 1100 },
+  edu1: { kind: 'edu', name: '小学', cost: 10000, cap: 0, upkeep: 90, icon: '🏫', needRiver: false, radius: 20, minPop: 300 },
+  edu2: { kind: 'edu', name: '大学', cost: 34000, cap: 0, upkeep: 240, icon: '🎓', needRiver: false, radius: 36, minPop: 1800 },
 };
-export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'health', 'edu'];
+export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu'];
 export function plantKind(spec) { return (PLANT_SPECS[spec] || PLANT_SPECS.power1).kind; }
+
+// 城市里程碑：人口达到阈值时发奖励并弹提示（设施解锁由 PLANT_SPECS.minPop 控制）
+export const MILESTONES = [
+  { pop: 150, name: '小村庄', reward: 15000 },
+  { pop: 400, name: '乡镇', reward: 25000 },
+  { pop: 900, name: '小城市', reward: 40000 },
+  { pop: 1600, name: '中型城市', reward: 60000 },
+  { pop: 2600, name: '大城市', reward: 90000 },
+  { pop: 4000, name: '大都市', reward: 140000 },
+  { pop: 6500, name: '巨型都市', reward: 220000 },
+];
 
 export const ECO = {
   roadUpkeep: 1.2,

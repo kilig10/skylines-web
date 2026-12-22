@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, DENS_INFO, PLANT_SPECS, codeType, codeDens } from '../core/config.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, DENS_INFO, PLANT_SPECS, codeType, codeDens, isOneWayType, isElevType, isGroundType } from '../core/config.js';
 import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
@@ -25,6 +25,13 @@ const MAX_PADS = 6000;
 const MAX_PLANTS = 64;
 const MAX_ICONS = 3000;
 const MAX_RAILS = N * N * 4;
+const MAX_PUD = 260;
+const MAX_STREET_TREE = 1400;
+const MAX_PARKED = 420;
+const MAX_BLINK = 800;
+const MAX_GLOW = 1400;
+const MAXBUS = 40;
+const MAX_ARROWS = N * N * 2;
 
 export function cellToWorld(x, z) {
   return [(x + 0.5) * CELL - HALF, (z + 0.5) * CELL - HALF];
@@ -394,16 +401,17 @@ export function createView(container) {
   const sun = new THREE.DirectionalLight(0xfff1dc, 3.0);
   sun.position.set(240, 430, 170);
   sun.castShadow = true;
+  // 高精度跟随阴影：阴影相机比地图小一圈、始终罩住镜头目标，4096 贴图下每像素约 15cm，远处也能看清楼影
   sun.shadow.mapSize.set(4096, 4096);
-  sun.shadow.camera.left = -430;
-  sun.shadow.camera.right = 430;
-  sun.shadow.camera.top = 430;
-  sun.shadow.camera.bottom = -430;
+  sun.shadow.camera.left = -310;
+  sun.shadow.camera.right = 310;
+  sun.shadow.camera.top = 310;
+  sun.shadow.camera.bottom = -310;
   sun.shadow.camera.near = 20;
-  sun.shadow.camera.far = 1500;
-  sun.shadow.bias = -0.00025;
-  sun.shadow.normalBias = 0.6;
-  sun.shadow.radius = 3;
+  sun.shadow.camera.far = 1400;
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.45;
+  sun.shadow.radius = 2.5;
   scene.add(sun);
   scene.add(sun.target);
   const moon = new THREE.DirectionalLight(0x8fa9dd, 0.0);
@@ -544,7 +552,7 @@ export function createView(container) {
   const arrowMesh = new THREE.InstancedMesh(
     arrowGeo,
     new THREE.MeshStandardMaterial({ map: makeArrowTexture(), transparent: true, alphaTest: 0.25, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide }),
-    N * N
+    MAX_ARROWS
   );
   arrowMesh.frustumCulled = false;
   arrowMesh.count = 0;
@@ -1002,6 +1010,163 @@ export function createView(container) {
   rainLines.renderOrder = 6;
   scene.add(rainLines);
 
+  // ---------------- 雨天水洼 / 彩虹 ----------------
+  const puddleMat = new THREE.MeshStandardMaterial({ color: 0x18222c, roughness: 0.04, metalness: 0.35, transparent: true, opacity: 0, envMapIntensity: 1.05, depthWrite: false });
+  injectSsrMask(puddleMat, 0.96);
+  const puddleMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 18).rotateX(-Math.PI / 2), puddleMat, MAX_PUD);
+  puddleMesh.frustumCulled = false; puddleMesh.count = 0; puddleMesh.renderOrder = 3;
+  scene.add(puddleMesh);
+
+  const rainbow = (() => {
+    // 半圆彩虹：7 条同心弧带
+    const cols = [0xff3b30, 0xff9500, 0xffe600, 0x4cd964, 0x34aadc, 0x5856d6, 0xaf52de];
+    const R0 = 125, W = 3.0;
+    const pos = [], col = [];
+    for (let b = 0; b < 7; b++) {
+      const r0 = R0 + b * W, r1 = r0 + W * 0.96;
+      const c = new THREE.Color(cols[b]);
+      for (let i = 0; i < 64; i++) {
+        const a0 = (i / 64) * Math.PI, a1 = ((i + 1) / 64) * Math.PI;
+        const p = (r, a) => [Math.cos(a) * r, Math.sin(a) * r, 0];
+        const q = [p(r0, a0), p(r1, a0), p(r1, a1), p(r0, a1)];
+        for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(q[k][0], q[k][1], 0); col.push(c.r, c.g, c.b); }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }));
+    m.frustumCulled = false; m.visible = false; m.renderOrder = 1;
+    scene.add(m);
+    return m;
+  })();
+  let rainbowF = 0;
+
+  // ---------------- 街景元素：行道树 / 路边停车 ----------------
+  const streetTreeGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.CylinderGeometry(0.09, 0.14, 2.4, 6).translate(0, 1.2, 0), 0x5a4334),
+      paintGeo(new THREE.CylinderGeometry(0.06, 0.08, 0.9, 5).rotateZ(0.5).translate(0.25, 2.5, 0), 0x5a4334),
+      paintGeo(new THREE.IcosahedronGeometry(1.05, 1).scale(1.0, 1.08, 1.0).translate(0, 3.3, 0), 0x3f7a3c),
+      paintGeo(new THREE.IcosahedronGeometry(0.8, 1).translate(0.62, 3.75, 0.2), 0x4a8a44),
+      paintGeo(new THREE.IcosahedronGeometry(0.78, 1).translate(-0.55, 3.6, -0.25), 0x376f35),
+      paintGeo(new THREE.IcosahedronGeometry(0.66, 1).translate(0.1, 4.15, -0.3), 0x4f9049),
+    ];
+    return mergeGeometries(parts, false);
+  })();
+  const streetTree = new THREE.InstancedMesh(streetTreeGeo, treeMat, MAX_STREET_TREE);
+  streetTree.castShadow = true; streetTree.receiveShadow = true; streetTree.frustumCulled = false; streetTree.count = 0;
+  scene.add(streetTree);
+
+  const parkedGeo = (() => {
+    const body = paintGeo(new THREE.BoxGeometry(1.72, 0.56, 4.0).translate(0, 0.62, 0), 0xffffff);
+    const cabin = paintGeo(new THREE.BoxGeometry(1.5, 0.48, 1.95).translate(0, 1.12, -0.1), 0x1a2530);
+    const roof = paintGeo(new THREE.BoxGeometry(1.46, 0.08, 1.6).translate(0, 1.4, -0.1), 0xffffff);
+    const wheels = [];
+    for (const [wx, wz] of [[-0.82, 1.28], [0.82, 1.28], [-0.82, -1.28], [0.82, -1.28]]) {
+      const w = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 10); w.rotateZ(Math.PI / 2); w.translate(wx, 0.33, wz);
+      wheels.push(paintGeo(w, 0x14171a));
+    }
+    return mergeGeometries([body, cabin, roof, ...wheels], false);
+  })();
+  const parkedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.45 });
+  const parkedMesh = new THREE.InstancedMesh(parkedGeo, parkedMat, MAX_PARKED);
+  parkedMesh.castShadow = true; parkedMesh.frustumCulled = false; parkedMesh.count = 0;
+  scene.add(parkedMesh);
+
+  // ---------------- 夜景细节：楼顶航空障碍灯 + 底层商铺暖光 ----------------
+  const blinkMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a, toneMapped: false, transparent: true, opacity: 0.85 });
+  const blinkMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), blinkMat, MAX_BLINK);
+  blinkMesh.frustumCulled = false; blinkMesh.count = 0;
+  scene.add(blinkMesh);
+  const glowMat = new THREE.MeshBasicMaterial({ color: 0xffc98a, transparent: true, opacity: 0, toneMapped: false, depthWrite: false, side: THREE.DoubleSide });
+  const glowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), glowMat, MAX_GLOW);
+  glowMesh.frustumCulled = false; glowMesh.count = 0; glowMesh.renderOrder = 2;
+  scene.add(glowMesh);
+
+  // ---------------- 公交车（低地板城市巴士：车身 + 前后挡风玻璃 + 侧窗带 + 车顶空调） ----------------
+  const busBodyGeo = new THREE.BoxGeometry(2.1, 2.15, 6.4).translate(0, 1.42, 0);
+  const busDarkGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.BoxGeometry(2.14, 0.72, 5.35).translate(0, 1.92, -0.1), 0x16232f),
+      paintGeo(new THREE.BoxGeometry(1.86, 0.95, 0.08).translate(0, 1.82, 3.22), 0x16232f),
+      paintGeo(new THREE.BoxGeometry(1.86, 0.72, 0.08).translate(0, 1.98, -3.22), 0x16232f),
+      paintGeo(new THREE.BoxGeometry(2.12, 0.28, 6.42).translate(0, 0.52, 0), 0x22262b),
+      paintGeo(new THREE.BoxGeometry(1.4, 0.22, 2.0).translate(0, 2.6, -0.5), 0xcfd4d9),
+      // 前后保险杠
+      paintGeo(new THREE.BoxGeometry(2.14, 0.22, 0.16).translate(0, 0.5, 3.22), 0x1b1e22),
+      paintGeo(new THREE.BoxGeometry(2.14, 0.22, 0.16).translate(0, 0.5, -3.22), 0x1b1e22),
+    ];
+    for (const [wx, wz] of [[-1.0, 2.05], [1.0, 2.05], [-1.0, -2.05], [1.0, -2.05]]) {
+      const w = new THREE.CylinderGeometry(0.44, 0.44, 0.28, 12); w.rotateZ(Math.PI / 2); w.translate(wx, 0.44, wz);
+      parts.push(paintGeo(w, 0x111316));
+    }
+    return mergeGeometries(parts, false);
+  })();
+  const busMesh = new THREE.InstancedMesh(busBodyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.35, envMapIntensity: 1.1 }), MAXBUS);
+  const busDarkMesh = new THREE.InstancedMesh(busDarkGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.4 }), MAXBUS);
+  for (const m of [busMesh, busDarkMesh]) { m.castShadow = true; m.frustumCulled = false; m.count = 0; scene.add(m); }
+  const BUS_COLORS = [0x2c7d4e, 0x2a5f9e, 0xb8892a, 0x2c7d4e, 0x2a5f9e, 0x8a3b3b];
+
+  // ---------------- 数据视图叠加层（离屏 canvas → 覆盖在地面上的热力色块） ----------------
+  const dvCanvas = document.createElement('canvas'); dvCanvas.width = N; dvCanvas.height = N;
+  const dvCtx = dvCanvas.getContext('2d');
+  const dvTex = new THREE.CanvasTexture(dvCanvas);
+  dvTex.minFilter = THREE.LinearFilter; dvTex.magFilter = THREE.LinearFilter; dvTex.generateMipmaps = false;
+  const dvMat = new THREE.MeshBasicMaterial({ map: dvTex, transparent: true, opacity: 0.62, depthWrite: false, toneMapped: false, fog: false });
+  const dvMesh = new THREE.Mesh(new THREE.PlaneGeometry(WORLD, WORLD).rotateX(-Math.PI / 2), dvMat);
+  dvMesh.position.y = 6.2; dvMesh.visible = false; dvMesh.renderOrder = 3; dvMesh.frustumCulled = false;
+  scene.add(dvMesh);
+  let dataViewMode = 'none';
+  let dvAcc = 0;
+  function setDataView(mode) { dataViewMode = mode || 'none'; dvMesh.visible = dataViewMode !== 'none'; dvAcc = 1; }
+  function updateDataView(s, dt) {
+    if (dataViewMode === 'none') return;
+    dvAcc += dt || 0;
+    if (dvAcc < 0.4) return;
+    dvAcc = 0;
+    const img = dvCtx.createImageData(N, N);
+    const px = img.data;
+    const net = s._net;
+    const covKey = { fire: 'covFire', health: 'covHealth', edu: 'covEdu', police: 'covPolice', park: 'covPark', bus: 'covBus', garbage: 'garbage' };
+    for (let z = 0; z < N; z++) {
+      for (let x = 0; x < N; x++) {
+        const i = idx(x, z);
+        let r = 0, g = 0, b = 0, a = 0;
+        if (dataViewMode === 'traffic') {
+          if (s.roads[i]) {
+            const j = jamOfLoad((s.traffic && s.traffic[i]) || 0, rushCur);
+            r = 40 + 215 * j; g = 210 - 150 * j; b = 60 - 40 * j; a = 235;
+          }
+        } else if (dataViewMode === 'power' || dataViewMode === 'water' || dataViewMode === 'sewage') {
+          if (s.roads[i]) {
+            const ok = net && net[dataViewMode] && net[dataViewMode][i];
+            r = ok ? 60 : 230; g = ok ? 220 : 70; b = ok ? 110 : 60; a = 220;
+          }
+        } else if (dataViewMode === 'land') {
+          let v = 0.15;
+          if (net) { if (net.park && net.park[i]) v += 0.3; if (net.bus && net.bus[i]) v += 0.25; if (net.edu && net.edu[i]) v += 0.1; }
+          const code = s.zones[i];
+          if (code) { const t = codeType(code); v += t === 2 ? 0.2 : t === 1 ? 0.1 : -0.15; }
+          r = 60 + 190 * Math.max(0, Math.min(1, v)); g = 60 + 170 * Math.max(0, Math.min(1, v)); b = 40 + 80 * Math.max(0, Math.min(1, v)); a = 210;
+        } else {
+          if (s.roads[i]) {
+            const ok = net && net[dataViewMode] && net[dataViewMode][i];
+            r = ok ? 60 : 235; g = ok ? 215 : 90; b = ok ? 120 : 60; a = 225;
+          } else if (s.bGrid[i] >= 0) {
+            const bd = s.buildings[s.bGrid[i]];
+            const ok = bd && bd[covKey[dataViewMode]];
+            r = ok ? 60 : 235; g = ok ? 215 : 90; b = ok ? 120 : 60; a = 170;
+          } else if (s.zones[i]) { r = 120; g = 130; b = 150; a = 80; }
+        }
+        const o = (z * N + x) * 4;
+        px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = a;
+      }
+    }
+    dvCtx.putImageData(img, 0, 0);
+    dvTex.needsUpdate = true;
+  }
+
   // ---------------- 后期处理：SSAO → 泛光 → 色调映射输出 → 调色暗角 → SMAA ----------------
   const RT_W = Math.max(1, Math.floor(container.clientWidth * DPR));
   const RT_H = Math.max(1, Math.floor(container.clientHeight * DPR));
@@ -1100,14 +1265,15 @@ export function createView(container) {
   // ---------------- 道路同步 ----------------
   function syncRoads(s) {
     const R = s.roads;
-    const isGround = (x, z) => inBounds(x, z) && R[idx(x, z)] >= 1 && R[idx(x, z)] <= 3;
-    const isElev = (x, z) => inBounds(x, z) && R[idx(x, z)] === 4;
+    const isGround = (x, z) => inBounds(x, z) && isGroundType(R[idx(x, z)]);
+    const isElev = (x, z) => inBounds(x, z) && isElevType(R[idx(x, z)]);
     const isAny = (x, z) => inBounds(x, z) && R[idx(x, z)] > 0;
     dummy.rotation.set(0, 0, 0);
     carCells = [];
     pedCells = [];
     let nRoad = 0, wn = 0, mn = 0, yn = 0, zn = 0, an = 0, ln = 0;
     let dn = 0, rn = 0, pn = 0, sn = 0;
+    let pdn = 0, stn = 0, pkn = 0;
     roadCellsOrder.length = 0; roadBase.length = 0;
     deckCellsOrder.length = 0; deckBase.length = 0;
     sigList.length = 0; sigGrid.fill(-1);
@@ -1120,7 +1286,7 @@ export function createView(container) {
         const t = R[i];
         if (!t) continue;
         carCells.push(i);
-        if (t === 4) { elevCells.push([x, z]); continue; }
+        if (isElevType(t)) { elevCells.push([x, z]); continue; }
         pedCells.push(i);
         const [wx, wz] = cellToWorld(x, z);
 
@@ -1149,56 +1315,85 @@ export function createView(container) {
           walkMesh.setMatrixAt(wn++, dummy.matrix);
         }
 
-        // 标线
+        // 标线：按 10 种 CS2 风格道路分别铺装
         const horiz = (w || e) && !(up || dn2);
         const vert = (up || dn2) && !(w || e);
         const straight = horiz || vert;
         if (straight) {
           const alongX = horiz;
           const y0 = 0.318;
+          const solid = (mesh, isY, lat, thick = 0.13) => {
+            if (!isY && mn >= MAX_MARKS) return; if (isY && yn >= MAX_MARKS) return;
+            if (alongX) { dummy.position.set(wx, y0, wz + lat); dummy.scale.set(CELL * 0.96, 1, thick); }
+            else { dummy.position.set(wx + lat, y0, wz); dummy.scale.set(thick, 1, CELL * 0.96); }
+            dummy.updateMatrix();
+            if (isY) yellowMarkMesh.setMatrixAt(yn++, dummy.matrix); else markMesh.setMatrixAt(mn++, dummy.matrix);
+          };
+          const dash = (lat, thick = 0.11) => {
+            if (mn >= MAX_MARKS) return;
+            for (const o of [-2.0, 2.0]) {
+              if (alongX) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, thick); }
+              else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(thick, 1, 1.7); }
+              dummy.updateMatrix();
+              markMesh.setMatrixAt(mn++, dummy.matrix);
+            }
+          };
+          const doubleYellow = () => { solid(yellowMarkMesh, true, -0.17); solid(yellowMarkMesh, true, 0.17); };
           if (t === 1) {
-            // 双车道：黄色中心虚线（每格两段）
+            // 双车道：黄色中心虚线 + 白色边线
             for (const o of [-2.0, 2.0]) {
               if (alongX) { dummy.position.set(wx + o, y0, wz); dummy.scale.set(1.8, 1, 0.16); }
               else { dummy.position.set(wx, y0, wz + o); dummy.scale.set(0.16, 1, 1.8); }
               dummy.updateMatrix();
               yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
             }
+            solid(markMesh, false, -3.3, 0.1); solid(markMesh, false, 3.3, 0.1);
           } else if (t === 2) {
-            // 单行道：两侧白色边线
-            for (const lr of [-3.3, 3.3]) {
-              if (alongX) { dummy.position.set(wx, y0, wz + lr); dummy.scale.set(CELL * 0.96, 1, 0.12); }
-              else { dummy.position.set(wx + lr, y0, wz); dummy.scale.set(0.12, 1, CELL * 0.96); }
-              dummy.updateMatrix();
-              markMesh.setMatrixAt(mn++, dummy.matrix);
-            }
+            // 单行双车道：两侧白色边线
+            solid(markMesh, false, -3.3, 0.12); solid(markMesh, false, 3.3, 0.12);
           } else if (t === 3) {
-            // 六车道：双黄实线 + 4 条白色虚线（每线两段）
-            for (const off of [-0.17, 0.17]) {
-              if (alongX) { dummy.position.set(wx, y0, wz + off); dummy.scale.set(CELL * 0.96, 1, 0.13); }
-              else { dummy.position.set(wx + off, y0, wz); dummy.scale.set(0.13, 1, CELL * 0.96); }
-              dummy.updateMatrix();
-              yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
-            }
-            for (const lat of [-2.65, -1.35, 1.35, 2.65]) {
-              for (const o of [-2.0, 2.0]) {
-                if (alongX) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, 0.11); }
-                else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(0.11, 1, 1.7); }
-                dummy.updateMatrix();
-                markMesh.setMatrixAt(mn++, dummy.matrix);
-              }
-            }
+            // 四车道双向：双黄实线 + 两条白色虚线
+            doubleYellow();
+            dash(-2.05); dash(2.05);
+          } else if (t === 5) {
+            // 四车道单行：白色边线 + 三条白虚线
+            solid(markMesh, false, -3.35, 0.12); solid(markMesh, false, 3.35, 0.12);
+            dash(-1.75); dash(0); dash(1.75);
+          } else if (t === 6) {
+            // 六车道双向：双黄实线 + 四条白色虚线
+            doubleYellow();
+            for (const lat of [-2.65, -1.35, 1.35, 2.65]) dash(lat);
+          } else if (t === 7) {
+            // 六车道单行：白色边线 + 四条白虚线
+            solid(markMesh, false, -3.4, 0.12); solid(markMesh, false, 3.4, 0.12);
+            for (const lat of [-2.05, -0.7, 0.7, 2.05]) dash(lat, 0.1);
+          } else if (t === 8) {
+            // 高速公路：白色实线边缘 + 两条白虚线
+            solid(markMesh, false, -3.45, 0.16); solid(markMesh, false, 3.45, 0.16);
+            dash(-1.2, 0.12); dash(1.2, 0.12);
+          } else if (t === 9) {
+            // 公交专用道：双黄实线 + 白虚线 + 黄色公交道分隔粗线
+            doubleYellow();
+            dash(-2.1); dash(2.1);
+            solid(yellowMarkMesh, true, -3.35, 0.2); solid(yellowMarkMesh, true, 3.35, 0.2);
           }
         }
-        // 单行道箭头（不要求直行，每个单行格都画）
-        if (t === 2 && an < N * N) {
+        // 单行道箭头（多车道单行道每条车道一个）
+        if (isOneWayType(t) && t !== 8) {
           const d = oneWayDir(s, x, z);
-          dummy.position.set(wx, 0.325, wz);
-          dummy.rotation.set(0, Math.atan2(-d[0], -d[1]), 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          arrowMesh.setMatrixAt(an++, dummy.matrix);
-          dummy.rotation.set(0, 0, 0);
+          const lanes = ROAD_INFO[t] ? ROAD_INFO[t].lanes : 2;
+          const rots = Math.atan2(-d[0], -d[1]);
+          const rl = [-d[1], d[0]]; // 行车方向右侧
+          const offs = lanes >= 6 ? [-2.05, 0, 2.05] : lanes >= 4 ? [-1.75, 1.75] : [0];
+          for (const lat of offs) {
+            if (an >= MAX_ARROWS) break;
+            dummy.position.set(wx + rl[0] * lat, 0.325, wz + rl[1] * lat);
+            dummy.rotation.set(0, rots, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            arrowMesh.setMatrixAt(an++, dummy.matrix);
+            dummy.rotation.set(0, 0, 0);
+          }
         }
 
         // 路口斑马线
@@ -1244,6 +1439,57 @@ export function createView(container) {
           }
         }
 
+        // 街景：行道树 / 路边停车 / 雨天水洼（按格子哈希稳定生成）
+        if (straight && hashRnd(i, 89) < 0.52 && stn < MAX_STREET_TREE) {
+          const tSide = sides.find((sd) => sd[2]);
+          if (tSide) {
+            const [dx, dz] = tSide;
+            const off = hashRnd(i, 97) < 0.5 ? -1.95 : 1.95;
+            const px = dx !== 0 ? wx + dx * (CELL / 2 - 0.8) : wx + off;
+            const pz = dz !== 0 ? wz + dz * (CELL / 2 - 0.8) : wz + off;
+            dummy.position.set(px, 0.42, pz);
+            dummy.rotation.set(0, hashRnd(i, 101) * 6.28, 0);
+            const sc = 0.82 + hashRnd(i, 109) * 0.35;
+            dummy.scale.set(sc, sc, sc);
+            dummy.updateMatrix();
+            streetTree.setMatrixAt(stn, dummy.matrix);
+            streetTree.setColorAt(stn, tmpColor.setScalar(0.82 + hashRnd(i, 113) * 0.3));
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            stn++;
+          }
+        }
+        if (straight && ROAD_INFO[t] && ROAD_INFO[t].lanes >= 2 && hashRnd(i, 73) < 0.2 && pkn < MAX_PARKED) {
+          const pkSide = sides.find((sd) => sd[2]);
+          const along = (hashRnd(i, 131) - 0.5) * 3;
+          if (pkSide) {
+            const [dx, dz] = pkSide;
+            const px = dx !== 0 ? wx + dx * 2.9 : wx + along;
+            const pz = dz !== 0 ? wz + dz * 2.9 : wz + along;
+            dummy.position.set(px, 0.3, pz);
+            dummy.rotation.set(0, horiz ? (hashRnd(i, 137) < 0.5 ? 0 : Math.PI) : Math.PI / 2, 0);
+            dummy.scale.set(0.94, 0.94, 0.94);
+            dummy.updateMatrix();
+            parkedMesh.setMatrixAt(pkn, dummy.matrix);
+            parkedMesh.setColorAt(pkn, tmpColor.setHex(CAR_COLORS[(hashRnd(i, 139) * CAR_COLORS.length) | 0]));
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            pkn++;
+          }
+        }
+        if (hashRnd(i, 61) < 0.3 && pdn < MAX_PUD) {
+          const px = wx + (hashRnd(i, 67) - 0.5) * 2.6;
+          const pz = wz + (hashRnd(i, 71) - 0.5) * 2.6;
+          const s1 = 0.9 + hashRnd(i, 79) * 1.5;
+          dummy.position.set(px, 0.35, pz);
+          dummy.rotation.set(0, hashRnd(i, 83) * 6.28, 0);
+          dummy.scale.set(s1, 1, s1 * (0.55 + hashRnd(i, 87) * 0.4));
+          dummy.updateMatrix();
+          puddleMesh.setMatrixAt(pdn++, dummy.matrix);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+        }
+
         // 红绿灯：三岔及以上的地面路口立一根信号灯（灯头朝路口中心）
         const armCount = (w ? 1 : 0) + (e ? 1 : 0) + (up ? 1 : 0) + (dn2 ? 1 : 0);
         if (armCount >= 3 && sn < MAX_SIG) {
@@ -1269,8 +1515,10 @@ export function createView(container) {
       const w = isElev(x - 1, z), e = isElev(x + 1, z), up = isElev(x, z - 1), dn2 = isElev(x, z + 1);
       const straightEW = (w || e) && !(up || dn2);
       const straightNS = (up || dn2) && !(w || e);
-      const hx = straightEW ? CELL / 2 + 0.35 : straightNS ? 3.5 : CELL / 2 + 0.45;
-      const hz = straightNS ? CELL / 2 + 0.35 : straightEW ? 3.5 : CELL / 2 + 0.45;
+      const tE = R[idx(x, z)];
+      const hw = tE === 10 ? 4.6 : 3.5;
+      const hx = straightEW ? CELL / 2 + 0.35 : straightNS ? hw : CELL / 2 + 0.45;
+      const hz = straightNS ? CELL / 2 + 0.35 : straightEW ? hw : CELL / 2 + 0.45;
 
       // 桥面
       dummy.position.set(wx, ELEVATED_Y - 0.275, wz);
@@ -1297,12 +1545,12 @@ export function createView(container) {
       dummy.updateMatrix();
       pierMesh.setMatrixAt(pn++, dummy.matrix);
       dummy.position.set(wx, colTop + 0.25, wz);
-      if (straightNS) dummy.scale.set(6.4, 0.5, 1.5);
-      else dummy.scale.set(1.5, 0.5, 6.4);
+      if (straightNS) dummy.scale.set(hw * 1.85, 0.5, 1.5);
+      else dummy.scale.set(1.5, 0.5, hw * 1.85);
       dummy.updateMatrix();
       pierMesh.setMatrixAt(pn++, dummy.matrix);
 
-      // 桥面标线：双黄中线 + 两侧白色虚线
+      // 桥面标线：双黄中线 + 白色车道线（宽 4.6m 的四车道高架画两条虚线）
       if (straightEW || straightNS) {
         const y0 = ELEVATED_Y + 0.015;
         for (const off of [-0.17, 0.17]) {
@@ -1311,10 +1559,19 @@ export function createView(container) {
           dummy.updateMatrix();
           yellowMarkMesh.setMatrixAt(yn++, dummy.matrix);
         }
-        for (const lat of [-2.3, 2.3]) {
-          for (const o of [-2.0, 2.0]) {
-            if (straightEW) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, 0.11); }
-            else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(0.11, 1, 1.7); }
+        if (tE === 10) {
+          for (const lat of [-2.05, 2.05]) {
+            for (const o of [-2.0, 2.0]) {
+              if (straightEW) { dummy.position.set(wx + o, y0, wz + lat); dummy.scale.set(1.7, 1, 0.11); }
+              else { dummy.position.set(wx + lat, y0, wz + o); dummy.scale.set(0.11, 1, 1.7); }
+              dummy.updateMatrix();
+              markMesh.setMatrixAt(mn++, dummy.matrix);
+            }
+          }
+        } else {
+          for (const lat of [-3.05, 3.05]) {
+            if (straightEW) { dummy.position.set(wx, y0, wz + lat); dummy.scale.set(CELL * 0.96, 1, 0.1); }
+            else { dummy.position.set(wx + lat, y0, wz); dummy.scale.set(0.1, 1, CELL * 0.96); }
             dummy.updateMatrix();
             markMesh.setMatrixAt(mn++, dummy.matrix);
           }
@@ -1337,6 +1594,11 @@ export function createView(container) {
     lampHead.count = ln; lampHead.instanceMatrix.needsUpdate = true;
     sigPole.count = sn; sigPole.instanceMatrix.needsUpdate = true;
     for (const m of [sigR, sigY, sigG]) { m.count = sn; m.instanceMatrix.needsUpdate = true; }
+    puddleMesh.count = pdn; puddleMesh.instanceMatrix.needsUpdate = true;
+    streetTree.count = stn; streetTree.instanceMatrix.needsUpdate = true;
+    if (streetTree.instanceColor) streetTree.instanceColor.needsUpdate = true;
+    parkedMesh.count = pkn; parkedMesh.instanceMatrix.needsUpdate = true;
+    if (parkedMesh.instanceColor) parkedMesh.instanceColor.needsUpdate = true;
     updateSignals();
     trafficSig = ''; // 强制下一帧重刷路面色
   }
@@ -1397,7 +1659,7 @@ export function createView(container) {
     dummy.rotation.set(0, 0, 0);
     for (const e of entries) e.n = 0;
     bTops.length = 0;
-    let padN = 0;
+    let padN = 0, blinkN = 0, glowN = 0;
     const bs = s.buildings;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
@@ -1422,6 +1684,28 @@ export function createView(container) {
       if (entry.roof) entry.roof.setMatrixAt(entry.n, dummy.matrix);
       entry.n++;
       bTops[k] = entry.h * scale + 2.2;
+      // 夜景：高层楼顶红色航空障碍灯 + 商业楼底层暖光橱窗
+      if (b.type !== 3 && (b.level >= 3 || (dens === 3 && b.level >= 2)) && blinkN < MAX_BLINK) {
+        dummy.position.set(cx + jx, entry.h * scale + 2.7, cz + jz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        blinkMesh.setMatrixAt(blinkN++, dummy.matrix);
+      }
+      if (b.type === 2 && glowN + 2 <= MAX_GLOW) {
+        const gw = entry.w * 0.74 * scale, gh = 1.15, gd = 0.12;
+        for (const sgn of [1, -1]) {
+          dummy.position.set(cx + jx, 1.78, cz + jz);
+          dummy.rotation.set(0, rot, 0);
+          dummy.scale.set(gw, gh, gd);
+          dummy.updateMatrix();
+          dummy.translateZ(sgn * ((entry.d * scale) / 2 + 0.07));
+          dummy.updateMatrix();
+          glowMesh.setMatrixAt(glowN++, dummy.matrix);
+        }
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+      }
       if (padN < MAX_PADS) {
         dummy.position.set(cx + jx, 0.03, cz + jz);
         dummy.scale.set((entry.w + 1.1) * scale, 1, (entry.d + 1.1) * scale);
@@ -1448,7 +1732,10 @@ export function createView(container) {
     }
     padMesh.count = padN;
     padMesh.instanceMatrix.needsUpdate = true;
+    blinkMesh.count = blinkN; blinkMesh.instanceMatrix.needsUpdate = true;
+    glowMesh.count = glowN; glowMesh.instanceMatrix.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
   }
 
   // ---------------- 公共设施摆放 ----------------
@@ -1468,7 +1755,7 @@ export function createView(container) {
       } else {
         for (const [dx, dz] of PLANT_DIRS) {
           const nx = p.x + dx, nz = p.z + dz;
-          if (inBounds(nx, nz) && s.roads[idx(nx, nz)] > 0 && s.roads[idx(nx, nz)] < 4) { fx = dx; fz = dz; break; }
+          if (inBounds(nx, nz) && isGroundType(s.roads[idx(nx, nz)])) { fx = dx; fz = dz; break; }
         }
       }
       dummy.position.set(cx, 0, cz);
@@ -1566,7 +1853,7 @@ export function createView(container) {
   }
 
   // ---------------- 车辆 ----------------
-  const isGroundT = (t) => t >= 1 && t <= 3;
+  const isGroundT = (t) => isGroundType(t);
   function oneWayDir(s, x, z) {
     // 单行道方向：横向优先向东，否则向南（保证整条直路箭头一致）
     const has = (dx, dz) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] > 0;
@@ -1578,12 +1865,12 @@ export function createView(container) {
     if (!inBounds(nx, nz)) return false;
     const t = s.roads[idx(nx, nz)];
     if (t === 0) return false;
-    if (t === 2) { const d = oneWayDir(s, nx, nz); if (d[0] !== dx || d[1] !== dz) return false; }
+    if (isOneWayType(t)) { const d = oneWayDir(s, nx, nz); if (d[0] !== dx || d[1] !== dz) return false; }
     return true;
   }
-  function carY(s, x, z) { return s.roads[idx(x, z)] === 4 ? ELEVATED_Y : 0.3; }
+  function carY(s, x, z) { return isElevType(s.roads[idx(x, z)]) ? ELEVATED_Y : 0.3; }
 
-  function spawnCar(s) {
+  function spawnCar(s, bus) {
     if (!carCells.length) return null;
     // 流量越大的路段越容易刷出车（多抽几个候选，取流量最大的）
     let ci = carCells[(Math.random() * carCells.length) | 0];
@@ -1598,12 +1885,20 @@ export function createView(container) {
     const x = ci % N, z = (ci / N) | 0;
     const curT = s.roads[ci];
     let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => canEnter(s, x + dx, z + dz, dx, dz));
-    if (curT === 2) {
+    if (isOneWayType(curT)) {
       const d = oneWayDir(s, x, z);
       dirs = dirs.filter(([dx, dz]) => dx === d[0] && dz === d[1]);
     }
     if (!dirs.length) return null;
     const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
+    if (bus) {
+      return {
+        fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
+        v: 0.42 + Math.random() * 0.1,
+        color: BUS_COLORS[(Math.random() * BUS_COLORS.length) | 0],
+        sx: 1, sl: 1, sh: 1, bus: true,
+      };
+    }
     return {
       fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
       v: 0.5 + Math.random() * 0.45,
@@ -1620,13 +1915,44 @@ export function createView(container) {
     const byDemand = Math.floor(people * (0.35 + 0.35 * rushCur));
     const byRoad = Math.floor(s.roadCount * 1.1);
     const target = Math.max(0, Math.min(MAXCARS, byDemand, byRoad));
+    // 公交车：建了公交总站/枢纽才会出现，数量随设施增加；先算车位数再刷小汽车
+    let busTarget = 0;
+    for (const p of (s.plants || [])) {
+      const sp = PLANT_SPECS[p.spec];
+      if (sp && sp.kind === 'bus') busTarget += sp.radius >= 25 ? 8 : 4;
+    }
+    busTarget = Math.min(MAXBUS, busTarget, target);
+    const carTarget = Math.max(0, target - busTarget);
+    let nBus = 0;
+    for (let k = 0; k < cars.length; k++) if (cars[k].bus) nBus++;
     let guard = 0;
-    while (cars.length < target && guard++ < 50) {
+    while (cars.length - nBus < carTarget && cars.length < MAXCARS && guard++ < 50) {
       const c = spawnCar(s);
       if (!c) break;
       cars.push(c);
     }
-    if (cars.length > target) cars.length = target;
+    let guard2 = 0;
+    while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 20) {
+      const c = spawnCar(s, true);
+      if (!c) break;
+      cars.push(c); nBus++;
+    }
+    // 超员裁剪：优先裁小汽车，不足再裁公交
+    let over = cars.length - target;
+    if (over > 0) {
+      for (let k = cars.length - 1; k >= 0 && over > 0; k--) {
+        if (!cars[k].bus) { cars.splice(k, 1); over--; }
+      }
+      for (let k = cars.length - 1; k >= 0 && over > 0; k--) {
+        if (cars[k].bus) { cars.splice(k, 1); over--; nBus--; }
+      }
+    }
+    if (nBus > busTarget) {
+      let del = nBus - busTarget;
+      for (let k = cars.length - 1; k >= 0 && del > 0; k--) {
+        if (cars[k].bus) { cars.splice(k, 1); del--; }
+      }
+    }
   }
 
   function pickNext(car, s) {
@@ -1635,7 +1961,7 @@ export function createView(container) {
     const curT = s.roads[idx(tx, tz)];
     if (curT === 0) return null;
     const pdx = tx - fx, pdz = tz - fz;
-    const forced = curT === 2 ? oneWayDir(s, tx, tz) : null;
+    const forced = isOneWayType(curT) ? oneWayDir(s, tx, tz) : null;
     const opts = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nx = tx + dx, nz = tz + dz;
@@ -1704,21 +2030,39 @@ export function createView(container) {
     const ctr = controls.target;
     const headOn = Math.max(lampFCur, wetCur * 0.85);
     const near = [];
+    let nCar = 0, nBus = 0;
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
       const [ax, az] = cellToWorld(c.fx, c.fz);
       const [bx, bz] = cellToWorld(c.tx, c.tz);
       const ya = carY(s, c.fx, c.fz), yb = carY(s, c.tx, c.tz);
-      const pxw = ax + (bx - ax) * c.t, pzw = az + (bz - az) * c.t, pyw = ya + (yb - ya) * c.t;
+      const hdx = bx - ax, hdz = bz - az;
+      const hl = Math.hypot(hdx, hdz) || 1;
+      const fi = idx(c.fx, c.fz);
+      const rt = ROAD_INFO[s.roads[fi]];
+      // 靠右行驶：按车道数把车横向偏移到右侧车道上
+      const lo = c.bus ? 1.0 : (rt && rt.lanes >= 4 && !isOneWayType(s.roads[fi]) ? 1.05 : (rt && rt.lanes >= 6 ? 1.6 : 0.82));
+      const pxw = ax + hdx * c.t + (-hdz / hl) * lo, pzw = az + hdz * c.t + (hdx / hl) * lo, pyw = ya + (yb - ya) * c.t;
       dummy.position.set(pxw, pyw, pzw);
-      dummy.rotation.set(0, Math.atan2(bx - ax, bz - az), 0);
+      dummy.rotation.set(0, Math.atan2(hdx, hdz), 0);
+      if (c.bus) {
+        if (nBus < MAXBUS) {
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          busMesh.setMatrixAt(nBus, dummy.matrix);
+          busDarkMesh.setMatrixAt(nBus, dummy.matrix);
+          busMesh.setColorAt(nBus, tmpColor.setHex(c.color));
+          nBus++;
+        }
+        continue;
+      }
       dummy.scale.set(c.sx, c.sh, c.sl);
       dummy.updateMatrix();
-      carMesh.setMatrixAt(k, dummy.matrix);
-      carDarkMesh.setMatrixAt(k, dummy.matrix);
-      carHeadMesh.setMatrixAt(k, dummy.matrix);
-      carTailMesh.setMatrixAt(k, dummy.matrix);
-      carMesh.setColorAt(k, tmpColor.setHex(c.color));
+      carMesh.setMatrixAt(nCar, dummy.matrix);
+      carDarkMesh.setMatrixAt(nCar, dummy.matrix);
+      carHeadMesh.setMatrixAt(nCar, dummy.matrix);
+      carTailMesh.setMatrixAt(nCar, dummy.matrix);
+      carMesh.setColorAt(nCar, tmpColor.setHex(c.color));
       if (headOn > 0.04) {
         const d2 = (pxw - ctr.x) * (pxw - ctr.x) + (pzw - ctr.z) * (pzw - ctr.z);
         if (near.length < 3 || d2 < near[near.length - 1].d2) {
@@ -1727,6 +2071,7 @@ export function createView(container) {
           if (near.length > 3) near.pop();
         }
       }
+      nCar++;
     }
     // 车灯照明：最近 3 辆车各给左右两盏聚光灯，照亮前方路面（夜间 / 雨天点亮）
     for (let i = 0; i < CAR_LIGHT_N; i++) {
@@ -1742,7 +2087,7 @@ export function createView(container) {
       sp.target.updateMatrixWorld();
       sp.intensity = headOn * 55;
     }
-    const nc = cars.length;
+    const nc = nCar;
     carMesh.count = nc;
     carDarkMesh.count = nc;
     carHeadMesh.count = nc;
@@ -1752,6 +2097,9 @@ export function createView(container) {
     carHeadMesh.instanceMatrix.needsUpdate = true;
     carTailMesh.instanceMatrix.needsUpdate = true;
     if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
+    busMesh.count = nBus; busDarkMesh.count = nBus;
+    busMesh.instanceMatrix.needsUpdate = true; busDarkMesh.instanceMatrix.needsUpdate = true;
+    if (busMesh.instanceColor) busMesh.instanceColor.needsUpdate = true;
     carHeadMat.emissiveIntensity = headOn * 3.4;
     carTailMat.emissiveIntensity = Math.max(lampFCur, wetCur * 0.6) * 2.2;
     dummy.rotation.set(0, 0, 0);
@@ -2004,6 +2352,9 @@ export function createView(container) {
     sigClock += Math.min(dt || 0.016, 0.05);
 
     sunDirV.set(Math.cos(a) * 0.88, Math.sin(a), 0.42).normalize();
+    // 高精度跟随阴影：阴影相机（±310m）始终罩住镜头注视点，按 4m 栅格对齐防抖
+    sun.target.position.set(Math.round(controls.target.x / 4) * 4, 0, Math.round(controls.target.z / 4) * 4);
+    sun.target.updateMatrixWorld();
     if (elev > -0.02) sun.position.copy(sunDirV).multiplyScalar(560).add(sun.target.position);
     sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4 * (1 - 0.74 * rainF);
     sun.color.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.32, 0, 1));
@@ -2102,6 +2453,24 @@ export function createView(container) {
     updateTrafficColors(s);
     updateSignals();
 
+    // 雨天水洼（随雨势出现）/ 彩虹（雨势渐小且有阳光时）
+    puddleMat.opacity = Math.min(0.62, smoothstep(0.1, 0.75, rainF) * 0.62);
+    puddleMesh.visible = puddleMat.opacity > 0.01;
+    const rTarget = smoothstep(0.08, 0.35, rainF) * (1 - smoothstep(0.55, 0.9, rainF)) * smoothstep(0.05, 0.28, elev) * 0.8;
+    rainbowF += (rTarget - rainbowF) * Math.min(1, (dt || 0.016) * 1.6);
+    rainbow.visible = rainbowF > 0.015;
+    if (rainbow.visible) {
+      rainbow.material.opacity = rainbowF;
+      rainbow.position.set(controls.target.x, -38, controls.target.z);
+      rainbow.rotation.y = Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z);
+    }
+    // 夜景细节：楼顶航空障碍灯闪烁 + 底层商铺暖光
+    const blinkT = performance.now() / 1000;
+    blinkMat.opacity = (0.2 + 0.8 * lampF) * (Math.sin(blinkT * 2.6) > 0.3 ? 1 : 0.18);
+    glowMat.opacity = lampF * 0.5 + rainF * 0.04 + dusk * 0.12;
+    glowMesh.visible = glowMat.opacity > 0.02;
+    updateDataView(s, dt);
+
     // 路灯点光源池：每 0.25s 按离镜头目标的距离挑最近的若干盏，其余不亮真实光源
     lampPoolAcc += dt || 0.016;
     if (lampPoolAcc >= 0.25) {
@@ -2153,6 +2522,7 @@ export function createView(container) {
   function resetCars() {
     cars = [];
     carMesh.count = 0; carDarkMesh.count = 0; carHeadMesh.count = 0; carTailMesh.count = 0;
+    busMesh.count = 0; busDarkMesh.count = 0;
     peds = []; for (const m of pedMeshes) m.count = 0;
   }
 
@@ -2167,10 +2537,64 @@ export function createView(container) {
   }
   window.addEventListener('resize', resize);
 
+  // ---------------- 画质 / 性能预设 ----------------
+  const PERF_PRESETS = {
+    low:    { label: '低',   pr: 0.8,  shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false },
+    medium: { label: '中',   pr: 1.0,  shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true },
+    high:   { label: '高',   pr: 1.5,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true },
+    ultra:  { label: '极致', pr: 2.0,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true },
+  };
+  let curPR = Math.min(DPR, 2);
+  let perfLevel = 'auto';
+  function applyPerf(level) {
+    perfLevel = PERF_PRESETS[level] ? level : 'auto';
+    let p = PERF_PRESETS[perfLevel];
+    if (!p) {
+      const cores = navigator.hardwareConcurrency || 8;
+      p = DPR >= 2 ? PERF_PRESETS.medium : (cores >= 8 ? PERF_PRESETS.high : PERF_PRESETS.medium);
+    }
+    curPR = p.pr;
+    renderer.setPixelRatio(curPR);
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    composer.setPixelRatio(curPR);
+    composer.setSize(container.clientWidth, container.clientHeight);
+    const sm = sun.shadow.mapSize.width;
+    if (sm !== p.shadow) {
+      sun.shadow.mapSize.set(p.shadow, p.shadow);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    aoPass.enabled = p.ssao;
+    ssrPass.enabled = p.ssr;
+    bloom.enabled = p.bloom;
+    smaa.enabled = p.smaa;
+    resize();
+    return perfLevel;
+  }
+
+  // ---------------- 照片模式：超高分辨率导出 PNG（dataURL） ----------------
+  function capturePhoto(scale) {
+    const w = container.clientWidth, h = container.clientHeight;
+    const k = scale || 2;
+    const W = Math.round(w * k), H = Math.round(h * k);
+    renderer.setPixelRatio(1); composer.setPixelRatio(1);
+    renderer.setSize(W, H, false);
+    composer.setSize(W, H);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    composer.render();
+    let url = '';
+    try { url = renderer.domElement.toDataURL('image/png'); } catch (e) { url = ''; }
+    renderer.setPixelRatio(curPR); composer.setPixelRatio(curPR);
+    renderer.setSize(w, h);
+    composer.setSize(w, h);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    return url;
+  }
+
   return {
     renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
-    updateEnv, setHover, pickCell, resize,
+    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, capturePhoto,
+    get perf() { return perfLevel; },
     render() { composer.render(); },
   };
 }

@@ -12,6 +12,7 @@
 
   <!-- 左上：城市数据 -->
   <div id="topbar" class="panel">
+    <div class="stat"><span class="label">城市等级</span><span id="tier" class="value">小村庄</span></div>
     <div class="stat"><span class="label">资金</span><span id="money" class="value">¥0</span></div>
     <div class="stat"><span class="label">人口</span><span id="pop" class="value">0</span></div>
     <div class="stat"><span class="label">就业</span><span id="jobs" class="value">0</span></div>
@@ -40,6 +41,43 @@
       <button id="btn-new" title="重新开始">新游戏</button>
       <input type="file" id="file-input" accept=".json,application/json" hidden />
     </div>
+    <div class="panel row wrap">
+      <button id="btn-undo" title="撤销上一次建造（Ctrl+Z）">↩ 撤销</button>
+      <button id="btn-report" title="查看月度财政报告">📊 月报</button>
+      <select id="quality" title="画质 / 性能预设">
+        <option value="auto">画质: 自动</option>
+        <option value="low">画质: 低</option>
+        <option value="medium">画质: 中</option>
+        <option value="high">画质: 高</option>
+        <option value="ultra">画质: 极致</option>
+      </select>
+      <button id="btn-mute" title="开关环境音效">🔊</button>
+      <button id="btn-photo" title="导出高清截图（P 进入照片模式，Enter 拍照）">📷</button>
+    </div>
+  </div>
+
+  <!-- 左侧：数据视图叠加层 -->
+  <div id="dataview" class="panel">
+    <div class="dv-title">数据图层</div>
+    <button class="dvbtn active" data-mode="none">🗺 总览</button>
+    <button class="dvbtn" data-mode="power">⚡ 电力</button>
+    <button class="dvbtn" data-mode="water">💧 供水</button>
+    <button class="dvbtn" data-mode="sewage">♻️ 污水</button>
+    <button class="dvbtn" data-mode="traffic">🚗 交通</button>
+    <button class="dvbtn" data-mode="land">💰 宜居</button>
+    <button class="dvbtn" data-mode="fire">🚒 消防</button>
+    <button class="dvbtn" data-mode="health">🏥 医疗</button>
+    <button class="dvbtn" data-mode="edu">🏫 教育</button>
+    <button class="dvbtn" data-mode="police">🚓 治安</button>
+    <button class="dvbtn" data-mode="park">🌳 公园</button>
+    <button class="dvbtn" data-mode="bus">🚌 公交</button>
+    <button class="dvbtn" data-mode="garbage">🗑️ 垃圾</button>
+  </div>
+
+  <!-- 月度财政报告弹窗 -->
+  <div id="report" class="modal hidden">
+    <div class="modal-head"><span>📊 月度财政报告</span><button id="btn-close-report">✕</button></div>
+    <div id="report-body"></div>
   </div>
 
   <!-- 右侧：RCI 需求 + 税率 -->
@@ -62,7 +100,7 @@
   <!-- 底部工具栏 -->
   <div id="toolbar" class="panel">
     <button class="tool active" data-tool="none"><b>🖱</b><span>视角</span></button>
-    <button class="tool" data-tool="road"><b>🛣️</b><span>2/4/6 车道 · 高架</span></button>
+    <button class="tool" data-tool="road"><b>🛣️</b><span>10 种道路 · 高架</span></button>
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
@@ -75,8 +113,8 @@
   <!-- 左下：操作提示 -->
   <div id="hint" class="panel">
     左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
-    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时<br />
-    选中工具后，工具栏上方会出现二级选项（道路等级 / 建筑密度 / 设施种类）。楼要通电、通水才住人；污水、垃圾、消防、医疗、教育覆盖越高，满意度越高。
+    快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · 空格 暂停 · T 快进 4 小时 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）<br />
+    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸；人口增长会解锁更高级的设施与里程碑奖励。左侧「数据图层」可查看电力/供水/交通/服务覆盖。
   </div>
 
   <div id="toast"></div>

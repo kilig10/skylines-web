@@ -1,4 +1,4 @@
-import { N, isBankCell, PLANT_SPECS, ECO, clamp } from './config.js';
+import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
 import { updateTraffic } from './traffic.js';
 
@@ -20,6 +20,10 @@ export function serialize(s) {
     happiness: s.happiness,
     speed: s.speed,
     paused: s.paused,
+    maxPop: s.maxPop || 0,
+    milestones: s.milestones || [],
+    ledger: s.ledger || [],
+    budget: s.budget || null,
   };
 }
 
@@ -35,7 +39,7 @@ function normPlant(p) {
 export function applyData(s, data) {
   if (!data || data.v !== 1) throw new Error('存档格式不兼容');
   if (!Array.isArray(data.roads) || data.roads.length !== N * N) throw new Error('道路数据损坏');
-  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 4 ? v : 0));
+  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 10 ? v : 0));
   s.roads.set(roads);
   s.zones.set(Uint8Array.from(data.zones || [], (v) => (v >= 0 && v <= 9 ? v : 0)));
   s.buildings = (data.buildings || [])
@@ -53,11 +57,11 @@ export function applyData(s, data) {
     for (let x = 0; x < N; x++) {
       if (!isBankCell(x, z)) continue;
       const i = z * N + x;
-      if (s.roads[i] && s.roads[i] !== 4) s.roads[i] = 0; // 高架桥允许跨河
+      if (s.roads[i] && !isElevType(s.roads[i])) s.roads[i] = 0; // 高架桥允许跨河
       s.zones[i] = 0;
     }
   }
-  s.buildings = s.buildings.filter((b) => !isBankCell(b.x, b.z) && s.roads[b.z * N + b.x] < 4);
+  s.buildings = s.buildings.filter((b) => !isBankCell(b.x, b.z) && !isGroundType(s.roads[b.z * N + b.x]));
   s.plants = s.plants.filter((p) => !isBankCell(p.x, p.z) && !s.roads[p.z * N + p.x]);
   s.money = Number(data.money) || 0;
   s.day = Number(data.day) || 0;
@@ -67,6 +71,10 @@ export function applyData(s, data) {
   s.happiness = Number(data.happiness) || 75;
   s.speed = data.speed || 1;
   s.paused = !!data.paused;
+  s.maxPop = Number(data.maxPop) || Math.round(s.pop || 0);
+  s.milestones = Array.isArray(data.milestones) ? data.milestones.slice() : [];
+  s.ledger = Array.isArray(data.ledger) ? data.ledger.slice(-12) : [];
+  s.budget = data.budget || null;
   s.lastEvent = null;
   recountRoads(s);
   rebuildBGrid(s);

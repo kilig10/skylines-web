@@ -1,10 +1,10 @@
-import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ROAD_INFO, clamp } from './config.js';
+import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ROAD_INFO, clamp, isOneWayType, isGroundType } from './config.js';
 import { computeCap } from './city.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-// 道路通行能力（相对值，六车道/高架更高）
-const TRAFFIC_CAP = { 1: 1.0, 2: 1.05, 3: 1.65, 4: 1.95 };
+// 道路通行能力（相对值，取自 ROAD_INFO.cap：双车道 1.0 → 高速 2.6）
+const capOf = (t) => (ROAD_INFO[t] && ROAD_INFO[t].cap) || 1;
 // 流量校准系数：把扩散后的出行量换算成「饱和度」（1.0 ≈ 刚好满载）
 export const FLOW_K = 0.0034;
 export const JAM_LO = 0.55;
@@ -63,7 +63,7 @@ export function updateTraffic(s) {
       const nx = b.x + dx, nz = b.z + dz;
       if (!inBounds(nx, nz)) continue;
       const t = R[idx(nx, nz)];
-      if (t >= 1 && t <= 3) cnt++;
+      if (isGroundType(t)) cnt++;
     }
     if (!cnt) continue;
     const per = trips / cnt;
@@ -71,7 +71,7 @@ export function updateTraffic(s) {
       const nx = b.x + dx, nz = b.z + dz;
       if (!inBounds(nx, nz)) continue;
       const t = R[idx(nx, nz)];
-      if (t >= 1 && t <= 3) src[idx(nx, nz)] += per;
+      if (isGroundType(t)) src[idx(nx, nz)] += per;
     }
   }
   // 出行量沿路网做 8 轮扩散：流量 = 随机步行者期望经过次数（单行道只顺向流出）
@@ -86,7 +86,7 @@ export function updateTraffic(s) {
         const v = cur[i];
         if (v <= 0.0001 || !R[i]) continue;
         flow[i] += v;
-        if (R[i] === 2) {
+        if (isOneWayType(R[i])) {
           const d = oneWayDirOf(s, x, z);
           const nx = x + d[0], nz = z + d[1];
           if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) { nxt[idx(nx, nz)] += v; any = true; }
@@ -112,7 +112,10 @@ export function updateTraffic(s) {
   for (let i = 0; i < n; i++) {
     const t = R[i];
     if (!t) { s.traffic[i] = 0; continue; }
-    const load = flow[i] * FLOW_K / (TRAFFIC_CAP[t] || 1);
+    let load = flow[i] * FLOW_K / capOf(t);
+    // 公交覆盖 / 公交专用道：把一部分私家车出行转移到公交，路段流量打八折
+    if (s._net && s._net.bus && s._net.bus[i]) load *= 0.78;
+    if (ROAD_INFO[t] && ROAD_INFO[t].kind === 'bus') load *= 0.9;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
     jamSum += smooth(JAM_LO, JAM_HI, load);
