@@ -27,7 +27,9 @@ export function canvasTex(w, h, draw, { repeat = false, anisotropy = 8 } = {}) {
 
 // 草地：多尺度色斑 + 细碎草叶笔触，低饱和的自然绿
 export function makeGrassTexture() {
-  return canvasTex(512, 512, (g, w, h) => {
+  // v2.0：1024 光栅 + 2× 逻辑缩放（布局坐标仍按 512 写，细节翻倍：草叶边缘更清晰）
+  return canvasTex(1024, 1024, (g, w, h) => {
+    g.scale(1024 / 512, 1024 / 512); w = 512; h = 512;
     g.fillStyle = '#6d8f55';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(7);
@@ -69,7 +71,7 @@ export function makeGrassTexture() {
 
 // 草地法线贴图：周期函数叠加做可平铺的高度场
 export function makeGrassNormalTexture() {
-  const S = 256;
+  const S = 512; // v2.0：256 → 512，近景草地法线更细腻
   const data = new Uint8Array(S * S * 4);
   const T = Math.PI * 2;
   const c1 = T / S;
@@ -103,7 +105,9 @@ export function makeGrassNormalTexture() {
 
 // 沥青：均匀的骨料颗粒 + 轻微补丁与细裂纹，低对比避免逐格重复显眼
 export function makeAsphaltTexture() {
-  return canvasTex(512, 512, (g, w, h) => {
+  // v2.0：1024 光栅（2× 逻辑缩放），骨料颗粒 / 裂纹 / 磨损更锐利
+  return canvasTex(1024, 1024, (g, w, h) => {
+    g.scale(1024 / 512, 1024 / 512); w = 512; h = 512;
     g.fillStyle = '#34373d';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(21);
@@ -265,7 +269,9 @@ export function makeArrowTexture() {
 
 // 屋面瓦片：灰度底（由顶点色染色），横向成排、错缝铺贴，带瓦片下沿阴影与明暗差
 export function makeRoofTileTexture() {
-  return canvasTex(256, 256, (g, w, h) => {
+  // v2.0：512 光栅（2× 逻辑缩放），瓦片边缘与阴影更干净
+  return canvasTex(512, 512, (g, w, h) => {
+    g.scale(512 / 256, 512 / 256); w = 256; h = 256;
     g.fillStyle = '#d9d9d9';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(91);
@@ -314,7 +320,9 @@ export function makeNoiseTexture(base = '#ffffff', strength = 0.06, seed = 5) {
 
 // 混凝土 / 人行道铺砖
 export function makeConcreteTexture() {
-  return canvasTex(256, 256, (g, w, h) => {
+  // v2.0：512 光栅（2× 逻辑缩放），人行道铺砖缝与颗粒更清晰
+  return canvasTex(512, 512, (g, w, h) => {
+    g.scale(512 / 256, 512 / 256); w = 256; h = 256;
     g.fillStyle = '#bcb8ae';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(33);

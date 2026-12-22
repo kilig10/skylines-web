@@ -52,6 +52,7 @@ hud = createHud({
     writePref('skylines-perf', q);
     view.applyPerf(q);
     autoBad = 0; autoGood = 0; autoCool = 0; autoFloorWarned = false;
+    autoGrace = AUTO_GRACE_S; autoUpHold = 0; autoUpAt = -1e9;
     const eff = q === 'auto' ? `（自动选中：${PERF_NAMES[view.effPerf]}）` : '';
     hud.toast(`画质预设：${PERF_NAMES[q] || q}${eff}`, 1800);
   },
@@ -736,8 +737,12 @@ let lastFrame = performance.now();
 let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false, lastFps = 0;
 // v1.7 自适应画质（仅「自动」模式）：连续两个 0.6s 窗口低于阈值 → 自动降一档；长时间高于阈值 → 自动升回
+// v2.0：刚启动 / 刚切档后先给 4 秒宽限期（避开着色器编译、缓冲重建的抖动）；降档后 45 秒内不再自动升回，
+// 若升回后 25 秒内又被迫降档（说明这档撑不住）则冷却 120 秒，杜绝高/中两档来回跳的「乒乓」现象
 const PERF_NAMES = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
+const AUTO_GRACE_S = 4, AUTO_UP_HOLD_S = 45, AUTO_FLAP_HOLD_S = 120;
 let autoBad = 0, autoGood = 0, autoCool = 0, autoFloorWarned = false;
+let autoGrace = AUTO_GRACE_S, autoUpHold = 0, autoUpAt = -1e9;
 
 function frame() {
   requestAnimationFrame(frame);
@@ -773,6 +778,8 @@ function frame() {
   if (!document.hidden) {
     fpsFrames++; fpsT += rawDt;
     if (autoCool > 0) autoCool -= rawDt;
+    if (autoUpHold > 0) autoUpHold -= rawDt;
+    if (autoGrace > 0) autoGrace -= rawDt;
     if (fpsT >= 0.6) {
       const fps = fpsFrames / fpsT;
       lastFps = fps;
@@ -780,21 +787,31 @@ function frame() {
       // 设了帧率上限时，阈值跟着上限走（例如 30 帧上限下 28 帧算「充足」，不应反复升降档）
       const lowTh = fpsCap > 0 ? Math.min(38, fpsCap * 0.62) : 38;
       const highTh = fpsCap > 0 ? Math.min(56, fpsCap * 0.93) : 56;
-      if (qualityPref === 'auto') {
+      if (qualityPref === 'auto' && autoGrace <= 0) {
         if (autoCool <= 0) {
           if (fps < lowTh) {
             autoBad++; autoGood = 0;
             if (autoBad >= 2) {
               autoBad = 0;
               const r = view.autoStep(1);
-              if (r) { autoCool = 2.6; lowStreak = 0; hud.toast(`帧率偏低，已自动把画质降到「${PERF_NAMES[r]}」`, 2600); }
+              if (r) {
+                // 刚升回不到 25 秒又撑不住 → 这一档明显不合适，拉长冷却；否则普通冷却
+                const wasFlap = performance.now() - autoUpAt < 25000;
+                autoUpHold = wasFlap ? AUTO_FLAP_HOLD_S : AUTO_UP_HOLD_S;
+                autoCool = 2.6; lowStreak = 0; autoGrace = 1.5;
+                hud.toast(`帧率偏低，已自动把画质降到「${PERF_NAMES[r]}」`, 2600);
+              }
             }
-          } else if (fps > highTh) {
+          } else if (fps > highTh && autoUpHold <= 0) {
             autoGood++; autoBad = 0;
             if (autoGood >= 10) {
               autoGood = 0;
               const r = view.autoStep(-1);
-              if (r) { autoCool = 5; hud.toast(`帧率充足，已自动把画质升回「${PERF_NAMES[r]}」`, 1800); }
+              if (r) {
+                autoCool = 5; autoGrace = 2.5;
+                autoUpAt = performance.now(); // 「刚升回」的计时起点：之后 25 秒内若又被降档就判为乒乓
+                hud.toast(`帧率充足，已自动把画质升回「${PERF_NAMES[r]}」`, 1800);
+              }
             }
           } else { autoBad = 0; autoGood = 0; }
         }

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v1.9）</title>
+  <title>天际线 Web · 城市建造原型（v2.0）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -87,7 +87,7 @@
     <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div class="menu-sec">画质</div>
-    <select id="quality" title="画质 / 性能预设：自动模式会按显卡档位选画质，并在帧率偏低时自动降档、流畅后再升回">
+    <select id="quality" title="画质 / 性能预设（v2.0）：低 = 0.85× + 锐化；中 = 原生分辨率 + 锐化；高 = 1.25× 超采样 + SMAA + 锐化；极致 = 2× 超采样 + 4096 阴影 + 锐化。自动模式按显卡档位选画质，宽限期后按帧率自动降档、流畅后再升回">
       <option value="auto">画质：自动（推荐）</option>
       <option value="low">画质：低</option>
       <option value="medium">画质：中</option>

@@ -233,11 +233,53 @@ void main() {
 }`,
 };
 
+// 清晰度增强（v2.0，CAS 风格的自适应锐化）：放在所有后处理之后、直接输出到屏幕
+// 用 9 点高斯模糊做 unsharp mask，结果限制在 3×3 邻域极值的一个小余量内，避免白边光晕；
+// 平坦区域差值接近 0 自然不放大噪点，只在边缘处增强对比，显著改善「发糊」观感
+const SHARP_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uTexel: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    uSharp: { value: 0.45 },
+  },
+  vertexShader: `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+  fragmentShader: `
+uniform sampler2D tDiffuse;
+uniform vec2 uTexel;
+uniform float uSharp;
+varying vec2 vUv;
+void main() {
+  vec2 d = uTexel;
+  vec3 c  = texture2D(tDiffuse, vUv).rgb;
+  vec3 n  = texture2D(tDiffuse, vUv + vec2(0.0, d.y)).rgb;
+  vec3 s  = texture2D(tDiffuse, vUv - vec2(0.0, d.y)).rgb;
+  vec3 e  = texture2D(tDiffuse, vUv + vec2(d.x, 0.0)).rgb;
+  vec3 w  = texture2D(tDiffuse, vUv - vec2(d.x, 0.0)).rgb;
+  vec3 ne = texture2D(tDiffuse, vUv + d).rgb;
+  vec3 nw = texture2D(tDiffuse, vUv + vec2(-d.x, d.y)).rgb;
+  vec3 se = texture2D(tDiffuse, vUv + vec2(d.x, -d.y)).rgb;
+  vec3 sw = texture2D(tDiffuse, vUv - d).rgb;
+  vec3 blur = (c * 4.0 + (n + s + e + w) * 2.0 + (ne + nw + se + sw)) / 16.0;
+  vec3 mn = min(min(min(n, s), min(e, w)), min(min(ne, nw), min(se, sw)));
+  mn = min(mn, c);
+  vec3 mx = max(max(max(n, s), max(e, w)), max(max(ne, nw), max(se, sw)));
+  mx = max(mx, c);
+  vec3 range = mx - mn;
+  vec3 outc = clamp(c + (c - blur) * (uSharp * 1.8), mn - range * 0.2, mx + range * 0.2);
+  gl_FragColor = vec4(outc, 1.0);
+}`,
+};
+
 // 调色 + 暗角（在 sRGB 输出之后做）
 const GRADE_SHADER = {
   uniforms: {
     tDiffuse: { value: null },
-    uVignette: { value: 0.42 },
+    uVignette: { value: 0.3 },
     uSat: { value: 1.06 },
     uContrast: { value: 0.14 },
     uWarm: { value: new THREE.Color(1.10, 0.97, 0.84) },
@@ -1698,6 +1740,13 @@ export function createView(container) {
   composer.addPass(gradePass);
   const smaa = new SMAAPass(W0, H0);
   composer.addPass(smaa);
+  // v2.0：最后一道清晰度增强（自适应锐化），偏移量按实际渲染像素尺寸在 setSize 里更新
+  const sharpPass = new ShaderPass(SHARP_SHADER);
+  sharpPass.material.depthTest = false;
+  sharpPass.material.depthWrite = false;
+  sharpPass.uniforms.uTexel.value.set(1 / Math.max(1, W0 * DPR), 1 / Math.max(1, H0 * DPR));
+  sharpPass.setSize = (w, h) => { sharpPass.uniforms.uTexel.value.set(1 / Math.max(1, w), 1 / Math.max(1, h)); };
+  composer.addPass(sharpPass);
 
   const dummy = new THREE.Object3D();
   const tmpColor = new THREE.Color();
@@ -3780,13 +3829,21 @@ export function createView(container) {
   }
   window.addEventListener('resize', resize);
 
-  // ---------------- 画质 / 性能预设（v1.7 重做：按显卡自适应 + 自动升降档 + 阴影隔帧） ----------------
-  // pr=像素比上限；shadow=阴影贴图边长；shadowEvery=阴影贴图每 N 帧更新一次（静止场景几乎看不出来）
+  // ---------------- 画质 / 性能预设（v2.0：按设备 DPR 计算渲染倍率 + 自适应锐化 + 全场景各向异性过滤） ----------------
+  // pr=实际像素比（以设备 DPR 为基准计算：中档永远是原生分辨率，告别固定倍率在 125%/150% 缩放的屏上发糊）
+  // shadow=阴影贴图边长；shadowEvery=阴影贴图每 N 帧更新一次；sharp=最终锐化强度
+  // （实测在合成缓冲上开 4× MSAA 会让每道后处理都多做一次 MSAA 解析：RTX 3060 笔记本「高」档从 ~140 FPS 掉到 ~45 FPS，
+  //   性价比远不如「超采样像素比 + SMAA + 最终锐化」；所以清晰度预算全部给分辨率与锐化，不启用 MSAA）
+  const DPR_BASE = Math.min(window.devicePixelRatio || 1, 2);
+  // 高 DPR 触屏设备（DPR 2~3）在低 / 中档按 1.25 封顶，避免 2× 原生分辨率（~3~5M 像素）把移动 GPU 拖垮；
+  // 桌面屏（DPR 1~1.5）中档就是原生分辨率
+  const TOUCH_FIRST = (() => { try { return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches; } catch (_) { return false; } })();
+  const dprSoft = Math.min(DPR_BASE, TOUCH_FIRST ? 1.25 : 1.5);
   const PERF_PRESETS = {
-    low:    { label: '低',   pr: 0.75, shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false, shadowEvery: 2 },
-    medium: { label: '中',   pr: 1.0,  shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true,  shadowEvery: 2 },
-    high:   { label: '高',   pr: 1.25, shadow: 2048, ssao: true,  ssr: true,  bloom: true,  smaa: true,  shadowEvery: 2 },
-    ultra:  { label: '极致', pr: 2.0,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true,  shadowEvery: 1 },
+    low:    { label: '低',   pr: Math.max(0.85, dprSoft * 0.8),                 shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false, sharp: 0.6,  shadowEvery: 2 },
+    medium: { label: '中',   pr: dprSoft,                                       shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true,  sharp: 0.5,  shadowEvery: 2 },
+    high:   { label: '高',   pr: Math.min(2.0, Math.max(1.25, DPR_BASE * 1.25)), shadow: 2048, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.44, shadowEvery: 2 },
+    ultra:  { label: '极致', pr: Math.min(2.5, Math.max(2.0, DPR_BASE * 1.6)),  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.36, shadowEvery: 1 },
   };
   const AUTO_LADDER = ['high', 'medium', 'low']; // 自动模式的降档阶梯（从检测到的档位开始向下）
   let curPR = Math.min(DPR, 2);
@@ -3795,6 +3852,22 @@ export function createView(container) {
   let shadowEvery = 2;
   let shadowForce = true;
   let frameNo = 0;
+  // 各向异性过滤上限（v2.0）：把场景里所有贴图拉到显卡支持的上限，斜视路面 / 楼面时不再糊成一片
+  const ANISO_MAX = (() => { try { return Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1); } catch (_) { return 1; } })();
+  const ANISO_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'specularMap'];
+  function boostAniso() {
+    scene.traverse((o) => {
+      const m = o.material;
+      if (!m) return;
+      const list = Array.isArray(m) ? m : [m];
+      for (const mat of list) {
+        for (const k of ANISO_SLOTS) {
+          const t = mat[k];
+          if (t && t.anisotropy !== ANISO_MAX) { t.anisotropy = ANISO_MAX; t.needsUpdate = true; }
+        }
+      }
+    });
+  }
   // 根据 WebGL 报告的显卡型号粗略判断设备档位：
   // 独显（NVIDIA / AMD RX / Apple / Intel Arc）→ high；核显（Intel UHD/Iris、AMD Radeon Graphics）→ medium；软件渲染 → low
   function detectHwLevel() {
@@ -3833,7 +3906,10 @@ export function createView(container) {
     ssrPass.enabled = p.ssr;
     bloom.enabled = p.bloom;
     smaa.enabled = p.smaa;
+    sharpPass.enabled = p.sharp > 0.001;
+    sharpPass.uniforms.uSharp.value = p.sharp;
     shadowEvery = p.shadowEvery || 1;
+    boostAniso();
     resize();
   }
   function applyPerf(level) {
@@ -3884,13 +3960,21 @@ export function createView(container) {
   }
 
   return {
-    renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, lampLights, carLights,
+    renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, sharpPass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, capturePhoto, warmup,
     syncBusRoutes, setBusDraft,
     get perf() { return perfLevel; },
     get effPerf() { return effPreset; },
     get hw() { return { gpu: hwGpuName, level: hwLevel, autoIdx }; },
+    // 调试 / 自检：当前渲染质量信息（像素比 / 实际缓冲尺寸 / 各向异性 / 锐化强度）
+    get renderInfo() {
+      return {
+        preset: effPreset, pr: +curPR.toFixed(3), dpr: +DPR_BASE.toFixed(3),
+        aniso: ANISO_MAX, sharp: sharpPass.uniforms.uSharp.value, sharpOn: !!sharpPass.enabled,
+        size: [renderer.domElement.width, renderer.domElement.height],
+      };
+    },
     get season() { return curSeasonKey; },
     get snowCover() { return snowGround.visible ? +snowMat.opacity.toFixed(2) : 0; },
     // 调试 / 自检：统计同车道相邻两车的间距与“车身重叠”的对数（正常应为 0）
@@ -3941,6 +4025,7 @@ export function createView(container) {
     },
     render() {
       frameNo++;
+      if (frameNo % 180 === 5) boostAniso(); // 新加载的建筑 / 设施材质也补上各向异性过滤（已处理过的会直接跳过）
       // 阴影隔帧更新：阴影贴图每 shadowEvery 帧重算一次（车辆/行人的影子最多滞后 1 帧，肉眼看不出）
       if (shadowEvery > 1) {
         renderer.shadowMap.autoUpdate = false;

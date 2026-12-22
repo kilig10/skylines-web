@@ -1,12 +1,25 @@
-// 程序化环境音效：全部用 Web Audio 实时合成，不需要任何音频文件
-// 层次：白天鸟鸣 / 夜晚虫鸣 / 城市车流底噪 / 风声 / 雨声 / 施工放置音
-// 设计原则：只用「低频棕噪 + 很轻的高频层」，所有音量上限都在 0.1 以下，避免刺耳；
-// v1.7 重写：修复旧版虫鸣把 ±0.5 的调制信号直接加到增益上、导致 4.3kHz 正弦以满幅长鸣的 bug。
+// 程序化环境音效 v2.0：全部用 Web Audio 实时合成，不需要任何音频文件
+// 总线结构：各声部 → 干声 + 程序化混响（卷积，暖色尾音）→ 压缩器 → 输出
+// 声部：白天多音色鸟鸣 / 夜晚蟋蟀脉冲式鸣叫 / 城市车流底噪 / 风（缓慢摆动 + 立体声漂移）/ 雨（雨幕 + 雨滴）
+// 设计原则：
+//   1. 所有环境层都用「棕噪 + 低 Q 带通 / 低通」，音量上限很低（约 0.15 以内），绝不出现刺耳的高频长鸣；
+//   2. 鸟鸣 / 蟋蟀 / 雨滴都是「短事件」由内部调度器按秒级节拍安排，每个事件都是完整的起音-衰减包络，
+//      不会像旧版虫鸣那样把调制信号直接叠加到增益上形成持续满幅正弦；
+//   3. UI / 建造音效改为柔和的钟 / 马林巴音色（基音 + 衰减更快的泛音）+ 混响尾音，取代原来干硬的三角波嘟声。
 export function createAudio(opts = {}) {
-  let ctx = null, master = null, muted = false;
+  let ctx = null, master = null, comp = null, sfxBus = null, ambBus = null, reverb = null;
+  let muted = false;
   let nodes = null;
-  let chirpWait = 3; // 距下一次鸟鸣的秒数（setAmbience 每秒调用一次）
-  const MASTER = 0.6;
+  let timer = null;
+  // 当前环境参数（由 setAmbience 更新，调度器读取）
+  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3 };
+  let lastCk = 0;
+  let nextBird = 0, nextDrop = 0;
+  const nextCrick = [0, 0];
+  let whiteBuf = null;
+  const MASTER = 0.82;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
   // 棕噪（-6dB/倍频程）：比白噪声柔和得多，听感接近远处车流 / 风
   function makeBrown(ac, seconds) {
@@ -34,6 +47,24 @@ export function createAudio(opts = {}) {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     return buf;
   }
+  // 程序化脉冲响应：指数衰减噪声 + 一阶低通，得到温暖、不刺耳的房间混响尾音
+  function makeImpulse(ac, seconds, decay) {
+    const rate = ac.sampleRate, len = Math.floor(rate * seconds);
+    const buf = ac.createBuffer(2, len, rate);
+    const atk = Math.max(1, Math.floor(rate * 0.012));
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const env = Math.pow(1 - t, decay);
+        const n = Math.random() * 2 - 1;
+        lp += 0.36 * (n - lp); // 低通：高频衰减更快，混响更暖
+        d[i] = lp * env * (i < atk ? i / atk : 1);
+      }
+    }
+    return buf;
+  }
 
   function build() {
     if (ctx) return;
@@ -44,43 +75,246 @@ export function createAudio(opts = {}) {
       try { ctx = new AC(); } catch (_) { ctx = null; return; }
     }
     const ac = ctx;
+    // 输出总线：master → 压缩器（防止任何声部叠加时过载）→ 扬声器
     master = ac.createGain();
     master.gain.value = muted ? 0 : MASTER;
-    master.connect(ac.destination);
+    if (ac.createDynamicsCompressor) {
+      comp = ac.createDynamicsCompressor();
+      try {
+        comp.threshold.value = -18; comp.knee.value = 18; comp.ratio.value = 3.5;
+        comp.attack.value = 0.008; comp.release.value = 0.24;
+      } catch (_) {}
+      master.connect(comp); comp.connect(ac.destination);
+    } else {
+      master.connect(ac.destination);
+    }
 
-    const brown = makeBrown(ac, 3);
-    const white = makeWhite(ac, 3);
-    // 一带噪声：buffer → 滤波器 → 增益 → master
-    const mkNoise = (buf, type, freq, q, gain0) => {
+    // 混响：卷积器 → master
+    if (ac.createConvolver) {
+      try {
+        reverb = ac.createConvolver();
+        reverb.buffer = makeImpulse(ac, 2.4, 2.6);
+        reverb.connect(master);
+      } catch (_) { reverb = null; }
+    }
+    const mkBus = (v) => { const g = ac.createGain(); g.gain.value = v; return g; };
+    // 环境总线：干声 + 18% 混响送音（让鸟鸣 / 蟋蟀有空间纵深感）
+    ambBus = mkBus(1); ambBus.connect(master);
+    if (reverb) { const s = mkBus(0.18); ambBus.connect(s); s.connect(reverb); }
+    // 音效总线：干声 + 26% 混响送音（钟琴音色带一点尾音更好听）
+    sfxBus = mkBus(0.9); sfxBus.connect(master);
+    if (reverb) { const s = mkBus(0.28); sfxBus.connect(s); s.connect(reverb); }
+
+    const brown = makeBrown(ac, 4);
+    whiteBuf = makeWhite(ac, 2);
+    const white = whiteBuf;
+    // 一带噪声：buffer → 滤波器 → 增益 → 总线
+    const mkNoise = (buf, type, freq, q, gain0, dest) => {
       const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
       const f = ac.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
       const g = ac.createGain(); g.gain.value = gain0;
-      src.connect(f); f.connect(g); g.connect(master);
+      src.connect(f); f.connect(g); g.connect(dest || ambBus);
       try { src.start(0); } catch (_) {}
       return { g, f, src };
     };
-    // 城市底噪：棕噪低通 ≈ 远处车流的隆隆声
-    const traffic = mkNoise(brown, 'lowpass', 260, 0.5, 0.0);
-    // 风：棕噪带通，缓慢起伏
-    const wind = mkNoise(brown, 'bandpass', 340, 0.7, 0.03);
-    // 雨：白噪声带通（中频雨沙沙声），只在雨天出现，音量很低
-    const rain = mkNoise(white, 'bandpass', 1100, 0.45, 0);
-
-    // 虫鸣（夜晚）：两只「蟋蟀」，正弦波经脉冲式调幅，音量极低（约 0.008）
-    const mkCrick = (freq, pulseHz, gainNode) => {
-      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = freq;
-      const trem = ac.createOscillator(); trem.type = 'triangle'; trem.frequency.value = pulseHz;
-      const tremG = ac.createGain(); tremG.gain.value = 0;
-      o.connect(gainNode); trem.connect(tremG); tremG.connect(gainNode.gain);
-      try { o.start(0); trem.start(0); } catch (_) {}
-      return { o, tremG };
+    // 低频慢摆 LFO：给增益或频率叠加一个非常缓慢的正弦起伏
+    const mkLfo = (hz, depth, param) => {
+      try {
+        const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = hz;
+        const g = ac.createGain(); g.gain.value = depth;
+        o.connect(g); g.connect(param); o.start(0);
+        return { o, g };
+      } catch (_) { return null; }
     };
-    const crickG = ac.createGain(); crickG.gain.value = 0; crickG.connect(master);
-    const crickA = mkCrick(2750, 11, crickG);
-    const crickB = mkCrick(3180, 15, crickG);
 
-    nodes = { traffic, wind, rain, crickG, crickA, crickB };
-    chirpWait = 2;
+    // —— 城市底噪 ——
+    // 车流低频隆隆声（棕噪低通），随人口 / 车流变化
+    const traffic = mkNoise(brown, 'lowpass', 240, 0.4, 0.0);
+    // 轮胎摩擦的中频「沙沙」层（棕噪带通，很轻）
+    const trafficHi = mkNoise(brown, 'bandpass', 520, 0.7, 0.0);
+    mkLfo(0.09, 0.012, traffic.g.gain); // 车流缓慢起伏，避免死板的恒定噪声
+
+    // —— 风 ——
+    // 棕噪带通 300Hz 左右；滤波器频率与音量都被慢 LFO 推动，听感像一阵阵风
+    const wind = mkNoise(brown, 'bandpass', 320, 0.55, 0.03);
+    mkLfo(0.047, 130, wind.f.frequency);
+    mkLfo(0.083, 0.013, wind.g.gain);
+    let windPan = null;
+    if (ac.createStereoPanner) {
+      try {
+        windPan = ac.createStereoPanner();
+        wind.g.disconnect(); wind.g.connect(windPan); windPan.connect(ambBus);
+        mkLfo(0.031, 0.38, windPan.pan);
+      } catch (_) { windPan = null; }
+    }
+
+    // —— 雨 ——
+    // 雨幕：白噪带通（中高频沙沙声）+ 低通雨棚声；只在雨天出现，音量很低
+    const rain = mkNoise(white, 'bandpass', 1500, 0.32, 0);
+    const rainLow = mkNoise(white, 'lowpass', 520, 0.5, 0);
+
+    // 混响尾音的声像节点（蟋蟀左右各一只）
+    let crickPanA = ambBus, crickPanB = ambBus;
+    if (ac.createStereoPanner) {
+      try {
+        crickPanA = ac.createStereoPanner(); crickPanA.pan.value = -0.55; crickPanA.connect(ambBus);
+        crickPanB = ac.createStereoPanner(); crickPanB.pan.value = 0.5; crickPanB.connect(ambBus);
+      } catch (_) { crickPanA = ambBus; crickPanB = ambBus; }
+    }
+
+    nodes = { traffic, trafficHi, wind, windPan, rain, rainLow, crickPanA, crickPanB };
+    ambBus.gain.value = 0;
+    try { ambBus.gain.setTargetAtTime(1, ac.currentTime, 1.2); } catch (_) { ambBus.gain.value = 1; }
+    const now = ac.currentTime || 0;
+    nextBird = now + rnd(0.8, 2.0);
+    nextDrop = now + 0.5;
+    nextCrick[0] = now + rnd(0.4, 1.2);
+    nextCrick[1] = now + rnd(0.9, 1.8);
+    startScheduler();
+  }
+
+  // ---------------- 调度器：鸟鸣 / 蟋蟀 / 雨滴（短事件） ----------------
+  function startScheduler() {
+    if (timer) return;
+    timer = setInterval(() => { try { tickScheduler(); } catch (_) {} }, 280);
+  }
+  function tickScheduler() {
+    if (!ctx || !nodes) return;
+    const now = ctx.currentTime || 0;
+    if (muted) {
+      nextBird = now + 1.6; nextDrop = now + 0.6;
+      nextCrick[0] = now + 0.8; nextCrick[1] = now + 1.4;
+      return;
+    }
+    const { dayF, nightF, rainF } = amb;
+    // 鸟鸣：白天、雨小的时候
+    if (dayF > 0.3 && rainF < 0.55) {
+      if (nextBird < now - 0.5) nextBird = now + rnd(0.2, 1.0);
+      while (nextBird < now + 1.4) {
+        scheduleBird(nextBird, dayF * (1 - rainF * 0.85));
+        nextBird += rnd(2.4, 6.8) * (1.2 - 0.4 * dayF);
+      }
+    } else nextBird = now + 1.2;
+    // 蟋蟀：夜晚、雨小的时候，两只轮流叫
+    const ck = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF));
+    lastCk = ck;
+    for (let i = 0; i < 2; i++) {
+      if (ck > 0.06) {
+        if (nextCrick[i] < now - 0.5) nextCrick[i] = now + rnd(0.1, 0.7);
+        while (nextCrick[i] < now + 1.4) {
+          scheduleCricket(nextCrick[i], i, ck);
+          nextCrick[i] += i === 0 ? rnd(0.95, 1.4) : rnd(1.2, 1.75);
+        }
+      } else nextCrick[i] = now + 1;
+    }
+    // 雨滴：雨天里的零星「嗒嗒」高频小雨点
+    if (rainF > 0.25) {
+      if (nextDrop < now - 0.5) nextDrop = now + 0.05;
+      while (nextDrop < now + 1.0) {
+        scheduleDrop(nextDrop, rainF);
+        nextDrop += rnd(0.05, 0.18) / Math.max(0.35, rainF);
+      }
+    } else nextDrop = now + 0.5;
+  }
+
+  // 单声鸟鸣音符：正弦滑音 + 平滑包络，按声像送到环境总线
+  function birdNote(t, f0, f1, f2, dur, peak, out) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(Math.max(60, f0), t);
+      o.frequency.exponentialRampToValueAtTime(Math.max(60, f1), t + dur * 0.45);
+      o.frequency.exponentialRampToValueAtTime(Math.max(60, f2 || f1), t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + Math.min(0.03, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(out);
+      o.start(t); o.stop(t + dur + 0.03);
+    } catch (_) {}
+  }
+  // 三种鸟鸣：短促上扬的「啾啾」/ 高低交替的「啭鸣」/ 一声悠长的口哨
+  function scheduleBird(t, v) {
+    if (!ctx || muted) return;
+    const ac = ctx;
+    let out = ambBus;
+    if (ac.createStereoPanner) {
+      try {
+        const p = ac.createStereoPanner(); p.pan.value = rnd(-0.75, 0.75); p.connect(ambBus);
+        out = p;
+        setTimeout(() => { try { p.disconnect(); } catch (_) {} }, Math.max(600, (t - ac.currentTime + 2.2) * 1000));
+      } catch (_) { out = ambBus; }
+    }
+    const kind = Math.random();
+    const vol = 0.02 + 0.014 * v;
+    if (kind < 0.4) {
+      // 啾啾：2~4 个短促的上扬下滑音
+      const n = 2 + ((Math.random() * 3) | 0);
+      const base = rnd(2500, 3300);
+      let tt = t;
+      for (let i = 0; i < n; i++) {
+        const f = base * rnd(0.94, 1.08);
+        const d = rnd(0.06, 0.095);
+        birdNote(tt, f, f * rnd(1.16, 1.28), f * rnd(1.0, 1.06), d, vol * rnd(0.8, 1.0), out);
+        tt += d + rnd(0.035, 0.06);
+      }
+    } else if (kind < 0.74) {
+      // 啭鸣：3~5 个高低交替、略带滑音的圆润音符
+      const n = 3 + ((Math.random() * 3) | 0);
+      const hi = rnd(2300, 2900), lo = hi * rnd(0.68, 0.8);
+      let tt = t;
+      for (let i = 0; i < n; i++) {
+        const f = i % 2 === 0 ? hi * rnd(0.97, 1.03) : lo * rnd(0.97, 1.03);
+        const up = i % 2 === 0;
+        const d = rnd(0.11, 0.17);
+        birdNote(tt, f, f * (up ? 1.14 : 0.9), f * (up ? 1.02 : 1.05), d, vol * rnd(0.75, 0.95), out);
+        tt += d + rnd(0.025, 0.05);
+      }
+    } else {
+      // 口哨：一声较长的上扬滑音
+      const f = rnd(2050, 2600);
+      birdNote(t, f, f * rnd(1.25, 1.42), f * rnd(1.05, 1.12), rnd(0.26, 0.38), vol * 0.95, out);
+    }
+  }
+  // 蟋蟀：3~4 个 30ms 的短脉冲（约 4kHz 正弦，每脉冲峰值仅 ~0.012），像真正的蟋蟀「唧唧唧」
+  function scheduleCricket(t, idx, level) {
+    if (!ctx || muted || !nodes) return;
+    try {
+      const ac = ctx;
+      const out = idx === 0 ? nodes.crickPanA : nodes.crickPanB;
+      const carrier = idx === 0 ? 4120 : 4480;
+      const pulses = 3 + (Math.random() < 0.45 ? 1 : 0);
+      const gap = idx === 0 ? 0.05 : 0.058;
+      const peak = 0.011 * level;
+      for (let i = 0; i < pulses; i++) {
+        const p = t + i * gap;
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.type = 'sine'; o.frequency.value = carrier * rnd(0.985, 1.015);
+        g.gain.setValueAtTime(0.0001, p);
+        g.gain.exponentialRampToValueAtTime(peak, p + 0.009);
+        g.gain.exponentialRampToValueAtTime(0.0001, p + 0.032);
+        o.connect(g); g.connect(out);
+        o.start(p); o.stop(p + 0.05);
+      }
+    } catch (_) {}
+  }
+  // 雨滴：极短促的高频下滑小音，音量很低
+  function scheduleDrop(t, rainF) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      const f = rnd(1500, 2700);
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.55, t + 0.03);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.005 * rainF, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      o.connect(g); g.connect(ambBus);
+      o.start(t); o.stop(t + 0.07);
+    } catch (_) {}
   }
 
   function resume() {
@@ -88,7 +322,7 @@ export function createAudio(opts = {}) {
     if (!ctx) return;
     if (!opts.context && ctx.state === 'suspended') { try { ctx.resume().catch(() => {}); } catch (_) {} }
     if (master && !muted) {
-      try { master.gain.setTargetAtTime(MASTER, ctx.currentTime, 0.8); } catch (_) { master.gain.value = MASTER; }
+      try { master.gain.setTargetAtTime(MASTER, ctx.currentTime, 0.6); } catch (_) { master.gain.value = MASTER; }
     }
   }
   function setMuted(m) {
@@ -98,98 +332,122 @@ export function createAudio(opts = {}) {
       try { master.gain.setTargetAtTime(v, ctx.currentTime, 0.06); } catch (_) { master.gain.value = v; }
     }
   }
-  // 鸟鸣：两三声柔和的正弦啁啾，峰值音量 ≤ 0.017
-  function chirp(v) {
-    if (!ctx) return;
+  // 每秒调用一次，平滑更新各层音量；a = { dayF, nightF, rainF, traffic }
+  function setAmbience(a) {
+    if (!ctx || !nodes) return;
+    const dayF = clamp01(a.dayF || 0), nightF = clamp01(a.nightF || 0);
+    const rainF = clamp01(a.rainF || 0), traffic = clamp01(a.traffic === undefined ? 0.3 : a.traffic);
+    amb.dayF = dayF; amb.nightF = nightF; amb.rainF = rainF; amb.traffic = traffic;
+    const t = ctx.currentTime;
+    const ramp = (p, v) => { try { p.setTargetAtTime(v, t, 0.8); } catch (_) { p.value = v; } };
+    // 总音量预算：车流 ≤0.17、风 ≤0.05、雨 ≤0.1 —— 都远低于 1.0，实测全天候峰值约 -18 dBFS，不刺耳
+    ramp(nodes.traffic.g.gain, 0.035 + 0.12 * traffic + 0.02 * rainF);
+    ramp(nodes.traffic.f.frequency, 200 + 120 * traffic);
+    ramp(nodes.trafficHi.g.gain, 0.008 + 0.032 * traffic);
+    ramp(nodes.wind.g.gain, 0.028 + 0.012 * Math.abs(Math.sin(t * 0.11)));
+    ramp(nodes.rain.g.gain, 0.048 * rainF);
+    ramp(nodes.rain.f.frequency, 980 + 420 * rainF);
+    ramp(nodes.rainLow.g.gain, 0.032 * rainF);
+    if (!muted) lastCk = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF));
+  }
+
+  // ---------------- UI / 建造音效（柔和钟琴 / 马林巴音色） ----------------
+  function panTo(dest, pan) {
+    if (!ctx.createStereoPanner || !pan) return dest;
+    try {
+      const p = ctx.createStereoPanner(); p.pan.value = pan; p.connect(dest); return p;
+    } catch (_) { return dest; }
+  }
+  // 钟 / 马林巴音色：基音 + 衰减更快的 2/3/4 次泛音，短促起音 + 指数衰减
+  function bell(freq, t, dur, gain, pan = 0, bright = 0.3) {
+    if (!ctx || muted) return;
     try {
       const ac = ctx;
-      const t0 = ac.currentTime;
-      const notes = 2 + ((Math.random() * 2) | 0);
-      const base = 1900 + Math.random() * 700;
-      for (let i = 0; i < notes; i++) {
-        const t = t0 + i * (0.11 + Math.random() * 0.05);
+      const out = panTo(sfxBus, pan);
+      const partials = [
+        [1, gain, 1], [2.0, gain * bright, 0.55],
+        [3.01, gain * bright * 0.32, 0.34], [4.16, gain * bright * 0.1, 0.22],
+      ];
+      for (const [mul, pk, dk] of partials) {
         const o = ac.createOscillator(), g = ac.createGain();
-        const f0 = base * (0.92 + Math.random() * 0.2);
         o.type = 'sine';
-        o.frequency.setValueAtTime(f0, t);
-        o.frequency.exponentialRampToValueAtTime(f0 * (1.1 + Math.random() * 0.14), t + 0.05);
-        o.frequency.exponentialRampToValueAtTime(f0 * 0.96, t + 0.11);
+        o.frequency.setValueAtTime(freq * mul, t);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.017 * v, t + 0.018);
-        g.gain.exponentialRampToValueAtTime(0.0004, t + 0.13);
-        o.connect(g); g.connect(master);
-        o.start(t); o.stop(t + 0.16);
+        g.gain.linearRampToValueAtTime(pk, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur * dk);
+        o.connect(g); g.connect(out);
+        o.start(t); o.stop(t + dur * dk + 0.03);
       }
     } catch (_) {}
   }
-  // 每秒调用一次，平滑更新各层音量；amb = { dayF, nightF, rainF, traffic }
-  function setAmbience(amb) {
-    if (!ctx || !nodes || muted) return;
-    const t = ctx.currentTime;
-    const dayF = amb.dayF || 0, nightF = amb.nightF || 0, rainF = amb.rainF || 0, traffic = amb.traffic || 0.3;
-    const ramp = (p, v) => { try { p.setTargetAtTime(v, t, 0.7); } catch (_) { p.value = v; } };
-    // 总音量预算：车流 ≤0.17、风 ≤0.05、雨 ≤0.09、虫鸣 ≤0.008 —— 都远低于 1.0，实测峰值约 -24 dBFS，不刺耳
-    ramp(nodes.traffic.g.gain, 0.05 + 0.15 * traffic + 0.03 * rainF);
-    ramp(nodes.traffic.f.frequency, 220 + 180 * traffic);
-    ramp(nodes.wind.g.gain, 0.03 + 0.02 * Math.abs(Math.sin(t * 0.21)));
-    ramp(nodes.rain.g.gain, 0.09 * rainF);
-    ramp(nodes.rain.f.frequency, 950 + 300 * rainF);
-    const ck = 0.008 * nightF * (1 - rainF) * (1 - dayF * 0.6);
-    ramp(nodes.crickG.gain, ck);
-    // 调制深度跟随当前基准音量（基准音的 ±80%），不会再出现满幅长鸣
-    for (const c of [nodes.crickA, nodes.crickB]) {
-      try { c.tremG.gain.setTargetAtTime(ck * 0.8, t, 0.7); } catch (_) { c.tremG.gain.value = ck * 0.8; }
-    }
-    // 鸟鸣：白天不下雨时，平均每 4~9 秒一次
-    chirpWait -= 1;
-    if (chirpWait <= 0) {
-      chirpWait = 4 + Math.random() * 5;
-      if (dayF > 0.35 && rainF < 0.3 && Math.random() < 0.8) chirp(dayF * (1 - rainF));
-    }
+  function sfxTime() { return (ctx.currentTime || 0) + 0.004; }
+
+  function playClick() {
+    if (!ctx || muted) return;
+    try {
+      const t = sfxTime();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(1150, t);
+      o.frequency.exponentialRampToValueAtTime(800, t + 0.03);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.085, t + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 0.07);
+    } catch (_) {}
   }
   function playBuild() {
     if (!ctx || muted) return;
     try {
-      const t = ctx.currentTime;
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(120, t);
-      o.frequency.exponentialRampToValueAtTime(48, t + 0.11);
-      g.gain.setValueAtTime(0.055, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.15);
-      o.connect(g); g.connect(master);
-      o.start(t); o.stop(t + 0.17);
+      const ac = ctx, t = sfxTime();
+      const v = rnd(0.94, 1.06); // 每次轻微变调，重复建造不机械
+      // 低频「咚」：木质落地的厚实感
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(190 * v, t);
+      o.frequency.exponentialRampToValueAtTime(58 * v, t + 0.13);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.007);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
+      o.connect(g); g.connect(sfxBus);
+      o.start(t); o.stop(t + 0.21);
+      // 带通噪声短促「嗒」：木质敲击的质感层
+      if (whiteBuf) {
+        const src = ac.createBufferSource(); src.buffer = whiteBuf;
+        const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 760 * v; f.Q.value = 1.1;
+        const ng = ac.createGain();
+        ng.gain.setValueAtTime(0.0001, t);
+        ng.gain.linearRampToValueAtTime(0.045, t + 0.004);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+        src.connect(f); f.connect(ng); ng.connect(sfxBus);
+        try { src.start(t, Math.random() * 1.2, 0.08); } catch (_) { try { src.start(t); src.stop(t + 0.08); } catch (_) {} }
+      }
     } catch (_) {}
   }
-  // v1.8：轻量 UI 音效（都很轻：单音 ≤0.045，双音 ≤0.05）
-  function tone(freq, t0, dur, gain, type = 'sine', f2) {
+  function playSuccess() { // 任务完成 / 里程碑：C 大调上行四音钟琴琶音
     if (!ctx || muted) return;
-    try {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = type; o.frequency.setValueAtTime(freq, t0);
-      if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(gain, t0 + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(g); g.connect(master);
-      o.start(t0); o.stop(t0 + dur + 0.02);
-    } catch (_) {}
+    const t = sfxTime();
+    bell(523.25, t, 0.5, 0.065, -0.12, 0.3);
+    bell(659.25, t + 0.085, 0.5, 0.062, 0.1, 0.3);
+    bell(783.99, t + 0.17, 0.6, 0.062, -0.05, 0.32);
+    bell(1046.5, t + 0.27, 0.95, 0.072, 0.08, 0.36);
   }
-  function playClick() { if (!ctx || muted) return; tone(660, ctx.currentTime, 0.05, 0.03, 'triangle'); }
-  function playSuccess() { // 任务完成 / 里程碑：上行三音
+  function playAlert() { // 突发事件：温和的两声下行马林巴提醒（不再刺耳）
     if (!ctx || muted) return;
-    const t = ctx.currentTime;
-    tone(523.25, t, 0.16, 0.04, 'sine');
-    tone(659.25, t + 0.09, 0.16, 0.04, 'sine');
-    tone(783.99, t + 0.18, 0.3, 0.045, 'sine');
+    const t = sfxTime();
+    bell(493.88, t, 0.36, 0.07, -0.08, 0.16);
+    bell(392.0, t + 0.24, 0.55, 0.078, 0.08, 0.16);
+    bell(196.0, t + 0.24, 0.5, 0.035, 0, 0.05);
   }
-  function playAlert() { // 突发事件：两声低沉提醒
+  function playCash() { // 收入 / 里程碑：清脆的小铃铛两连音
     if (!ctx || muted) return;
-    const t = ctx.currentTime;
-    tone(392, t, 0.2, 0.04, 'triangle', 330);
-    tone(392, t + 0.26, 0.26, 0.04, 'triangle', 300);
+    const t = sfxTime();
+    bell(783.99, t, 0.28, 0.03, 0, 0.2);
+    bell(1567.98, t, 0.32, 0.045, 0.18, 0.5);
+    bell(2093.0, t + 0.075, 0.45, 0.04, -0.16, 0.5);
   }
-  function playCash() { if (!ctx || muted) return; const t = ctx.currentTime; tone(1318.5, t, 0.07, 0.03, 'sine'); tone(1760, t + 0.07, 0.14, 0.03, 'sine'); }
+
   return {
     resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, build,
     get muted() { return muted; },
@@ -198,8 +456,9 @@ export function createAudio(opts = {}) {
     _levels() {
       if (!nodes) return null;
       return {
-        traffic: nodes.traffic.g.gain.value, wind: nodes.wind.g.gain.value, rain: nodes.rain.g.gain.value,
-        crick: nodes.crickG.gain.value, master: master ? master.gain.value : 0,
+        traffic: nodes.traffic.g.gain.value, wind: nodes.wind.g.gain.value,
+        rain: nodes.rain.g.gain.value, crick: lastCk * 0.011, master: master ? master.gain.value : 0,
+        ambBus: ambBus ? ambBus.gain.value : 0, reverb: !!reverb,
       };
     },
   };

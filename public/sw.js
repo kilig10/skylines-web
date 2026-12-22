@@ -1,9 +1,9 @@
-// 天际线 Web Service Worker（v1.9）：让游戏在断网时也能打开（PWA 离线缓存）
+// 天际线 Web Service Worker（v2.0）：让游戏在断网时也能打开（PWA 离线缓存）
 // 策略：
 //   · 页面导航（index.html）→ 网络优先，超时/离线回退到缓存（这样上线新版本后能第一时间拿到新的资源哈希）
 //   · /assets/ 下的带哈希静态资源 → 缓存优先（文件名带哈希，内容不会变）
 //   · 其他同源资源（图标 / manifest 等）→ 缓存优先，未命中再走网络
-const CACHE = 'skylines-web-v1.9.0';
+const CACHE = 'skylines-web-v2.0.0';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
