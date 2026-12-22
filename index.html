@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.4）</title>
+  <title>天际线 Web · 城市建造原型（v2.5）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -100,8 +100,9 @@
     <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div class="menu-sec">画质</div>
-    <select id="quality" title="画质 / 性能预设（v2.0）：低 = 0.85× + 锐化；中 = 原生分辨率 + 锐化；高 = 1.25× 超采样 + SMAA + 锐化；极致 = 2× 超采样 + 4096 阴影 + 锐化。自动模式按显卡档位选画质，宽限期后按帧率自动降档、流畅后再升回">
+    <select id="quality" title="画质 / 性能预设：极简 = 0.7× 像素 + 关阴影 + 关全部后处理（低配 / 核显 / 关闭了浏览器图形加速时用）；低 = 0.85× + 锐化；中 = 原生分辨率 + SSAO + Bloom + SMAA + 锐化；高 = 1.25× 超采样 + 全效果 + 锐化；极致 = 2× 超采样 + 4096 阴影 + 锐化。各档都有像素预算上限（极简 0.55MP / 低 1.3MP / 中 2.4MP / 高 4.0MP / 极致 6.0MP），高分屏不再爆像素；自动模式按显卡档位起步，之后按实测帧率自动降档（直至极简 + 动态分辨率）、流畅后再升回">
       <option value="auto">画质：自动（推荐）</option>
+      <option value="minimal">画质：极简（最省，核显/集显救急）</option>
       <option value="low">画质：低</option>
       <option value="medium">画质：中</option>
       <option value="high">画质：高</option>

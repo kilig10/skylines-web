@@ -3526,7 +3526,7 @@ export function createView(container) {
 
   function syncPedPopulation(s) {
     const people = s.pop + s.jobsFilled * 0.6;
-    const target = Math.min(MAXPEDS, lowFx ? 200 : MAXPEDS, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
+    const target = Math.min(MAXPEDS, pedCap, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
     let guard = 0;
     while (peds.length < target && guard++ < 40) {
       const p = spawnPed(s);
@@ -4232,6 +4232,16 @@ export function createView(container) {
     if (w === 0 || h === 0) return;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    // v2.5：窗口尺寸变化后按当前档位的像素预算重新计算像素比（最大化窗口 / 拖到 4K 屏时不会突然变成几千万像素）
+    const p = PERF_PRESETS[effPreset];
+    if (p && w * h > 0) {
+      const want = Math.max(0.4, effPixelRatio(p) * resScale);
+      if (Math.abs(want - curPR) > 0.01) {
+        curPR = want;
+        renderer.setPixelRatio(curPR);
+        composer.setPixelRatio(curPR);
+      }
+    }
     renderer.setSize(w, h);
     composer.setSize(w, h);
     bloom.setSize(w, h);
@@ -4248,19 +4258,28 @@ export function createView(container) {
   // 桌面屏（DPR 1~1.5）中档就是原生分辨率
   const TOUCH_FIRST = (() => { try { return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches; } catch (_) { return false; } })();
   const dprSoft = Math.min(DPR_BASE, TOUCH_FIRST ? 1.25 : 1.5);
+  // v2.5：每个档位新增「渲染像素预算 px（单位：百万像素）」和「行人上限 peds」。
+  // 之前只按 DPR 算像素比：在 2K / 4K 高分屏（或 150% / 200% 系统缩放）下，高画质会落到 1000 万～2000 万像素，
+  // 实测 RTX 3060 笔记本在 4000×2500 只有 42 帧、4800×2700 只有 35 帧、6000×3375 只有 24 帧 ——
+  // 这就是「显卡不差但一进游戏就卡」的根因：瓶颈全在按像素数线性增长的后处理（SSAO / SSR / Bloom / SMAA / 锐化）上。
+  // 现在实际像素比 = min(档位像素比, sqrt(像素预算 / 窗口面积))：1080p 窗口画质不变；高分屏把总像素封顶在预算内，帧率不再随屏幕分辨率崩塌。
+  // direct=极简档：关闭阴影 + 全部后处理（只保留 RenderPass → 色调映射输出），给软件渲染 / 核显 / 省电模式兜底。
   const PERF_PRESETS = {
-    low:    { label: '低',   pr: Math.max(0.85, dprSoft * 0.8),                 shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false, sharp: 0.6,  shadowEvery: 2 },
-    medium: { label: '中',   pr: dprSoft,                                       shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true,  sharp: 0.5,  shadowEvery: 2 },
-    high:   { label: '高',   pr: Math.min(2.0, Math.max(1.25, DPR_BASE * 1.25)), shadow: 2048, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.44, shadowEvery: 2 },
-    ultra:  { label: '极致', pr: Math.min(2.5, Math.max(2.0, DPR_BASE * 1.6)),  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.36, shadowEvery: 1 },
+    minimal: { label: '极简', pr: 0.7,  px: 0.55, shadow: 0,    ssao: false, ssr: false, bloom: false, smaa: false, sharp: 0,    grade: false, shadowEvery: 99, peds: 80 },
+    low:     { label: '低',   pr: Math.max(0.85, dprSoft * 0.8), px: 1.3,  shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false, sharp: 0.55, grade: true,  shadowEvery: 3,  peds: 180 },
+    medium:  { label: '中',   pr: dprSoft,                 px: 2.4,  shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true,  sharp: 0.5,  grade: true,  shadowEvery: 2,  peds: 400 },
+    high:    { label: '高',   pr: Math.min(2.0, Math.max(1.25, DPR_BASE * 1.25)), px: 4.0,  shadow: 2048, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.44, grade: true,  shadowEvery: 2,  peds: 700 },
+    ultra:   { label: '极致', pr: Math.min(2.5, Math.max(2.0, DPR_BASE * 1.6)),  px: 6.0,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true,  sharp: 0.36, grade: true,  shadowEvery: 1,  peds: 700 },
   };
-  const AUTO_LADDER = ['high', 'medium', 'low']; // 自动模式的降档阶梯（从检测到的档位开始向下）
+  const AUTO_LADDER = ['high', 'medium', 'low', 'minimal']; // 自动模式的降档阶梯（从检测到的档位开始向下）
   let curPR = Math.min(DPR, 2);
   let perfLevel = 'auto';   // 'auto' 或手动档位名
   let effPreset = 'high';   // 当前实际生效的预设
   let shadowEvery = 2;
   let shadowForce = true;
   let frameNo = 0;
+  let pedCap = 700;         // v2.5：当前档位的行人上限
+  let resScale = 1;         // v2.5：自动模式到最低档后仍卡顿时，额外的分辨率缩放（0.5~1）
   // 各向异性过滤上限（v2.0）：把场景里所有贴图拉到显卡支持的上限，斜视路面 / 楼面时不再糊成一片
   const ANISO_MAX = (() => { try { return Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1); } catch (_) { return 1; } })();
   const ANISO_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'specularMap'];
@@ -4277,8 +4296,9 @@ export function createView(container) {
       }
     });
   }
-  // 根据 WebGL 报告的显卡型号粗略判断设备档位：
-  // 独显（NVIDIA / AMD RX / Apple / Intel Arc）→ high；核显（Intel UHD/Iris、AMD Radeon Graphics）→ medium；软件渲染 → low
+  // 根据 WebGL 报告的显卡型号粗略判断「起始」档位（自动模式只从这里开始，之后完全按实测帧率升降）：
+  // 独显（NVIDIA / AMD RX / Apple / Intel Arc）→ high；核显（Intel UHD/Iris、AMD Radeon Graphics）→ low（v2.5：核显从中档起步实测仍常低于 30 帧，改为低档起步，流畅会自动升回）；
+  // 软件渲染（SwiftShader / Basic Render，常见于关闭了「图形加速」的浏览器或远程桌面）→ minimal 极简档起步；未知显卡按核心数保守起步。
   function detectHwLevel() {
     let gpu = '';
     try {
@@ -4289,34 +4309,63 @@ export function createView(container) {
     const g = gpu.toLowerCase();
     const cores = navigator.hardwareConcurrency || 4;
     hwGpuName = gpu;
-    if (/swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/.test(g)) return 'low';
+    if (/swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/.test(g)) return 'minimal';
     if (/geforce|nvidia|rtx|gtx|quadro|radeon\s*(rx|pro)|apple m\d|apple gpu|intel arc/.test(g)) return cores >= 6 ? 'high' : 'medium';
-    if (/intel|uhd|iris|radeon.*graphics|vega|adreno|mali|powervr/.test(g)) return 'medium';
-    return cores >= 8 ? 'high' : 'medium';
+    if (/intel|uhd|iris|radeon.*graphics|vega|adreno|mali|powervr/.test(g)) return 'low';
+    return cores >= 8 ? 'medium' : 'low';
   }
   let hwGpuName = '';
   let hwLevel = 'high';
   let autoIdx = 0; // 自动模式下当前处于 AUTO_LADDER 的第几档（0 = 硬件对应最高档）
-  let lowFx = false; // v2.4：低画质预设标记（更激进的行人 / 树木 LOD）
-  function applyPreset(key) {
-    lowFx = key === 'low';
-    const p = PERF_PRESETS[key] || PERF_PRESETS.medium;
-    effPreset = key;
-    curPR = p.pr;
+  let lowFx = false; // v2.4：低画质预设标记（更激进的行人 / 树木 LOD；v2.5 起极简档也算 lowFx）
+  // 当前窗口面积下，某档位最终生效的像素比：档位像素比与「像素预算」取小（下限 0.45，避免极小窗口过糊）
+  function effPixelRatio(p) {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    const cap = Math.sqrt((p.px * 1e6) / (w * h));
+    return Math.max(0.45, Math.min(p.pr, cap));
+  }
+  function applySizes() {
     renderer.setPixelRatio(curPR);
     renderer.setSize(container.clientWidth, container.clientHeight);
     composer.setPixelRatio(curPR);
     composer.setSize(container.clientWidth, container.clientHeight);
-    const sm = sun.shadow.mapSize.width;
-    if (sm !== p.shadow) {
-      sun.shadow.mapSize.set(p.shadow, p.shadow);
+  }
+  // 阴影开 / 关切换会改变着色器变体，需要让材质重新编译一次
+  function recompileMaterials() {
+    scene.traverse((o) => {
+      const m = o.material;
+      if (!m) return;
+      const list = Array.isArray(m) ? m : [m];
+      for (const mat of list) mat.needsUpdate = true;
+    });
+  }
+  function applyPreset(key) {
+    lowFx = key === 'low' || key === 'minimal';
+    const p = PERF_PRESETS[key] || PERF_PRESETS.medium;
+    effPreset = key;
+    resScale = 1;
+    curPR = effPixelRatio(p);
+    applySizes();
+    // 阴影：shadow=0 表示该档位完全关闭阴影（极简档）；关闭时释放阴影贴图
+    const shOn = p.shadow > 0;
+    if (renderer.shadowMap.enabled !== shOn || sun.castShadow !== shOn) {
+      renderer.shadowMap.enabled = shOn;
+      sun.castShadow = shOn;
+      shadowForce = true;
+      recompileMaterials();
+    }
+    const wantSM = shOn ? p.shadow : 1024;
+    if (sun.shadow.mapSize.width !== wantSM) {
+      sun.shadow.mapSize.set(wantSM, wantSM);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       shadowForce = true;
     }
+    pedCap = p.peds || 700;
     aoPass.enabled = p.ssao;
     ssrPass.enabled = p.ssr;
     bloom.enabled = p.bloom;
     smaa.enabled = p.smaa;
+    gradePass.enabled = p.grade !== false;
     sharpPass.enabled = p.sharp > 0.001;
     sharpPass.uniforms.uSharp.value = p.sharp;
     shadowEvery = p.shadowEvery || 1;
@@ -4343,6 +4392,22 @@ export function createView(container) {
     autoIdx = ni;
     applyPreset(AUTO_LADDER[autoIdx]);
     return effPreset;
+  }
+  // v2.5：自动模式已到最低档（极简）仍撑不住时，继续按 ×0.85 步进降低渲染分辨率（升档方向 ×1/0.85 回升），返回新的像素比（没变返回 null）
+  function autoRes(dir) {
+    if (perfLevel !== 'auto') return null;
+    const p = PERF_PRESETS[effPreset] || PERF_PRESETS.medium;
+    const base = effPixelRatio(p);
+    let ns = resScale * (dir > 0 ? 0.85 : 1 / 0.85);
+    ns = Math.max(0.45, Math.min(1, ns));
+    const np = Math.max(0.4, base * ns);
+    if (Math.abs(np - curPR) < 0.01) return null;
+    resScale = ns;
+    curPR = np;
+    applySizes();
+    resize();
+    shadowForce = true;
+    return +curPR.toFixed(2);
   }
 
   // ---------------- 照片模式：超高分辨率导出 PNG（dataURL） ----------------
@@ -4373,7 +4438,7 @@ export function createView(container) {
   return {
     renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, sharpPass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
-    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, capturePhoto, warmup,
+    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, autoRes, capturePhoto, warmup,
     syncBusRoutes, setBusDraft,
     refreshTerrain, syncFerries, syncMetro, updateMetro, setOneWayHighlight, syncUnlock, thumbnail,
     get perf() { return perfLevel; },
@@ -4385,6 +4450,8 @@ export function createView(container) {
         preset: effPreset, pr: +curPR.toFixed(3), dpr: +DPR_BASE.toFixed(3),
         aniso: ANISO_MAX, sharp: sharpPass.uniforms.uSharp.value, sharpOn: !!sharpPass.enabled,
         size: [renderer.domElement.width, renderer.domElement.height],
+        resScale: +resScale.toFixed(2), peds: pedCap, shadows: !!renderer.shadowMap.enabled,
+        pxBudget: (PERF_PRESETS[effPreset] || PERF_PRESETS.medium).px,
       };
     },
     get season() { return curSeasonKey; },

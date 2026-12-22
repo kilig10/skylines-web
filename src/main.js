@@ -283,7 +283,7 @@ window.__skylines = {
   zone3At: (x, z, d = 1, sp = 0) => zoneAt(state, x, z, zoneCode(ZONE_I, d), sp),
   flood: (lv = 1) => { state.floodLvl = lv; return state.floodLvl; },
   skipToMonthEnd: () => { const rem = state.day % 30; advanceDays(state, rem === 0 ? 30 : 30 - rem); hud.update(state, tool); },
-  perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps }),
+  perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps, hw: view ? view.hw.gpu : '', hwLevel: view ? view.hw.level : '', autoIdx: view ? view.hw.autoIdx : 0, info: view ? view.renderInfo : null }),
   ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
 };
 
@@ -1209,10 +1209,15 @@ let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false, lastFps = 0;
 // v1.7 自适应画质（仅「自动」模式）：连续两个 0.6s 窗口低于阈值 → 自动降一档；长时间高于阈值 → 自动升回
 // v2.0：刚启动 / 刚切档后先给 4 秒宽限期（避开着色器编译、缓冲重建的抖动）；降档后 45 秒内不再自动升回，
 // 若升回后 25 秒内又被迫降档（说明这档撑不住）则冷却 120 秒，杜绝高/中两档来回跳的「乒乓」现象
-const PERF_NAMES = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
-const AUTO_GRACE_S = 4, AUTO_UP_HOLD_S = 45, AUTO_FLAP_HOLD_S = 120;
-let autoBad = 0, autoGood = 0, autoCool = 0, autoFloorWarned = false;
+const PERF_NAMES = { auto: '自动', minimal: '极简', low: '低', medium: '中', high: '高', ultra: '极致' };
+// v2.5：宽限期从 4 秒缩短到 2.6 秒（着色器已在启动时预热，进图后很快就能测出真实帧率），
+// 严重卡顿（< 24 帧）单个窗口就直接降档，不再等满两个窗口；最低档「极简」仍撑不住时继续降渲染分辨率
+const AUTO_GRACE_S = 2.6, AUTO_UP_HOLD_S = 45, AUTO_FLAP_HOLD_S = 120;
+let autoBad = 0, autoGood = 0, autoCool = 0, autoFloorWarned = false, autoResToastAt = -1e9;
 let autoGrace = AUTO_GRACE_S, autoUpHold = 0, autoUpAt = -1e9;
+// v2.5：单帧超长（> 300ms，例如点「月底」快进、读档、导入、切换画质时主线程被占住）会污染帧率采样，
+// 不能因此误判成「显卡撑不住」而自动降档：含长帧的窗口连续出现不到 3 次时直接跳过，不计入升降档
+let hitchSeen = false, hitchWins = 0;
 
 function frame() {
   requestAnimationFrame(frame);
@@ -1277,6 +1282,7 @@ function frame() {
   // 帧率监测（不显示在界面上）：自动模式下按帧率自动升降档；已到最低档仍低于 24 FPS 才提示手动处理
   if (!document.hidden) {
     fpsFrames++; fpsT += rawDt;
+    if (rawDt > 0.3) hitchSeen = true;
     if (autoCool > 0) autoCool -= rawDt;
     if (autoUpHold > 0) autoUpHold -= rawDt;
     if (autoGrace > 0) autoGrace -= rawDt;
@@ -1284,22 +1290,37 @@ function frame() {
       const fps = fpsFrames / fpsT;
       lastFps = fps;
       fpsFrames = 0; fpsT = 0;
+      const hitch = hitchSeen; hitchSeen = false;
+      if (hitch) hitchWins++; else hitchWins = 0;
+      const contaminated = hitch && hitchWins < 3; // 偶发长帧（不是持续低帧）→ 这个窗口的帧率不作数
       // 设了帧率上限时，阈值跟着上限走（例如 30 帧上限下 28 帧算「充足」，不应反复升降档）
       const lowTh = fpsCap > 0 ? Math.min(38, fpsCap * 0.62) : 38;
       const highTh = fpsCap > 0 ? Math.min(56, fpsCap * 0.93) : 56;
-      if (qualityPref === 'auto' && autoGrace <= 0) {
+      if (contaminated) { autoBad = 0; autoGood = 0; }
+      else if (qualityPref === 'auto' && autoGrace <= 0) {
         if (autoCool <= 0) {
           if (fps < lowTh) {
             autoBad++; autoGood = 0;
-            if (autoBad >= 2) {
+            const severe = fps < 24; // 严重卡顿：一个窗口就降，不等第二个
+            if (autoBad >= (severe ? 1 : 2)) {
               autoBad = 0;
               const r = view.autoStep(1);
               if (r) {
                 // 刚升回不到 25 秒又撑不住 → 这一档明显不合适，拉长冷却；否则普通冷却
                 const wasFlap = performance.now() - autoUpAt < 25000;
                 autoUpHold = wasFlap ? AUTO_FLAP_HOLD_S : AUTO_UP_HOLD_S;
-                autoCool = 2.6; lowStreak = 0; autoGrace = 1.5;
+                autoCool = severe ? 1.0 : 2.2; lowStreak = 0; autoGrace = severe ? 0.7 : 1.4;
                 hud.toast(`帧率偏低，已自动把画质降到「${PERF_NAMES[r]}」`, 2600);
+              } else if (view.autoRes) {
+                // 已在最低档「极简」：继续按 ×0.85 降低渲染分辨率，直到帧率恢复或触底
+                const prNow = view.autoRes(1);
+                if (prNow) {
+                  autoCool = severe ? 1.0 : 1.6; autoGrace = 0.6;
+                  if (performance.now() - autoResToastAt > 20000) {
+                    autoResToastAt = performance.now();
+                    hud.toast(`帧率仍然偏低，已自动把渲染分辨率降到 ${Math.round(prNow * 100)}%`, 2400);
+                  }
+                }
               }
             }
           } else if (fps > highTh && autoUpHold <= 0) {
@@ -1311,17 +1332,21 @@ function frame() {
                 autoCool = 5; autoGrace = 2.5;
                 autoUpAt = performance.now(); // 「刚升回」的计时起点：之后 25 秒内若又被降档就判为乒乓
                 hud.toast(`帧率充足，已自动把画质升回「${PERF_NAMES[r]}」`, 1800);
+              } else if (view.autoRes && view.renderInfo && view.renderInfo.resScale < 1) {
+                // 已在最高可用档：把之前为保帧率压低的渲染分辨率逐步升回去
+                const prUp = view.autoRes(-1);
+                if (prUp) { autoCool = 4; autoGrace = 1.6; autoUpAt = performance.now(); }
               }
             }
           } else { autoBad = 0; autoGood = 0; }
         }
       }
-      if (fps < 24) {
+      if (fps < 24 && !contaminated) {
         lowStreak++;
         if (lowStreak >= 5 && !lowWarned) {
           lowWarned = true;
-          if (qualityPref === 'auto' && view.effPerf !== 'low') hud.toast('当前帧率偏低，正在自动降低画质…', 2600);
-          else hud.toast('帧率仍然偏低：可在「☰ 菜单」把画质调到「低」，或关闭其它占显卡的程序', 3200);
+          if (qualityPref === 'auto') hud.toast('当前帧率偏低，仍在自动降低画质 / 分辨率…', 2600);
+          else hud.toast('帧率仍然偏低：可在「☰ 菜单」把画质调到「低 / 极简」，或检查浏览器的「图形加速」是否已开启', 3600);
         }
       } else lowStreak = 0;
     }
@@ -1393,6 +1418,10 @@ async function boot() {
     view.controls.touches.ONE = touchPanUI() ? THREE.TOUCH.PAN : null;
     view.controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
     view.warmup();
+    // v2.5：识别到浏览器在用 CPU 软件渲染（未开图形加速 / 远程桌面）时明确告诉用户原因，否则极简档也会很卡却不知道为什么
+    if (savedPerf === 'auto' && view.hw && view.hw.level === 'minimal') {
+      setTimeout(() => hud.toast('⚠️ 未检测到显卡加速（浏览器正在用 CPU 软件渲染），画面会非常卡。请在 Edge「设置 → 系统和性能」里打开「使用图形加速」并重启浏览器', 7000), 1500);
+    }
 
     setLd(0.9, '正在载入存档…');
     await nextFrame();
