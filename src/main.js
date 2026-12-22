@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
 import { simStep, advanceDays } from './core/sim.js';
+import { updateEnvironment } from './core/environment.js';
 import { rushFactor } from './core/traffic.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize } from './core/save.js';
 import { createAudio } from './core/audio.js';
@@ -489,6 +490,9 @@ function frame() {
   lastFrame = now;
 
   simStep(state, dt);
+
+  // 读档 / 导入 / 撤销 / 新游戏后（环境数组未生成时）立即补算一次污染 / 噪音 / 地价
+  if (!state.land) { try { updateEnvironment(state); } catch (_) {} }
 
   const roadsDirty = state.dirtyRoads, zonesDirty = state.dirtyZones, bDirty = state.dirtyBuildings;
   if (roadsDirty) { view.syncRoads(state); state.dirtyRoads = false; }

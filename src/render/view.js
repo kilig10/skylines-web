@@ -1171,11 +1171,27 @@ export function createView(container) {
             r = ok ? 60 : 230; g = ok ? 220 : 70; b = ok ? 110 : 60; a = 220;
           }
         } else if (dataViewMode === 'land') {
-          let v = 0.15;
-          if (net) { if (net.park && net.park[i]) v += 0.3; if (net.bus && net.bus[i]) v += 0.25; if (net.edu && net.edu[i]) v += 0.1; }
-          const code = s.zones[i];
-          if (code) { const t = codeType(code); v += t === 2 ? 0.2 : t === 1 ? 0.1 : -0.15; }
-          r = 60 + 190 * Math.max(0, Math.min(1, v)); g = 60 + 170 * Math.max(0, Math.min(1, v)); b = 40 + 80 * Math.max(0, Math.min(1, v)); a = 210;
+          if (s.land) {
+            // 地价：红（低）→ 黄 → 绿（高）
+            const v = s.land[i] / 100;
+            r = 225 - 165 * v; g = 70 + 150 * v; b = 62 - 10 * v; a = 205;
+          } else {
+            let v = 0.15;
+            if (net) { if (net.park && net.park[i]) v += 0.3; if (net.bus && net.bus[i]) v += 0.25; if (net.edu && net.edu[i]) v += 0.1; }
+            const code = s.zones[i];
+            if (code) { const t = codeType(code); v += t === 2 ? 0.2 : t === 1 ? 0.1 : -0.15; }
+            r = 60 + 190 * Math.max(0, Math.min(1, v)); g = 60 + 170 * Math.max(0, Math.min(1, v)); b = 40 + 80 * Math.max(0, Math.min(1, v)); a = 210;
+          }
+        } else if (dataViewMode === 'poll' && s.poll) {
+          // 污染：绿（清洁）→ 橙 → 红褐（重污染）
+          const pv = s.poll[i];
+          const v = Math.min(1, pv / 70);
+          r = 50 + 195 * v; g = 175 - 110 * v; b = 55 - 15 * v; a = pv > 2 ? 40 + 190 * v : 0;
+        } else if (dataViewMode === 'noise' && s.noise) {
+          // 噪音：蓝（安静）→ 紫 → 橙（吵）
+          const nz = s.noise[i];
+          const v = Math.min(1, nz / 70);
+          r = 55 + 195 * v; g = 95 + 55 * v; b = 225 - 130 * v; a = nz > 2 ? 40 + 190 * v : 0;
         } else {
           if (s.roads[i]) {
             const ok = net && net[dataViewMode] && net[dataViewMode][i];

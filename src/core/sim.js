@@ -1,6 +1,7 @@
 import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
+import { updateEnvironment } from './environment.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -58,6 +59,8 @@ function onDay(s) {
   utilityRisk(s);
   // 交通：按最新建筑分布重算每条路的流量与拥堵
   updateTraffic(s);
+  // 环境：污染 / 噪音扩散 + 地价（依赖最新建筑、设施与车流）
+  updateEnvironment(s, st);
   const cong = Math.min(1.2, (s.congestionBase || 0) * rushFactor(s));
 
   // 满意度：就业、财政 + 各项市政服务覆盖率 − 缺电缺水 − 税负 − 交通拥堵
@@ -76,6 +79,11 @@ function onDay(s) {
   // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
   if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
   if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
+  // 环境：地价高更满意（最多 ±7），污染 / 噪音拉低满意度（最多 −7 / −6）
+  const env = s.env;
+  if (env) {
+    hap += clamp((env.land - 50) * 0.14, -7, 7) - Math.min(7, env.poll * 0.07) - Math.min(6, env.noise * 0.055);
+  }
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -97,6 +105,8 @@ function growBuildings(s) {
       if (!adjacentToRoad(s, x, z)) continue;
       // 新建筑只会长在“通电 + 通水”的地面道路旁
       if (!roadServices(s, x, z)) continue;
+      // 重污染地块不长住宅（工业 / 商业不受限）
+      if (t === ZONE_R && s.poll && s.poll[i] > 55) continue;
       // 密度越高，长出一栋越慢（但容量大得多）
       const densSlow = dens === 2 ? 0.55 : dens === 1 ? 0.85 : 1.05;
       if (Math.random() < d * 0.002 * densSlow) {
@@ -134,6 +144,13 @@ function levelUpBuildings(s) {
     if (b.covEdu) p *= 1.35;
     if (!b.sewered) p *= 0.5;
     if (!b.garbage) p *= 0.6;
+    // 地价越高升级越快（0.72× ~ 1.44×）；住宅在重污染 / 高噪音地块明显放慢
+    const li = idx(b.x, b.z);
+    if (s.land) p *= 0.72 + (s.land[li] / 100) * 0.72;
+    if (b.type === ZONE_R) {
+      if (s.poll && s.poll[li] > 50) p *= 0.45;
+      if (s.noise && s.noise[li] > 65) p *= 0.6;
+    }
     if (Math.random() < p) {
       b.level++;
       s.dirtyBuildings = true;
@@ -213,13 +230,21 @@ function utilityRisk(s) {
   } else if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5 && s.day % 30 === 5) {
     s.lastEvent = { day: s.day, text: '🚽 污水厂满负荷，部分污水溢流（加建污水厂）' };
   }
+  // 环境提醒：污染 / 噪音偏高（每月各提醒一次，避免刷屏）
+  if (s.env && s.day % 30 === 20 && s.env.poll >= 45) {
+    s.lastEvent = { day: s.day, text: `🏭 城区平均污染偏高（${s.env.poll}）——把工业区、燃煤电厂、焚烧厂 / 污水厂挪到远离住宅的地方，左侧「污染」图层可查看范围` };
+  } else if (s.env && s.day % 30 === 10 && s.env.noise >= 58) {
+    s.lastEvent = { day: s.day, text: `🔊 城区平均噪音偏高（${s.env.noise}）——主干道 / 高速穿住宅区会吵，可修高架、改用公交或加公园缓冲，左侧「噪音」图层可查看` };
+  }
 }
 
 function settleMonth(s, st) {
   const tx = s.taxes, b = ECO.baseTax;
-  const resTax = s.pop * ECO.taxPop * (tx.r / b);
-  const comTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.c / b);
-  const indTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.i / b);
+  // 地价税收系数：平均地价高于 50 时最高 +10%，低于时最多 −7.5%
+  const landMul = 1 + clamp(((s.env && s.env.land) || 50) - 50, -15, 20) / 200;
+  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul;
+  const comTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.c / b) * landMul;
+  const indTax = s.jobsFilled * 0.5 * ECO.taxJob * (tx.i / b) * landMul;
   const income = resTax + comTax + indTax;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
@@ -241,6 +266,8 @@ function settleMonth(s, st) {
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax),
     expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),
     income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
+    landMul: +landMul.toFixed(3),
+    land: (s.env && s.env.land) || 50, poll: (s.env && s.env.poll) || 0, noise: (s.env && s.env.noise) || 0,
   };
   if (!s.ledger) s.ledger = [];
   s.ledger.push({ day: s.day, income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop) });

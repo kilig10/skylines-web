@@ -96,6 +96,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     } else {
       const d = getDate({ day: b.day });
       h += `<div class="rep-note">统计月份：${d.year} 年 ${d.month} 月 · 人口 ${fmt(b.pop)}</div>`;
+      h += `<div class="rep-note">平均地价 <b>${b.land !== undefined ? b.land : 50}</b>（税收系数 ×${b.landMul !== undefined ? b.landMul : '1.000'}）· 平均污染 <b>${b.poll !== undefined ? b.poll : 0}</b> · 平均噪音 <b>${b.noise !== undefined ? b.noise : 0}</b></div>`;
       h += `<div class="rep-grid" style="margin-top:8px">`;
       h += `<div class="rep-box"><h4>收入</h4>`;
       h += `<div class="rep-line pos"><span>住宅税</span><span>${fmtY(b.incRes)}</span></div>`;
