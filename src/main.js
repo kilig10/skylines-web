@@ -31,8 +31,9 @@ const hud = createHud({
     qualityPref = q;
     writePref('skylines-perf', q);
     view.applyPerf(q);
-    const names = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
-    hud.toast(`画质预设：${names[q] || q}`, 1500);
+    autoBad = 0; autoGood = 0; autoCool = 0; autoFloorWarned = false;
+    const eff = q === 'auto' ? `（自动选中：${PERF_NAMES[view.effPerf]}）` : '';
+    hud.toast(`画质预设：${PERF_NAMES[q] || q}${eff}`, 1800);
   },
   onMute: () => {
     mutedPref = !audio.muted;
@@ -431,6 +432,14 @@ window.addEventListener('keydown', (e) => {
     else setTool('none');
   }
   else if (e.code === 'KeyT') { state.day += 15; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果
+  else if (e.code === 'KeyM') { // 一键静音 / 恢复音效
+    mutedPref = !audio.muted;
+    audio.setMuted(mutedPref);
+    writePref('skylines-mute', mutedPref ? '1' : '0');
+    const mb = document.getElementById('btn-mute');
+    if (mb) mb.textContent = mutedPref ? '🔇 音效关' : '🔊 音效开';
+    hud.toast(mutedPref ? '🔇 音效已关闭（按 M 恢复）' : '🔊 音效已开启', 1600);
+  }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -482,11 +491,15 @@ if (hasLocal() && loadLocal(state)) {
 let lastFrame = performance.now();
 let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false;
+// v1.7 自适应画质（仅「自动」模式）：连续两个 0.6s 窗口低于 38 FPS → 自动降一档；长时间 >56 FPS → 自动升回
+const PERF_NAMES = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
+let autoBad = 0, autoGood = 0, autoCool = 0, autoFloorWarned = false;
 
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
-  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  const rawDt = Math.max(0.0005, (now - lastFrame) / 1000);
+  const dt = Math.min(rawDt, 0.1);
   lastFrame = now;
 
   simStep(state, dt);
@@ -509,17 +522,38 @@ function frame() {
   view.updateEnv(state, dt);
   view.render();
 
-  // 连续 3 秒多低于 24 FPS 时提示降画质（仅提示，不自动改设置；帧率不显示在界面上）
+  // 帧率监测（不显示在界面上）：自动模式下按帧率自动升降档；已到最低档仍低于 24 FPS 才提示手动处理
   if (!document.hidden) {
-    fpsFrames++; fpsT += dt;
+    fpsFrames++; fpsT += rawDt;
+    if (autoCool > 0) autoCool -= rawDt;
     if (fpsT >= 0.6) {
-      const fps = Math.round(fpsFrames / fpsT);
+      const fps = fpsFrames / fpsT;
       fpsFrames = 0; fpsT = 0;
+      if (qualityPref === 'auto') {
+        if (autoCool <= 0) {
+          if (fps < 38) {
+            autoBad++; autoGood = 0;
+            if (autoBad >= 2) {
+              autoBad = 0;
+              const r = view.autoStep(1);
+              if (r) { autoCool = 2.6; lowStreak = 0; hud.toast(`帧率偏低，已自动把画质降到「${PERF_NAMES[r]}」`, 2600); }
+            }
+          } else if (fps > 56) {
+            autoGood++; autoBad = 0;
+            if (autoGood >= 10) {
+              autoGood = 0;
+              const r = view.autoStep(-1);
+              if (r) { autoCool = 5; hud.toast(`帧率充足，已自动把画质升回「${PERF_NAMES[r]}」`, 1800); }
+            }
+          } else { autoBad = 0; autoGood = 0; }
+        }
+      }
       if (fps < 24) {
         lowStreak++;
-        if (lowStreak >= 5 && !lowWarned && qualityPref === 'auto') {
+        if (lowStreak >= 5 && !lowWarned) {
           lowWarned = true;
-          hud.toast(`当前帧率偏低，可在「☰ 菜单」把画质调到「中」或「低」`, 3200);
+          if (qualityPref === 'auto' && view.effPerf !== 'low') hud.toast('当前帧率偏低，正在自动降低画质…', 2600);
+          else hud.toast('帧率仍然偏低：可在「☰ 菜单」把画质调到「低」，或关闭其它占显卡的程序', 3200);
         }
       } else lowStreak = 0;
     }

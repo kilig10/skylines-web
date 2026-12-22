@@ -1498,7 +1498,9 @@ export function createView(container) {
   // 此时 readBuffer = AO 结果（颜色 + alpha 反射遮罩），场景真实深度还留在 writeBuffer 的深度贴图上。
   // 直接画进 writeBuffer 会「边采样它的深度贴图边写它」，触发 WebGL 反馈环，
   // 所以先画进独立的 ssrRT（无深度附件），再用一个拷贝 quad 把结果写回 writeBuffer。
-  const ssrRT = new THREE.WebGLRenderTarget(RT_W, RT_H, { type: THREE.HalfFloatType, depthBuffer: false });
+  // v1.7：SSR 在半分辨率目标上计算（反射本身是软焦效果），再线性放大拷回，省约 3/4 的像素开销
+  const SSR_SCALE = 0.5;
+  const ssrRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(RT_W * SSR_SCALE)), Math.max(1, Math.floor(RT_H * SSR_SCALE)), { type: THREE.HalfFloatType, depthBuffer: false });
   const ssrMat = new THREE.ShaderMaterial({
     uniforms: SSR_SHADER.uniforms,
     vertexShader: SSR_SHADER.vertexShader,
@@ -1518,7 +1520,7 @@ export function createView(container) {
   const ssrPass = {
     enabled: true, needsSwap: true, clear: false, renderToScreen: false,
     uniforms: SSR_SHADER.uniforms,
-    setSize(w, h) { ssrRT.setSize(Math.max(1, w), Math.max(1, h)); },
+    setSize(w, h) { ssrRT.setSize(Math.max(1, Math.floor(w * SSR_SCALE)), Math.max(1, Math.floor(h * SSR_SCALE))); },
     render(r, writeBuffer, readBuffer) {
       const u = SSR_SHADER.uniforms;
       u.tDiffuse.value = readBuffer.texture;
@@ -3328,22 +3330,44 @@ export function createView(container) {
   }
   window.addEventListener('resize', resize);
 
-  // ---------------- 画质 / 性能预设 ----------------
+  // ---------------- 画质 / 性能预设（v1.7 重做：按显卡自适应 + 自动升降档 + 阴影隔帧） ----------------
+  // pr=像素比上限；shadow=阴影贴图边长；shadowEvery=阴影贴图每 N 帧更新一次（静止场景几乎看不出来）
   const PERF_PRESETS = {
-    low:    { label: '低',   pr: 0.8,  shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false },
-    medium: { label: '中',   pr: 1.0,  shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true },
-    high:   { label: '高',   pr: 1.5,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true },
-    ultra:  { label: '极致', pr: 2.0,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true },
+    low:    { label: '低',   pr: 0.75, shadow: 1024, ssao: false, ssr: false, bloom: false, smaa: false, shadowEvery: 2 },
+    medium: { label: '中',   pr: 1.0,  shadow: 2048, ssao: true,  ssr: false, bloom: true,  smaa: true,  shadowEvery: 2 },
+    high:   { label: '高',   pr: 1.25, shadow: 2048, ssao: true,  ssr: true,  bloom: true,  smaa: true,  shadowEvery: 2 },
+    ultra:  { label: '极致', pr: 2.0,  shadow: 4096, ssao: true,  ssr: true,  bloom: true,  smaa: true,  shadowEvery: 1 },
   };
+  const AUTO_LADDER = ['high', 'medium', 'low']; // 自动模式的降档阶梯（从检测到的档位开始向下）
   let curPR = Math.min(DPR, 2);
-  let perfLevel = 'auto';
-  function applyPerf(level) {
-    perfLevel = PERF_PRESETS[level] ? level : 'auto';
-    let p = PERF_PRESETS[perfLevel];
-    if (!p) {
-      const cores = navigator.hardwareConcurrency || 8;
-      p = DPR >= 2 ? PERF_PRESETS.medium : (cores >= 8 ? PERF_PRESETS.high : PERF_PRESETS.medium);
-    }
+  let perfLevel = 'auto';   // 'auto' 或手动档位名
+  let effPreset = 'high';   // 当前实际生效的预设
+  let shadowEvery = 2;
+  let shadowForce = true;
+  let frameNo = 0;
+  // 根据 WebGL 报告的显卡型号粗略判断设备档位：
+  // 独显（NVIDIA / AMD RX / Apple / Intel Arc）→ high；核显（Intel UHD/Iris、AMD Radeon Graphics）→ medium；软件渲染 → low
+  function detectHwLevel() {
+    let gpu = '';
+    try {
+      const gl = renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      gpu = String((ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || '');
+    } catch (_) {}
+    const g = gpu.toLowerCase();
+    const cores = navigator.hardwareConcurrency || 4;
+    hwGpuName = gpu;
+    if (/swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/.test(g)) return 'low';
+    if (/geforce|nvidia|rtx|gtx|quadro|radeon\s*(rx|pro)|apple m\d|apple gpu|intel arc/.test(g)) return cores >= 6 ? 'high' : 'medium';
+    if (/intel|uhd|iris|radeon.*graphics|vega|adreno|mali|powervr/.test(g)) return 'medium';
+    return cores >= 8 ? 'high' : 'medium';
+  }
+  let hwGpuName = '';
+  let hwLevel = 'high';
+  let autoIdx = 0; // 自动模式下当前处于 AUTO_LADDER 的第几档（0 = 硬件对应最高档）
+  function applyPreset(key) {
+    const p = PERF_PRESETS[key] || PERF_PRESETS.medium;
+    effPreset = key;
     curPR = p.pr;
     renderer.setPixelRatio(curPR);
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -3353,13 +3377,35 @@ export function createView(container) {
     if (sm !== p.shadow) {
       sun.shadow.mapSize.set(p.shadow, p.shadow);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+      shadowForce = true;
     }
     aoPass.enabled = p.ssao;
     ssrPass.enabled = p.ssr;
     bloom.enabled = p.bloom;
     smaa.enabled = p.smaa;
+    shadowEvery = p.shadowEvery || 1;
     resize();
+  }
+  function applyPerf(level) {
+    if (PERF_PRESETS[level]) {
+      perfLevel = level;
+      applyPreset(level);
+    } else {
+      perfLevel = 'auto';
+      hwLevel = detectHwLevel();
+      autoIdx = Math.max(0, AUTO_LADDER.indexOf(hwLevel));
+      applyPreset(AUTO_LADDER[autoIdx]);
+    }
     return perfLevel;
+  }
+  // 自动模式下的升降档：dir = +1 降一档，-1 升一档；返回新的生效预设名（没变则返回 null）
+  function autoStep(dir) {
+    if (perfLevel !== 'auto') return null;
+    const ni = clamp(autoIdx + dir, 0, AUTO_LADDER.length - 1);
+    if (ni === autoIdx) return null;
+    autoIdx = ni;
+    applyPreset(AUTO_LADDER[autoIdx]);
+    return effPreset;
   }
 
   // ---------------- 照片模式：超高分辨率导出 PNG（dataURL） ----------------
@@ -3384,8 +3430,10 @@ export function createView(container) {
   return {
     renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
-    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, capturePhoto,
+    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, capturePhoto,
     get perf() { return perfLevel; },
+    get effPerf() { return effPreset; },
+    get hw() { return { gpu: hwGpuName, level: hwLevel, autoIdx }; },
     get season() { return curSeasonKey; },
     get snowCover() { return snowGround.visible ? +snowMat.opacity.toFixed(2) : 0; },
     // 调试 / 自检：统计同车道相邻两车的间距与“车身重叠”的对数（正常应为 0）
@@ -3430,6 +3478,16 @@ export function createView(container) {
       for (const e of entries) if (e.n > 0) total++;
       return { meshes: entries.length, usedMeshes: total };
     },
-    render() { composer.render(); },
+    render() {
+      frameNo++;
+      // 阴影隔帧更新：阴影贴图每 shadowEvery 帧重算一次（车辆/行人的影子最多滞后 1 帧，肉眼看不出）
+      if (shadowEvery > 1) {
+        renderer.shadowMap.autoUpdate = false;
+        if (shadowForce || frameNo % shadowEvery === 0) { renderer.shadowMap.needsUpdate = true; shadowForce = false; }
+      } else {
+        renderer.shadowMap.autoUpdate = true;
+      }
+      composer.render();
+    },
   };
 }
