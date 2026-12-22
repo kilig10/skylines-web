@@ -72,7 +72,8 @@
     </div>
   </div>
 
-  <!-- 左侧：数据视图叠加层 -->
+  <!-- 数据图层：宽屏是左侧竖向列表；窄屏收成一个「🗺 图层」小按钮，点开才展开 -->
+  <button id="dv-toggle" class="panel" title="展开 / 收起数据图层">🗺 图层</button>
   <div id="dataview" class="panel">
     <div class="dv-title">数据图层</div>
     <button class="dvbtn active" data-mode="none">🗺 总览</button>
@@ -142,7 +143,7 @@
   <div id="hint" class="panel">
     左键 建造/规划（可按住拖动） · 视角工具下左键拖动 旋转 · 右键拖动 旋转 · 中键拖动 平移 · 滚轮 缩放 · WASD 移动镜头<br />
     快捷键：R 道路 · 1 住宅 · 2 商业 · 3 工业 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）<br />
-    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸；存档与画质在右上「☰ 菜单」里；左侧「数据图层」可看覆盖与环境热力。
+    选中道路/区划/设施后，工具栏上方会出现二级选项；高架可跨河、跨河岸；存档与画质在右上「☰ 菜单」里；「🗺 图层」按钮可展开数据图层看覆盖与环境热力。
   </div>
 
   <div id="toast"></div>

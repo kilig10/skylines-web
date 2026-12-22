@@ -468,6 +468,45 @@ export function createView(container) {
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.receiveShadow = true;
   scene.add(ground);
+  // 冬季积雪层：与地面同形的白色盖层（只覆盖草地/河岸，道路建筑因深度测试仍在上面），透明度随冬季强度变化
+  const snowMat = new THREE.MeshStandardMaterial({ color: 0xeef3f9, roughness: 0.86, metalness: 0.0, transparent: true, opacity: 0, depthWrite: false });
+  const snowGround = new THREE.Mesh(groundGeo, snowMat);
+  snowGround.position.y = 0.06;
+  snowGround.receiveShadow = true;
+  snowGround.visible = false;
+  snowGround.renderOrder = 1;
+  scene.add(snowGround);
+  // 积雪遮罩（alphaMap）：道路与河道透空（路面扫过雪、河面不结白盖），其余草地/空地覆盖
+  const SM_S = 4, SM_PX = N * SM_S;
+  const snowMaskCv = document.createElement('canvas');
+  snowMaskCv.width = snowMaskCv.height = SM_PX;
+  const snowMaskCtx = snowMaskCv.getContext('2d');
+  const snowMaskTex = new THREE.CanvasTexture(snowMaskCv);
+  snowMaskTex.magFilter = THREE.LinearFilter;
+  snowMaskTex.minFilter = THREE.LinearFilter;
+  snowMaskTex.generateMipmaps = false;
+  snowMat.alphaMap = snowMaskTex;
+  let snowMaskKey = -1;
+  function updateSnowMask(s) {
+    let key = 0;
+    for (let i = 0; i < s.roads.length; i++) if (s.roads[i]) key += i * s.roads[i];
+    if (key === snowMaskKey) return;
+    snowMaskKey = key;
+    const ctx = snowMaskCtx;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, SM_PX, SM_PX);
+    ctx.fillStyle = '#000000';
+    for (let z = 0; z < N; z++) {
+      const wz = (z - (N - 1) / 2) * CELL;
+      for (let x = 0; x < N; x++) {
+        const i = z * N + x;
+        if (s.roads[i] > 0) { ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); continue; }
+        const wx = (x - (N - 1) / 2) * CELL;
+        if (riverDepth(wx, wz) > 0.02) ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2);
+      }
+    }
+    snowMaskTex.needsUpdate = true;
+  }
 
   // ---------------- 河道水面 ----------------
   const waterNormal = makeWaterNormalTexture();
@@ -842,6 +881,53 @@ export function createView(container) {
   }
   const TREE_TINTS = [0xffffff, 0xf3f6ec, 0xe6efd8, 0xd6e2c0, 0xeadfc0, 0xc9dcae, 0xf0d2a0, 0xb9cf9c];
 
+  // ---------------- 季节配色（春 / 夏 / 秋 / 冬）：树冠、行道树按季节换色 ----------------
+  let curSeasonKey = 'summer';
+  const treeSeeds = [], pineSeeds = [];
+  const WHITE_COL = new THREE.Color(0xffffff);
+  const SPRING_PINK = 0.3;
+  // 返回乘法系数（顶点色是真实绿色，用 >1 的系数把绿树调成金黄/橙红/雪白）
+  function seasonMul(kind, season, h) {
+    if (kind === 'pine') {
+      if (season === 'winter') return [1.55, 1.8, 1.95];   // 挂雪的深绿
+      if (season === 'autumn') return [1.04, 1.0, 0.86];
+      if (season === 'spring') return [1.04, 1.14, 1.0];
+      return [0.95, 1.02, 0.92];
+    }
+    if (season === 'spring') return h < SPRING_PINK ? [3.7, 0.8, 3.35] : [1.16, 1.28, 0.95]; // 嫩绿 + 少量粉色花树（绿底×系数 → 粉白花冠）
+    if (season === 'autumn') return h < 0.3 ? [2.6, 0.68, 0.32] : h < 0.62 ? [2.7, 1.05, 0.28] : [2.5, 1.55, 0.42]; // 红 / 橙 / 金
+    if (season === 'winter') return [3.0, 3.3, 3.5];     // 枝头积雪
+    return [0.9, 1.02, 0.86];                            // 盛夏浓绿
+  }
+  function applySeasonTints() {
+    for (let k = 0; k < treeMesh.count; k++) {
+      const h = treeSeeds[k] !== undefined ? treeSeeds[k] : 0.5;
+      const m = seasonMul('leaf', curSeasonKey, h);
+      tmpColor.setHex(TREE_TINTS[Math.floor(h * TREE_TINTS.length) % TREE_TINTS.length]);
+      tmpColor.r *= m[0]; tmpColor.g *= m[1]; tmpColor.b *= m[2];
+      treeMesh.setColorAt(k, tmpColor);
+    }
+    if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
+    for (let k = 0; k < pineMesh.count; k++) {
+      const h = pineSeeds[k] !== undefined ? pineSeeds[k] : 0.5;
+      const m = seasonMul('pine', curSeasonKey, h);
+      tmpColor.setHex(TREE_TINTS[Math.floor(h * TREE_TINTS.length) % TREE_TINTS.length]).lerp(WHITE_COL, 0.35);
+      tmpColor.r *= m[0]; tmpColor.g *= m[1]; tmpColor.b *= m[2];
+      pineMesh.setColorAt(k, tmpColor);
+    }
+    if (pineMesh.instanceColor) pineMesh.instanceColor.needsUpdate = true;
+  }
+  function applyStreetSeasonTints() {
+    for (let k = 0; k < streetTree.count; k++) {
+      const b = 0.82 + hashRnd(k, 113) * 0.3;
+      const hh = hashRnd(k, 777);
+      const m = seasonMul('leaf', curSeasonKey, hh);
+      tmpColor.setRGB(b * m[0], b * m[1], b * m[2]);
+      streetTree.setColorAt(k, tmpColor);
+    }
+    if (streetTree.instanceColor) streetTree.instanceColor.needsUpdate = true;
+  }
+
   // ---------------- 车辆（多部件低模：车漆 / 玻璃轮胎保险杠 / 前灯 / 尾灯） ----------------
   const carBodyGeo = (() => {
     const g = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
@@ -1036,6 +1122,23 @@ export function createView(container) {
   rainLines.visible = false;
   rainLines.renderOrder = 6;
   scene.add(rainLines);
+
+  // ---------------- 雪：冬季雪花粒子（跟随镜头目标缓慢飘落） ----------------
+  const SNOW_N = 1500, SNOW_W = 130, SNOW_H = 55, SNOW_D = 130;
+  const snowDrops = new Float32Array(SNOW_N * 3);
+  for (let i = 0; i < SNOW_N; i++) {
+    snowDrops[i * 3] = (Math.random() - 0.5) * SNOW_W;
+    snowDrops[i * 3 + 1] = Math.random() * SNOW_H;
+    snowDrops[i * 3 + 2] = (Math.random() - 0.5) * SNOW_D;
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowDrops, 3));
+  const snowPtcMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.6, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: true });
+  const snowPoints = new THREE.Points(snowGeo, snowPtcMat);
+  snowPoints.frustumCulled = false;
+  snowPoints.visible = false;
+  snowPoints.renderOrder = 6;
+  scene.add(snowPoints);
 
   // ---------------- 雨天水洼 / 彩虹 ----------------
   const puddleMat = new THREE.MeshStandardMaterial({ color: 0x18222c, roughness: 0.04, metalness: 0.35, transparent: true, opacity: 0, envMapIntensity: 1.05, depthWrite: false });
@@ -1645,6 +1748,7 @@ export function createView(container) {
     puddleMesh.count = pdn; puddleMesh.instanceMatrix.needsUpdate = true;
     streetTree.count = stn; streetTree.instanceMatrix.needsUpdate = true;
     if (streetTree.instanceColor) streetTree.instanceColor.needsUpdate = true;
+    applyStreetSeasonTints(); // 行道树也按当前季节换色
     parkedMesh.count = pkn; parkedMesh.instanceMatrix.needsUpdate = true;
     if (parkedMesh.instanceColor) parkedMesh.instanceColor.needsUpdate = true;
     updateSignals();
@@ -1886,6 +1990,7 @@ export function createView(container) {
   // ---------------- 树木 ----------------
   function syncTrees(s) {
     dummy.rotation.set(0, 0, 0);
+    treeSeeds.length = 0; pineSeeds.length = 0;
     let nT = 0, nP = 0;
     for (let z = 0; z < N && nT + nP < MAXTREES; z++) {
       for (let x = 0; x < N && nT + nP < MAXTREES; x++) {
@@ -1902,18 +2007,28 @@ export function createView(container) {
         dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
         dummy.updateMatrix();
         const isPine = hashRnd(i, 783) < 0.38;
-        const tint = TREE_TINTS[Math.floor(hashRnd(i, 784) * TREE_TINTS.length)];
+        const hSeed = hashRnd(i, 784);
+        const tint = TREE_TINTS[Math.floor(hSeed * TREE_TINTS.length) % TREE_TINTS.length];
         if (isPine) {
           pineMesh.setMatrixAt(nP, dummy.matrix);
-          pineMesh.setColorAt(nP, tmpColor.setHex(tint).lerp(new THREE.Color(0xffffff), 0.35));
+          const pm = seasonMul('pine', curSeasonKey, hSeed);
+          tmpColor.setHex(tint).lerp(WHITE_COL, 0.35);
+          tmpColor.r *= pm[0]; tmpColor.g *= pm[1]; tmpColor.b *= pm[2];
+          pineMesh.setColorAt(nP, tmpColor);
+          pineSeeds[nP] = hSeed;
           nP++;
         } else {
           treeMesh.setMatrixAt(nT, dummy.matrix);
-          treeMesh.setColorAt(nT, tmpColor.setHex(tint));
+          const lm = seasonMul('leaf', curSeasonKey, hSeed);
+          tmpColor.setHex(tint);
+          tmpColor.r *= lm[0]; tmpColor.g *= lm[1]; tmpColor.b *= lm[2];
+          treeMesh.setColorAt(nT, tmpColor);
+          treeSeeds[nT] = hSeed;
           nT++;
         }
       }
     }
+    treeSeeds.length = nT; pineSeeds.length = nP;
     treeMesh.count = nT; treeMesh.instanceMatrix.needsUpdate = true;
     if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
     pineMesh.count = nP; pineMesh.instanceMatrix.needsUpdate = true;
@@ -1939,6 +2054,20 @@ export function createView(container) {
   }
   function carY(s, x, z) { return isElevType(s.roads[idx(x, z)]) ? ELEVATED_Y : 0.3; }
 
+  // 新车出生位置：避开同一车道已有车辆（避免一刷出来就叠在别的车上）
+  function safeSpawnT(x, z, dx, dz) {
+    for (let att = 0; att < 8; att++) {
+      const t = Math.random();
+      let ok = true;
+      for (let k = 0; k < cars.length; k++) {
+        const o = cars[k];
+        if (o.fx === x && o.fz === z && o.tx === x + dx && o.tz === z + dz && Math.abs(o.t - t) < 0.85) { ok = false; break; }
+      }
+      if (ok) return t;
+    }
+    return -1;
+  }
+
   function spawnCar(s, bus) {
     if (!carCells.length) return null;
     // 流量越大的路段越容易刷出车（多抽几个候选，取流量最大的）
@@ -1960,16 +2089,18 @@ export function createView(container) {
     }
     if (!dirs.length) return null;
     const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
+    const t0 = safeSpawnT(x, z, dx, dz);
+    if (t0 < 0) return null;
     if (bus) {
       return {
-        fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
+        fx: x, fz: z, tx: x + dx, tz: z + dz, t: t0,
         v: 0.42 + Math.random() * 0.1,
         color: BUS_COLORS[(Math.random() * BUS_COLORS.length) | 0],
         sx: 1, sl: 1, sh: 1, bus: true,
       };
     }
     return {
-      fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
+      fx: x, fz: z, tx: x + dx, tz: z + dz, t: t0,
       v: 0.5 + Math.random() * 0.45,
       color: CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0],
       sx: 0.93 + Math.random() * 0.14,
@@ -1997,13 +2128,13 @@ export function createView(container) {
     let guard = 0;
     while (cars.length - nBus < carTarget && cars.length < MAXCARS && guard++ < 50) {
       const c = spawnCar(s);
-      if (!c) break;
+      if (!c) continue; // 这条车道入口太挤：换下一条候选再试
       cars.push(c);
     }
-    let guard2 = 0;
-    while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 20) {
+    let guard2 = 0, misses = 0;
+    while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 30 && misses < 10) {
       const c = spawnCar(s, true);
-      if (!c) break;
+      if (!c) { misses++; continue; }
       cars.push(c); nBus++;
     }
     // 超员裁剪：优先裁小汽车，不足再裁公交
@@ -2055,6 +2186,35 @@ export function createView(container) {
     return null;
   }
 
+  // 车辆碰撞体积：同一车道（有向边 fx→tx）上从前往后排队，后车与前车至少保持「两车半长之和 + 0.4m 余量」的距离；
+  // 车头前方格子入口若已被别的车道的车占住，也要停在它后面，避免在路口穿模 / 重叠
+  const carGroups = new Map();
+  function resolveCarCollisions() {
+    carGroups.clear();
+    const N2c = N * N;
+    for (let k = 0; k < cars.length; k++) {
+      const c = cars[k];
+      const key = idx(c.fx, c.fz) * N2c + idx(c.tx, c.tz);
+      let g = carGroups.get(key);
+      if (!g) { g = []; carGroups.set(key, g); }
+      g.push(c);
+    }
+    // 半车身长（单位：格，1 格 = 8m）：小汽车约 5.2m → 0.33 格，公交车约 7.0m → 0.44 格
+    const halfLen = (c) => (c.bus ? 0.44 : 0.33);
+    const GAP = 0.05; // 额外 0.4m 安全余量
+    let blocked = 0;
+    for (const g of carGroups.values()) {
+      if (g.length < 2) continue;
+      g.sort((a, b) => b.t - a.t);
+      for (let j = 1; j < g.length; j++) {
+        const f = g[j], a = g[j - 1];
+        const maxT = a.t - halfLen(f) - halfLen(a) - GAP;
+        if (f.t > maxT) { f.t = Math.max(0, maxT); blocked++; }
+      }
+    }
+    return blocked;
+  }
+
   function updateCars(dt, s) {
     const mult = s.paused ? 0 : Math.min(s.speed, 2.5);
     rushCur = rushFactor(s);
@@ -2062,6 +2222,14 @@ export function createView(container) {
     const rush = rushCur;
     let write = 0;
     let slowN = 0;
+    // 每条有向车道 (fx,fz)→(tx,tz) 上最靠前的车位（t 最小），用于判断「下一格入口是否还有空位」
+    const edgeFirst = new Map();
+    for (let k = 0; k < cars.length; k++) {
+      const c = cars[k];
+      const key = idx(c.fx, c.fz) * (N * N) + idx(c.tx, c.tz);
+      const cur = edgeFirst.get(key);
+      if (cur === undefined || c.t < cur) edgeFirst.set(key, c.t);
+    }
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
       if (!inBounds(c.tx, c.tz) || !inBounds(c.fx, c.fz) || s.roads[idx(c.tx, c.tz)] === 0 || s.roads[idx(c.fx, c.fz)] === 0) continue;
@@ -2088,17 +2256,28 @@ export function createView(container) {
       c.t += adv;
       let hop = 0;
       while (c.t >= 1 && hop++ < 4) {
-        c.t -= 1;
-        c.fx = c.tx; c.fz = c.tz;
         const nxt = pickNext(c, s);
         if (!nxt) { c.dead = true; break; }
+        // 进入下一格前先看目标车道的入口：前车还在入口附近（保持安全车距）就先停在格边排队
+        const nxtKey = idx(c.tx, c.tz) * (N * N) + idx(nxt[0], nxt[1]);
+        const first = edgeFirst.get(nxtKey);
+        const needGap = (c.bus ? 0.44 : 0.33) + 0.44 + 0.05;
+        if (first !== undefined && first < needGap) {
+          c.t = 0.998;
+          break;
+        }
+        c.t -= 1;
+        c.fx = c.tx; c.fz = c.tz;
         c.tx = nxt[0]; c.tz = nxt[1];
+        edgeFirst.set(nxtKey, Math.min(first === undefined ? 1 : first, c.t));
       }
       if (c.dead) continue;
       cars[write++] = c;
     }
     cars.length = write;
     syncCarPopulation(s);
+    // 碰撞约束：把追尾 / 重叠的车压回安全车距（被挡住的计入刹车灯统计）
+    slowN += Math.min(80, resolveCarCollisions());
 
     const ctr = controls.target;
     const headOn = Math.max(lampFCur, wetCur * 0.85);
@@ -2408,6 +2587,9 @@ export function createView(container) {
     return out;
   }
 
+  const WINTER_SKY = new THREE.Color(0x9fb7cf);
+  const WINTER_SUN = new THREE.Color(0xdbe7f4);
+
   function updateEnv(s, dt) {
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
@@ -2418,9 +2600,27 @@ export function createView(container) {
     const dusk = Math.max(0, 1 - Math.abs(elev - 0.05) / 0.28);
     const lampF = 1 - smoothstep(0.02, 0.22, elev);
 
-    // 小雨 ~ 大雨：用日期做确定性周期（15 天一轮，第 10.0~14.4 天为雨天）
+    // ---- 四季：按 360 天一年的月份划分 春(3-5) 夏(6-8) 秋(9-11) 冬(12-2)，带平滑过渡 ----
+    const dayF = ((s.day + (s._dayAcc || 0)) % 360 + 360) % 360;
+    const m0 = dayF / 30; // 0 = 1 月 1 日 … 11 = 12 月
+    const monthNow = Math.floor(m0) + 1;
+    const seasonKey = (monthNow === 12 || monthNow <= 2) ? 'winter' : monthNow <= 5 ? 'spring' : monthNow <= 8 ? 'summer' : 'autumn';
+    let winterF = 0; // 冬季强度（积雪 / 下雪 / 冷色天空）
+    if (m0 >= 11 || m0 < 1.5) winterF = 1;                       // 12 月 ~ 2 月半：满冬
+    else if (m0 >= 10.5) winterF = (m0 - 10.5) / 0.5;            // 11 月下半月渐入
+    else if (m0 < 2.0) winterF = 1 - (m0 - 1.5) / 0.5;           // 2 月下半月渐出
+    const autumnF = clamp(1 - Math.abs(m0 - 9.5) / 1.5, 0, 1) * (1 - winterF); // 秋色（10 月最浓）
+    const springF = clamp(1 - Math.abs(m0 - 3.5) / 1.5, 0, 1) * (1 - winterF); // 春色（4 月最浓）
+    if (seasonKey !== curSeasonKey) {
+      curSeasonKey = seasonKey;
+      try { applySeasonTints(); applyStreetSeasonTints(); } catch (_) {}
+    }
+
+    // 降水：15 天一轮（第 10.0~14.4 天），冬天变成下雪
     const dd = (((s.day + (s._dayAcc || 0)) % 15) + 15) % 15;
-    const rainF = smoothstep(10.0, 10.8, dd) * (1 - smoothstep(13.6, 14.4, dd));
+    const precip = smoothstep(10.0, 10.8, dd) * (1 - smoothstep(13.6, 14.4, dd));
+    const rainF = precip * (1 - winterF);
+    const snowF = winterF * (0.5 + 0.5 * precip); // 冬季常态小雪，降水日转大雪
     rainFCur = rainF;
     wetCur = rainF;
     rushCur = rushFactor(s);
@@ -2433,8 +2633,9 @@ export function createView(container) {
     sun.target.position.set(Math.round(controls.target.x / 4) * 4, 0, Math.round(controls.target.z / 4) * 4);
     sun.target.updateMatrixWorld();
     if (elev > -0.02) sun.position.copy(sunDirV).multiplyScalar(560).add(sun.target.position);
-    sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4 * (1 - 0.74 * rainF);
+    sun.intensity = Math.pow(Math.max(elev, 0), 0.55) * 3.4 * (1 - 0.74 * rainF) * (1 - 0.2 * winterF);
     sun.color.copy(PAL.day.sun).lerp(PAL.dusk.sun, clamp(1 - elev / 0.32, 0, 1));
+    if (winterF > 0.001) sun.color.lerp(WINTER_SUN, 0.35 * winterF);
     moon.intensity = (1 - day) * 0.5 * (1 - 0.4 * rainF);
 
     hemi.intensity = (0.2 + 0.4 * day + 0.12 * dusk) * (1 + 0.12 * rainF);
@@ -2459,6 +2660,13 @@ export function createView(container) {
     u.cloudAmount.value += (0.96 - u.cloudAmount.value) * rainF;
     u.cloudLit.value.copy(mixPal('cloudLit', day, dusk, cA));
     u.cloudShade.value.copy(mixPal('cloudShade', day, dusk, cB));
+    if (winterF > 0.001) {
+      // 冬天：天空偏冷灰蓝，云层压得更厚一点
+      u.topColor.value.lerp(WINTER_SKY, winterF * 0.28);
+      u.horizonColor.value.lerp(WINTER_SKY, winterF * 0.32);
+      u.bottomColor.value.lerp(WINTER_SKY, winterF * 0.2);
+      u.cloudAmount.value = Math.min(1, u.cloudAmount.value + 0.14 * winterF);
+    }
     if (rainF > 0.001) {
       const rf = rainF * (0.35 + 0.6 * day);
       u.topColor.value.lerp(RAIN.top, rf);
@@ -2479,7 +2687,15 @@ export function createView(container) {
     // 雨天：湿润路面（粗糙度降低、颜色压暗、带一点镜面反射）+ 雨丝粒子
     const wet = rainF;
     ground.material.roughness = 0.95 - 0.46 * wet;
-    ground.material.color.setRGB(1 - 0.36 * wet, 1 - 0.34 * wet, 1 - 0.28 * wet);
+    // 季节地表底色：春偏嫩绿 / 夏原色 / 秋偏金黄 / 冬偏冷灰（积雪由白色盖层体现）
+    const sgR = 1 + 0.02 * springF + 0.14 * autumnF - 0.02 * winterF;
+    const sgG = 1 + 0.07 * springF - 0.3 * autumnF - 0.04 * winterF;
+    const sgB = 1 - 0.72 * autumnF - 0.05 * winterF;
+    ground.material.color.setRGB(sgR * (1 - 0.36 * wet), sgG * (1 - 0.34 * wet), sgB * (1 - 0.28 * wet));
+    // 冬季积雪盖层：透明度随冬季强度淡入淡出
+    if (winterF > 0.01) updateSnowMask(s);
+    snowMat.opacity = 0.93 * winterF;
+    snowGround.visible = winterF > 0.01;
     asphaltMat.roughness = 0.92 - 0.6 * wet;
     asphaltMat.metalness = 0.24 * wet;
     asphaltMat.color.setRGB(1 - 0.32 * wet, 1 - 0.29 * wet, 1 - 0.22 * wet);
@@ -2513,6 +2729,25 @@ export function createView(container) {
         rainPos[j + 3] = x + SL * l; rainPos[j + 4] = y + l; rainPos[j + 5] = z - 0.05 * l;
       }
       rainGeo.attributes.position.needsUpdate = true;
+    }
+
+    // 雪：冬季雪花粒子（比雨慢、带轻微横向飘动）
+    snowPtcMat.opacity = Math.min(0.95, 0.92 * snowF * (0.5 + 0.5 * day));
+    snowPoints.visible = snowPtcMat.opacity > 0.03;
+    if (snowPoints.visible) {
+      const dtS = dt || 0.016;
+      const tt = performance.now() / 1000;
+      snowPoints.position.set(controls.target.x, 0, controls.target.z);
+      for (let i = 0; i < SNOW_N; i++) {
+        let y = snowDrops[i * 3 + 1] - 4.8 * dtS * (0.7 + ((i * 13) % 7) / 10);
+        if (y < 0) y += SNOW_H;
+        let x = snowDrops[i * 3] + Math.sin(tt * 1.2 + i * 0.7) * 0.02;
+        if (x > SNOW_W / 2) x -= SNOW_W; else if (x < -SNOW_W / 2) x += SNOW_W;
+        let z = snowDrops[i * 3 + 2] + Math.cos(tt * 0.9 + i * 0.5) * 0.015;
+        if (z > SNOW_D / 2) z -= SNOW_D; else if (z < -SNOW_D / 2) z += SNOW_D;
+        snowDrops[i * 3] = x; snowDrops[i * 3 + 1] = y; snowDrops[i * 3 + 2] = z;
+      }
+      snowGeo.attributes.position.needsUpdate = true;
     }
 
     // 夜景：亮灯窗户 + 路灯 + 泛光
@@ -2672,6 +2907,32 @@ export function createView(container) {
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize, setDataView, applyPerf, capturePhoto,
     get perf() { return perfLevel; },
+    get season() { return curSeasonKey; },
+    get snowCover() { return snowGround.visible ? +snowMat.opacity.toFixed(2) : 0; },
+    // 调试 / 自检：统计同车道相邻两车的间距与“车身重叠”的对数（正常应为 0）
+    carStats() {
+      const N2c = N * N;
+      const groups = new Map();
+      for (const c of cars) {
+        const key = idx(c.fx, c.fz) * N2c + idx(c.tx, c.tz);
+        let g = groups.get(key);
+        if (!g) { g = []; groups.set(key, g); }
+        g.push(c);
+      }
+      const halfLen = (c) => (c.bus ? 0.44 : 0.33);
+      let overlapping = 0, minGap = 99, pairs = 0;
+      for (const g of groups.values()) {
+        if (g.length < 2) continue;
+        g.sort((a, b) => a.t - b.t);
+        for (let i = 1; i < g.length; i++) {
+          const d = g[i].t - g[i - 1].t;
+          pairs++;
+          if (d < minGap) minGap = d;
+          if (d < halfLen(g[i]) + halfLen(g[i - 1])) overlapping++;
+        }
+      }
+      return { n: cars.length, pairs, minGap: pairs ? +minGap.toFixed(3) : null, overlapping };
+    },
     get signalTimings() { return sigList.map((g) => +g.ewG.toFixed(3)); },
     get busStopCount() { return busStopMesh.count; },
     render() { composer.render(); },

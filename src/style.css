@@ -24,14 +24,23 @@ select {
 }
 select option { background: #18212e; color: #e8eef6; }
 
-/* 数据视图图层 */
+/* 数据视图图层（宽屏：左侧竖向列表，样式低调；窄屏：见下方 @media，收成一个「图层」按钮） */
+#dv-toggle { display: none; }
 #dataview {
-  left: 14px; top: 50%; transform: translateY(-50%);
-  display: flex; flex-direction: column; gap: 4px; padding: 8px; width: 96px;
+  left: 12px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 2px; padding: 6px; width: 92px;
+  background: rgba(14, 20, 29, 0.55); border-color: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.22);
 }
-.dv-title { font-size: 11px; color: #93a4b8; letter-spacing: 1px; text-align: center; margin-bottom: 2px; }
-.dvbtn { padding: 4px 6px; font-size: 11px; text-align: left; white-space: nowrap; border-radius: 7px; }
-.dvbtn.active { background: #1f7a5a; border-color: #52d6a4; box-shadow: 0 0 0 2px rgba(60, 200, 150, 0.25); }
+.dv-title { font-size: 10px; color: #7f90a3; letter-spacing: 1px; text-align: center; margin-bottom: 2px; }
+.dvbtn {
+  padding: 3px 6px; font-size: 11px; text-align: left; white-space: nowrap; border-radius: 6px;
+  background: transparent; border-color: transparent; color: #a9b9cc;
+}
+.dvbtn:hover { background: rgba(255, 255, 255, 0.08); }
+.dvbtn.active {
+  background: rgba(52, 180, 138, 0.2); border-color: rgba(82, 214, 164, 0.5); color: #d7f7ea; box-shadow: none;
+}
 
 /* 月度财政报告弹窗 */
 .modal {
@@ -82,16 +91,31 @@ select option { background: #18212e; color: #e8eef6; }
 .menu #quality { width: 100%; padding: 7px 8px; font-size: 12.5px; border-radius: 8px; }
 
 /* 照片模式：隐藏所有 HUD */
-body.photo #topbar, body.photo #right-top, body.photo #demand, body.photo #dataview,
+body.photo #topbar, body.photo #right-top, body.photo #demand, body.photo #dataview, body.photo #dv-toggle,
 body.photo #subbar, body.photo #toolbar, body.photo #hint, body.photo #toast, body.photo #menu { display: none !important; }
 
 @media (max-width: 1100px) {
+  /* 窄屏：图层列表默认收起，只留一个半透明小胶囊按钮；点开在工具栏上方展开为可换行的胶囊面板 */
   #dataview {
-    top: auto; left: 6px; right: 6px; bottom: 68px; transform: none; width: auto;
-    flex-direction: row; max-height: none; overflow-x: auto; overflow-y: hidden; padding: 5px 6px; gap: 4px;
+    top: auto; left: 6px; right: 6px; bottom: 106px; transform: none; width: auto;
+    flex-direction: row; flex-wrap: wrap; max-height: 138px; overflow-y: auto; overflow-x: hidden;
+    padding: 6px; gap: 4px; z-index: 13; display: none;
+    background: rgba(14, 21, 31, 0.92); border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   }
+  #dataview.open { display: flex; }
   .dv-title { display: none; }
-  .dvbtn { flex: 0 0 auto; font-size: 10px; padding: 4px 6px; }
+  .dvbtn {
+    flex: 0 0 auto; font-size: 10.5px; padding: 5px 9px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.07); color: #b7c6d8;
+  }
+  #dv-toggle {
+    display: block; position: fixed; z-index: 12; top: auto; left: 8px; bottom: 72px;
+    padding: 5px 11px; font-size: 11px; line-height: 1.3; border-radius: 999px; color: #cfe0f2;
+    background: rgba(14, 20, 29, 0.62); border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25);
+  }
+  #dv-toggle.on { color: #d7f7ea; border-color: rgba(82, 214, 164, 0.55); background: rgba(24, 52, 46, 0.75); }
   #topbar { max-width: calc(100vw - 206px); }
   #report { padding: 10px 12px; }
   .rep-table { font-size: 11px; }

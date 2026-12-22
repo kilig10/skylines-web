@@ -3,6 +3,7 @@ import { rushFactor } from '../core/traffic.js';
 import { MILESTONES } from '../core/config.js';
 
 const $ = (id) => document.getElementById(id);
+const SEASON_NAME = { 12: '冬', 1: '冬', 2: '冬', 3: '春', 4: '春', 5: '春', 6: '夏', 7: '夏', 8: '夏', 9: '秋', 10: '秋', 11: '秋' };
 
 function tierOf(pop) {
   let name = '拓荒营地';
@@ -76,16 +77,42 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     });
   }
 
-  // 数据图层按钮
+  // 数据图层按钮（窄屏：列表默认收起在「🗺 图层」按钮后面，选中后自动收起）
+  const dvToggle = $('dv-toggle');
+  const dataviewEl = $('dataview');
+  const DV_LABEL = {
+    none: '🗺 图层', power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水', traffic: '🚗 交通',
+    land: '🌱 地价', poll: '🏭 污染', noise: '🔇 噪音', fire: '🚒 消防', health: '🏥 医疗',
+    edu: '🏫 教育', police: '🚓 治安', park: '🌳 公园', bus: '🚌 公交', garbage: '🗑️ 垃圾',
+  };
+  let curDvMode = 'none';
+  function refreshDvToggle() {
+    if (!dvToggle) return;
+    const open = !!dataviewEl && dataviewEl.classList.contains('open');
+    dvToggle.textContent = open ? '✕ 收起' : (DV_LABEL[curDvMode] || '🗺 图层');
+    dvToggle.classList.toggle('on', open || curDvMode !== 'none');
+  }
+  function setDvOpen(open) {
+    if (!dataviewEl) return;
+    dataviewEl.classList.toggle('open', !!open);
+    refreshDvToggle();
+  }
+  if (dvToggle && dataviewEl) {
+    dvToggle.addEventListener('click', (e) => { e.stopPropagation(); setDvOpen(!dataviewEl.classList.contains('open')); dvToggle.blur(); });
+  }
   for (const btn of document.querySelectorAll('.dvbtn')) {
     btn.addEventListener('click', () => {
       for (const b of document.querySelectorAll('.dvbtn')) b.classList.toggle('active', b === btn);
+      curDvMode = btn.dataset.mode;
       if (onDataView) onDataView(btn.dataset.mode);
+      if (window.innerWidth <= 1100) setDvOpen(false); else refreshDvToggle();
       btn.blur();
     });
   }
   function setDataViewActive(mode) {
     for (const b of document.querySelectorAll('.dvbtn')) b.classList.toggle('active', b.dataset.mode === mode);
+    curDvMode = mode || 'none';
+    refreshDvToggle();
   }
 
   if (qualitySel) qualitySel.addEventListener('change', () => { if (onQuality) onQuality(qualitySel.value); qualitySel.blur(); });
@@ -193,7 +220,8 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     happyEl.textContent = `${s.happiness}%`;
     if (tierEl) tierEl.textContent = tierOf(s.maxPop || s.pop || 0);
     const d = getDate(s);
-    dateEl.textContent = `${d.year}年${d.month}月${d.day}日`;
+    const sn = SEASON_NAME[d.month] || '';
+    dateEl.textContent = `${d.year}年${d.month}月${d.day}日 · ${sn}`;
     const net = s.budget ? s.budget.net : ((s.income || 0) - (s.expense || 0));
     budgetEl.textContent = (net >= 0 ? '+' : '-') + '¥' + fmt(Math.abs(net));
     budgetEl.classList.toggle('pos', net >= 0);
