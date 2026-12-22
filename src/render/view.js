@@ -3678,8 +3678,11 @@ export function createView(container) {
     lampFCur = lampF;
 
     scene.fog.color.copy(u.horizonColor.value);
-    scene.fog.near = 820 - 520 * rainF;
-    scene.fog.far = 2500 - 1350 * rainF;
+    // 雾距随镜头拉远同步推远：整体俯瞰（v2.1 大地图）时不会把湖泊山丘洗成一片白雾
+    const fogCamD = camera.position.distanceTo(controls.target);
+    const fogZoom = Math.max(0, fogCamD - 520);
+    scene.fog.near = 820 + fogZoom * 0.55 - 520 * rainF;
+    scene.fog.far = 2500 + fogZoom * 1.7 - 1350 * rainF;
     renderer.toneMappingExposure = 1.04 - 0.12 * rainF;
 
     // 雨天：湿润路面（粗糙度降低、颜色压暗、带一点镜面反射）+ 雨丝粒子
