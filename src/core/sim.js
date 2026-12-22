@@ -73,6 +73,9 @@ function onDay(s) {
     + ratio(st.coveredPolice) * 4 + ratio(st.coveredPark) * 5 + ratio(st.coveredBus) * 4
     - (avgTax - ECO.baseTax) * 2.2
     - cong * 9;
+  // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
+  if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
+  if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -146,9 +149,26 @@ function fireRisk(s) {
     const b = s.buildings[k];
     if (b.covFire) continue;
     if (Math.random() < 0.03) {
-      const i = idx(b.x, b.z);
+      const fx = b.x, fz = b.z;
+      const i = idx(fx, fz);
       removeBuildingAt(s, i);
-      s.lastEvent = { day: s.day, text: '🔥 一栋建筑着火了（不在消防局覆盖范围内），已被烧毁' };
+      // 火势蔓延：四邻格无消防覆盖的建筑各有 35% 概率被波及（最多 2 栋）
+      let spread = 0;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (spread >= 2) break;
+        const nx = fx + dx, nz = fz + dz;
+        if (!inBounds(nx, nz)) continue;
+        const ni = idx(nx, nz);
+        const bi = s.bGrid[ni];
+        if (bi < 0) continue;
+        const nb = s.buildings[bi];
+        if (!nb || nb.covFire) continue;
+        if (Math.random() < 0.35) {
+          removeBuildingAt(s, ni);
+          spread++;
+        }
+      }
+      s.lastEvent = { day: s.day, text: '🔥 一栋建筑着火了（不在消防局覆盖范围内），已被烧毁' + (spread ? `，火势蔓延又烧毁了相邻 ${spread} 栋建筑` : '') };
       s.stats = computeStats(s);
       return;
     }

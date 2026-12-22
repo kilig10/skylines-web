@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO } from './core/config.js';
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
 import { simStep, advanceDays } from './core/sim.js';
 import { rushFactor } from './core/traffic.js';
@@ -7,6 +7,7 @@ import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize } from
 import { createAudio } from './core/audio.js';
 import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
+import { createMinimap } from './ui/minimap.js';
 
 let state = createState();
 let tool = 'none';
@@ -27,6 +28,7 @@ const hud = createHud({
   },
   onDataView: (mode) => { view.setDataView(mode); },
   onQuality: (q) => {
+    qualityPref = q;
     writePref('skylines-perf', q);
     view.applyPerf(q);
     const names = { auto: '自动', low: '低', medium: '中', high: '高', ultra: '极致' };
@@ -43,16 +45,47 @@ const hud = createHud({
   onReport: () => { hud.renderReport(state); hud.showReport(); },
 });
 const canvas = view.renderer.domElement;
+let qualityPref = 'auto';
+
+// ---------- 小地图：点击/拖动跳转镜头 ----------
+function centerCameraAt(wx, wz) {
+  const c = view.camera, t = view.controls.target;
+  const lim = WORLD / 2 + 40;
+  const nx = clamp(wx, -lim, lim), nz = clamp(wz, -lim, lim);
+  c.position.x += nx - t.x; c.position.z += nz - t.z;
+  t.x = nx; t.z = nz;
+  view.controls.update();
+}
+const minimap = createMinimap({
+  canvas: document.getElementById('minimap-canvas'),
+  onJump: (wx, wz) => centerCameraAt(wx, wz),
+});
+const cellToWorldXZ = (x, z) => [(x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2];
+function homeCamera() {
+  let sx = 0, sz = 0, n = 0;
+  for (const b of state.buildings) { const [wx, wz] = cellToWorldXZ(b.x, b.z); sx += wx; sz += wz; n++; }
+  if (!n) {
+    for (let i = 0; i < N * N; i++) {
+      if (!state.roads[i]) continue;
+      const [wx, wz] = cellToWorldXZ(i % N, (i / N) | 0);
+      sx += wx; sz += wz; n++;
+    }
+  }
+  centerCameraAt(n ? sx / n : 0, n ? sz / n : 0);
+  hud.toast('镜头已回到城市中心', 1200);
+}
 
 // 初始化画质与静音按钮
 {
   const qs = document.getElementById('quality');
   const savedPerf = readPref('skylines-perf', 'auto');
+  qualityPref = savedPerf;
   if (qs) qs.value = savedPerf;
   view.applyPerf(savedPerf);
   const mb = document.getElementById('btn-mute');
   if (mb) mb.textContent = mutedPref ? '🔇' : '🔊';
 }
+document.getElementById('btn-home')?.addEventListener('click', (e) => { homeCamera(); e.currentTarget.blur(); });
 
 // 首次用户手势后启动音频（浏览器的自动播放策略）
 let audioStarted = false;
@@ -74,6 +107,7 @@ window.__skylines = {
   bulldozeAt: (x, z) => bulldozeAt(state, x, z),
   undo, savePhoto, setPhotoMode, applyPerf: (q) => view.applyPerf(q),
   setDataView: (m) => { view.setDataView(m); hud.setDataViewActive(m); }, renderReport: () => { hud.renderReport(state); hud.showReport(); },
+  minimap, homeCamera, centerCameraAt,
 };
 
 // ---------- 撤销栈 ----------
@@ -165,12 +199,12 @@ function subItems() {
     for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
       const r = ROAD_INFO[k];
       const sub = `¥${r.cost} · ${r.lanes}车道${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : ''}`;
-      items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k });
+      items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k, title: `${r.name}：${r.desc}（造价 ¥${r.cost}/格，维护 ¥${r.upkeep}/月）` });
     }
   } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3') {
     const t = Number(tool.slice(4));
     for (let dd = 0; dd < 3; dd++) {
-      items.push({ key: dd, icon: dd === 0 ? '▫️' : dd === 1 ? '◽' : '⬜', label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd });
+      items.push({ key: dd, icon: dd === 0 ? '▫️' : dd === 1 ? '◽' : '⬜', label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd, title: `${DENS_INFO[dd].name}：${dd === 0 ? '占地小、长得快，人口/岗位容量低' : dd === 1 ? '中等密度，容量与生长速度均衡' : '高密度，容量最大但长出最慢'}（最高 ${DENS_INFO[dd].maxLevel} 级）` });
     }
   } else if (tool === 'power' || tool === 'water' || tool === 'service') {
     const specs = Object.keys(PLANT_SPECS).filter((sp) => {
@@ -183,7 +217,7 @@ function subItems() {
       const def = PLANT_SPECS[sp];
       const capTxt = def.kind === 'power' ? `${def.cap}MW` : def.kind === 'water' || def.kind === 'sewage' ? `${def.cap}m³` : def.kind === 'garbage' ? `${def.cap}吨` : `覆盖${def.radius}格`;
       const lock = (def.minPop || 0) > (state.maxPop || 0) ? ` · 人口${def.minPop}解锁` : '';
-      items.push({ key: sp, icon: SERVICE_ICON[def.kind] || def.icon, label: def.name + (lock ? ' 🔒' : ''), sub: `${fmtMoney(def.cost)} · ${capTxt}${lock}`, active: opt[tool] === sp });
+      items.push({ key: sp, icon: SERVICE_ICON[def.kind] || def.icon, label: def.name + (lock ? ' 🔒' : ''), sub: `${fmtMoney(def.cost)} · ${capTxt}${lock}`, active: opt[tool] === sp, title: `${def.name} · 造价 ¥${def.cost} · 维护 ¥${def.upkeep}/月 · ${capTxt}${def.needRiver ? ' · 需建在河边' : ''}${def.minPop ? ` · 人口达到 ${def.minPop} 解锁` : ''}` });
     }
   }
   return items;
@@ -388,6 +422,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit3') setTool('zone3');
   else if (e.code === 'KeyP') setPhotoMode(!photoMode);
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
+  else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
     if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
@@ -443,7 +478,9 @@ if (hasLocal() && loadLocal(state)) {
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
-let hudAcc = 0, autoAcc = 0, ambAcc = 0;
+let hudAcc = 0, autoAcc = 0, ambAcc = 0, mmAcc = 0;
+let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false;
+const fpsEl = document.getElementById('fps');
 
 function frame() {
   requestAnimationFrame(frame);
@@ -457,7 +494,10 @@ function frame() {
   if (roadsDirty) { view.syncRoads(state); state.dirtyRoads = false; }
   if (zonesDirty) { view.syncZones(state); state.dirtyZones = false; }
   if (bDirty) { view.syncBuildings(state); view.syncUtilities(state); state.dirtyBuildings = false; }
-  if (roadsDirty || zonesDirty || bDirty) view.syncTrees(state);
+  if (roadsDirty || zonesDirty || bDirty) {
+    view.syncTrees(state);
+    minimap.markDirty();
+  }
 
   view.updateCars(dt, state);
   view.updatePeds(dt, state);
@@ -465,6 +505,26 @@ function frame() {
   view.controls.update();
   view.updateEnv(state, dt);
   view.render();
+
+  mmAcc += dt;
+  if (mmAcc >= 0.07) { mmAcc = 0; minimap.update(state, dt, view); }
+
+  // 帧率显示：连续 3 秒多低于 24 FPS 时提示降画质（仅提示，不自动改设置）
+  if (!document.hidden) {
+    fpsFrames++; fpsT += dt;
+    if (fpsT >= 0.6) {
+      const fps = Math.round(fpsFrames / fpsT);
+      fpsFrames = 0; fpsT = 0;
+      if (fpsEl) { fpsEl.textContent = `${fps} FPS`; fpsEl.classList.toggle('low', fps < 26); }
+      if (fps < 24) {
+        lowStreak++;
+        if (lowStreak >= 5 && !lowWarned && qualityPref === 'auto') {
+          lowWarned = true;
+          hud.toast(`当前帧率偏低（${fps} FPS），可在右上角把画质调到「中」或「低」`, 3200);
+        }
+      } else lowStreak = 0;
+    }
+  }
 
   if (state.lastEvent && state.lastEvent.day !== lastEventShown) {
     lastEventShown = state.lastEvent.day;

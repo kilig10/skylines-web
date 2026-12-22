@@ -115,6 +115,29 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     else h += ' · 已达到最高等级！';
     h += `</div>`;
     const led = (s.ledger || []).slice(-6);
+    if ((s.ledger || []).length >= 2) {
+      const arr = s.ledger;
+      const w = 420, hh = 96, padL = 8, padR = 8, padT = 10, padB = 8;
+      const pops = arr.map((r) => r.pop || 0), nets = arr.map((r) => r.net || 0);
+      const pMin = Math.min(...pops), pMax = Math.max(...pops);
+      const nMin = Math.min(0, ...nets), nMax = Math.max(0, ...nets);
+      const X = (i) => padL + (w - padL - padR) * (arr.length <= 1 ? 0.5 : i / (arr.length - 1));
+      const Yp = (v) => padT + (hh - padT - padB) * (1 - (pMax === pMin ? 0.5 : (v - pMin) / (pMax - pMin)));
+      const Yn = (v) => padT + (hh - padT - padB) * (1 - (nMax === nMin ? 0.5 : (v - nMin) / (nMax - nMin)));
+      const nPts = nets.map((v, i) => `${X(i).toFixed(1)},${Yn(v).toFixed(1)}`).join(' ');
+      const pPts = pops.map((v, i) => `${X(i).toFixed(1)},${Yp(v).toFixed(1)}`).join(' ');
+      const zeroY = Yn(0).toFixed(1);
+      const l0 = getDate({ day: arr[0].day }), l1 = getDate({ day: arr[arr.length - 1].day });
+      const dotN = nets.map((v, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Yn(v).toFixed(1)}" r="3" fill="${v >= 0 ? '#f2b632' : '#ff8a7a'}"/>`).join('');
+      const dotP = pops.map((v, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Yp(v).toFixed(1)}" r="3" fill="#7ee08a"/>`).join('');
+      h += `<div class="rep-chart"><h4>最近 ${arr.length} 个月趋势 <span class="lg pop">● 人口</span><span class="lg net">● 净收支</span></h4>`;
+      h += `<svg viewBox="0 0 ${w} ${hh}" preserveAspectRatio="none" aria-label="人口与净收支趋势">`;
+      h += `<line x1="${padL}" y1="${zeroY}" x2="${w - padR}" y2="${zeroY}" stroke="rgba(255,255,255,.2)" stroke-dasharray="3 3" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+      h += `<polyline points="${nPts}" fill="none" stroke="#f2b632" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+      h += `<polyline points="${pPts}" fill="none" stroke="#7ee08a" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+      h += dotN + dotP + `</svg>`;
+      h += `<div class="rep-axis"><span>${l0.year}-${String(l0.month).padStart(2, '0')}</span><span>人口 ${fmt(pMin)}–${fmt(pMax)} · 净收支 ${fmtY(nMin)}–${fmtY(nMax)}</span><span>${l1.year}-${String(l1.month).padStart(2, '0')}</span></div></div>`;
+    }
     if (led.length) {
       h += `<table class="rep-table"><tr><th>月份</th><th>人口</th><th>收入</th><th>支出</th><th>净收支</th></tr>`;
       for (let i = led.length - 1; i >= 0; i--) {
@@ -138,6 +161,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const it of items) {
       const b = document.createElement('button');
       b.className = 'subopt' + (it.active ? ' active' : '');
+      b.title = it.title || '';
       b.innerHTML = `<b>${it.icon}</b><span>${it.label}</span>` + (it.sub ? `<i>${it.sub}</i>` : '');
       b.addEventListener('click', () => { onPick(it.key); b.blur(); });
       subbarEl.appendChild(b);

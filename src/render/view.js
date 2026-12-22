@@ -632,13 +632,28 @@ export function createView(container) {
   const sigR = mkSigLamp(0.3), sigY = mkSigLamp(0.0), sigG = mkSigLamp(-0.3);
   for (const m of [sigR, sigY, sigG]) { m.frustumCulled = false; m.count = 0; scene.add(m); }
   const sigGrid = new Int16Array(N * N).fill(-1); // 格子 → 信号灯编号（-1 无）
-  let sigList = []; // { phase }
+  let sigList = []; // { phase, ew:[i], ns:[i], ewG }
   let sigClock = 0;
+  let sigAdaptAcc = 2;
+  // 自适应配时：按路口东西 / 南北相邻路段的车流量调整两方向绿灯时长占比
+  function adaptSignals(s) {
+    const tr = s && s.traffic;
+    if (!tr || !sigList.length) return;
+    for (let k = 0; k < sigList.length; k++) {
+      const sg = sigList[k];
+      let ewF = 0, nsF = 0;
+      for (let j = 0; j < sg.ew.length; j++) ewF += tr[sg.ew[j]] || 0;
+      for (let j = 0; j < sg.ns.length; j++) nsF += tr[sg.ns[j]] || 0;
+      const share = (ewF + nsF) > 1e-4 ? ewF / (ewF + nsF) : 0.5;
+      sg.ewG = 0.24 + 0.36 * Math.max(0.15, Math.min(0.9, share)); // 0.29 ~ 0.56，均值为 0.42
+    }
+  }
   // 相位：0 EW绿 / 1 EW黄 / 2 NS绿 / 3 NS黄
   function sigPhaseState(sig, t) {
     const p = ((t * 0.115 + sig.phase) % 1 + 1) % 1;
-    if (p < 0.42) return 0;
-    if (p < 0.5) return 1;
+    const eg = sig.ewG || 0.42;
+    if (p < eg) return 0;
+    if (p < eg + 0.08) return 1;
     if (p < 0.92) return 2;
     return 3;
   }
@@ -654,6 +669,18 @@ export function createView(container) {
     }
     for (const m of [sigR, sigY, sigG]) if (m.instanceColor) m.instanceColor.needsUpdate = true;
   }
+
+  // ---------------- 公交站牌（有公交覆盖的干道旁） ----------------
+  const MAX_BUSSTOP = 96;
+  const busStopGeo = mergeGeometries([
+    paintGeo(new THREE.CylinderGeometry(0.045, 0.055, 2.6, 6).translate(0, 1.3, 0), 0x59606a),
+    paintGeo(new THREE.BoxGeometry(0.64, 0.8, 0.09).translate(0, 2.56, 0), 0x1d5fd0),
+    paintGeo(new THREE.BoxGeometry(0.46, 0.13, 0.105).translate(0, 2.74, 0), 0xe9eef5),
+    paintGeo(new THREE.BoxGeometry(0.32, 0.075, 0.105).translate(0, 2.5, 0), 0xe9eef5),
+    paintGeo(new THREE.BoxGeometry(0.46, 0.1, 0.105).translate(0, 2.28, 0), 0xe9eef5),
+  ], false);
+  const busStopMesh = new THREE.InstancedMesh(busStopGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }), MAX_BUSSTOP);
+  busStopMesh.castShadow = true; busStopMesh.frustumCulled = false; busStopMesh.count = 0; scene.add(busStopMesh);
 
   // ---------------- 车灯照明池：离镜头最近的几辆车的车头聚光灯 ----------------
   const CAR_LIGHT_N = 6; // 3 辆车 × 左右灯
@@ -1503,7 +1530,12 @@ export function createView(container) {
           sigG.setMatrixAt(sn, dummy.matrix);
           dummy.rotation.set(0, 0, 0);
           sigGrid[i] = sn;
-          sigList.push({ phase: ((x * 7 + z * 13) % 11) / 11 * 0.5 });
+          sigList.push({
+            phase: ((x * 7 + z * 13) % 11) / 11 * 0.5,
+            ew: [idx(x - 1, z), idx(x + 1, z)],
+            ns: [idx(x, z - 1), idx(x, z + 1)],
+            ewG: 0.42,
+          });
           sn++;
         }
       }
@@ -1770,6 +1802,27 @@ export function createView(container) {
       m.count = counts[sp] || 0;
       m.instanceMatrix.needsUpdate = true;
     }
+    // 公交站牌：公交总站/枢纽覆盖到的地面道路旁，每隔约 6 格立一块蓝色站牌
+    let bsN = 0;
+    const busNet = s._net && s._net.bus;
+    if (busNet) {
+      for (let z = 0; z < N && bsN < MAX_BUSSTOP; z++) {
+        for (let x = 0; x < N && bsN < MAX_BUSSTOP; x++) {
+          const i = idx(x, z);
+          if (!busNet[i] || !isGroundType(s.roads[i])) continue;
+          if (hashRnd(i, 4242) > 0.16) continue;
+          const [wx, wz] = cellToWorld(x, z);
+          const side = ((x + z) & 1) === 0 ? 1 : -1;
+          dummy.position.set(wx + side * 4.35, 0, wz + 0.5);
+          dummy.rotation.set(0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          busStopMesh.setMatrixAt(bsN++, dummy.matrix);
+        }
+      }
+    }
+    busStopMesh.count = bsN;
+    busStopMesh.instanceMatrix.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
   }
 
@@ -1992,6 +2045,7 @@ export function createView(container) {
     const tr = s.traffic;
     const rush = rushCur;
     let write = 0;
+    let slowN = 0;
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
       if (!inBounds(c.tx, c.tz) || !inBounds(c.fx, c.fz) || s.roads[idx(c.tx, c.tz)] === 0 || s.roads[idx(c.fx, c.fz)] === 0) continue;
@@ -2000,6 +2054,7 @@ export function createView(container) {
       // 拥堵减速：所在路段流量越大开得越慢
       const jam = tr ? jamOfLoad(tr[fi] || 0, rush) : 0;
       let adv = dt * mult * c.v * 1.15 * (ri ? ri.speed : 1) * (1 - 0.62 * jam);
+      const baseAdv = adv;
       // 红绿灯：下一格是信号灯路口且本方向是红灯 → 在路口前停住等绿灯
       const ti = idx(c.tx, c.tz);
       const sg = sigGrid[ti];
@@ -2012,6 +2067,8 @@ export function createView(container) {
           adv = c.t < stopT ? Math.min(adv, stopT - c.t) : 0;
         }
       }
+      // 刹车灯：因拥堵或红灯明显减速 / 停住的车辆计入统计
+      if (mult > 0 && baseAdv > 1e-5 && adv <= baseAdv * 0.4) slowN++;
       c.t += adv;
       let hop = 0;
       while (c.t >= 1 && hop++ < 4) {
@@ -2101,7 +2158,9 @@ export function createView(container) {
     busMesh.instanceMatrix.needsUpdate = true; busDarkMesh.instanceMatrix.needsUpdate = true;
     if (busMesh.instanceColor) busMesh.instanceColor.needsUpdate = true;
     carHeadMat.emissiveIntensity = headOn * 3.4;
-    carTailMat.emissiveIntensity = Math.max(lampFCur, wetCur * 0.6) * 2.2;
+    // 刹车灯：被堵 / 等红灯的车越多，尾灯越亮（白天也能看见一片红点）
+    const brakeK = mult > 0 && cars.length ? Math.min(1, (slowN / cars.length) * 2.2) : 0;
+    carTailMat.emissiveIntensity = Math.max(lampFCur, wetCur * 0.6) * (2.2 + 1.9 * brakeK) + brakeK * 1.5;
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
   }
@@ -2350,6 +2409,8 @@ export function createView(container) {
     wetCur = rainF;
     rushCur = rushFactor(s);
     sigClock += Math.min(dt || 0.016, 0.05);
+    sigAdaptAcc += Math.min(dt || 0.016, 0.05);
+    if (sigAdaptAcc >= 2.5) { sigAdaptAcc = 0; adaptSignals(s); }
 
     sunDirV.set(Math.cos(a) * 0.88, Math.sin(a), 0.42).normalize();
     // 高精度跟随阴影：阴影相机（±310m）始终罩住镜头注视点，按 4m 栅格对齐防抖
@@ -2595,6 +2656,8 @@ export function createView(container) {
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize, setDataView, applyPerf, capturePhoto,
     get perf() { return perfLevel; },
+    get signalTimings() { return sigList.map((g) => +g.ewG.toFixed(3)); },
+    get busStopCount() { return busStopMesh.count; },
     render() { composer.render(); },
   };
 }
