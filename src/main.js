@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
-import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats } from './core/city.js';
-import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate } from './core/sim.js';
+import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, roadServices } from './core/city.js';
+import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag } from './core/sim.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor, worstJamCell } from './core/traffic.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot } from './core/save.js';
@@ -47,6 +47,12 @@ function resyncAll() {
     view.syncMetro(state);
     view.syncUnlock(state, tool === 'expand');
   }
+  refreshDiag();
+}
+// v2.6：立即刷新「规划区为什么没长楼」诊断（不等下一天的结算），提醒条随之更新
+function refreshDiag() {
+  try { if (state) state.diag = growthDiag(state); } catch (_) {}
+  if (hud) hud.update(state, tool);
 }
 
 hud = createHud({
@@ -103,7 +109,7 @@ hud = createHud({
     pushUndo();
     state.questHidden = true;
     hud.update(state, tool);
-    hud.toast('已隐藏新手引导，可在「☰ 菜单 → 新建城市」重新体验', 2200);
+    hud.toast('已隐藏新手引导，可在「☰ 菜单 → 🎯 恢复新手引导」重新显示', 2200);
   },
   onFpsCap: (v) => {
     fpsCap = Math.max(0, Number(v) || 0);
@@ -140,6 +146,15 @@ hud = createHud({
   onShareImport: () => promptImportShare(),
   onJam: () => gotoWorstJam(),
   onOneWay: () => toggleOneWayHighlight(),
+  // v2.6：建设提醒条上的「去建电厂 / 去建水站 / 去修路 / 看污染」：切到对应工具并把镜头带到第一格被卡住的规划地
+  onGrowFix: (kind) => {
+    const d = state.diag;
+    if (kind === 'power') { opt.power = opt.power || 'power1'; setTool('power'); hud.toast('⚡ 选好电厂类型后，点空地建造（电厂要建在紧邻道路的位置）', 3000); }
+    else if (kind === 'water') { opt.water = opt.water || 'water1'; setTool('water'); hud.toast('💧 选好水站后，点在「河边 / 湖边且紧邻道路」的空地上', 3200); }
+    else if (kind === 'road') { setTool('road'); hud.toast('🛣 在规划格旁边修一条地面道路', 2600); }
+    else if (kind === 'poll') { view.setDataView('poll'); hud.setDataViewActive('poll'); hud.toast('🏭 污染图层：重污染地块不长住宅，把住宅挪到上风向或加绿化', 3200); }
+    if (d && d.first && kind !== 'poll') { const [wx, wz] = cellToWorldXZ(d.first[0], d.first[1]); centerCameraAt(wx, wz); }
+  },
 });
 
 // ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
@@ -641,8 +656,20 @@ function applyToolAt(x, z) {
   else if (tool !== 'bulldoze' && tool !== 'none') {
     const now = performance.now();
     if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
+    // v2.6：建造后立刻刷新诊断（下个 HUD 周期 0.15s 内提醒条更新）
+    try { state.diag = growthDiag(state); } catch (_) {}
+    // v2.6：划完区如果这格旁边没有「通电 + 通水」的道路，立刻提示原因（最多 4 秒提示一次，不刷屏）
+    if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3' || tool === 'zone4') {
+      if (now - lastZoneHint > 4000) {
+        if (!roadServices(state, x, z)) {
+          lastZoneHint = now;
+          hud.toast('🏗 已划区！注意：新楼只会长在紧邻「通电 + 通水」地面道路的规划格里（缺电建电厂、缺水建水站）', 3600);
+        }
+      }
+    }
   }
 }
+let lastZoneHint = 0;
 
 // ---------- 照片模式（v2.4：滤镜 + 分享海报） ----------
 let photoMode = false;
@@ -992,9 +1019,18 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   terraReset();                       // v2.3：新游戏清空地形改造
   state = createState();
   resyncAll();
+  refreshDiag();
   hud.toast('新的城市开始了（已解锁中心 2×2 地块，用 🗺 扩地解锁更多）', 2600);
   hud.update(state, tool);
   hud.hideMenu();
+});
+// v2.6：恢复被隐藏的新手引导任务条
+document.getElementById('btn-quest')?.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  state.questHidden = false;
+  hud.hideMenu();
+  hud.update(state, tool);
+  hud.toast('🎯 新手引导已恢复显示（提示：新楼只长在紧邻「通电 + 通水」地面道路的规划格里）', 3200);
 });
 
 // v2.3：政策与贷款弹窗、跳到月底、提示栏收起
@@ -1233,6 +1269,8 @@ function frame() {
 
   // 读档 / 导入 / 撤销 / 新游戏后（环境数组未生成时）立即补算一次污染 / 噪音 / 地价
   if (!state.land) { try { updateEnvironment(state); } catch (_) {} }
+  // v2.6：还没诊断过「规划区为什么没长楼」时补算一次（读档后第一帧提醒条就能出来）
+  if (!state.diag) { try { state.diag = growthDiag(state); } catch (_) {} }
 
   // v2.3：读档后重建地面 / 地形改造节流刷新（地形叠层变化 → 重刷顶点高度、颜色与法线，并更新树）
   if (state.terrainReloaded) {

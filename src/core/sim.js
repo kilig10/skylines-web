@@ -1,5 +1,5 @@
 import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell, IND_SPECS, indSpecOf, METRO_MIN_LEN, METRO_MAX_LEN, MAX_METRO_ROUTES } from './config.js';
-import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
+import { computeStats, computeCap, adjacentToRoad, hasRoad, hasGroundRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
 import { tickEvents, floodCheck, hasEvent } from './events.js';
@@ -188,6 +188,8 @@ function onDay(s) {
   updateTraffic(s);
   // 环境：污染 / 噪音扩散 + 地价（依赖最新建筑、设施与车流）
   updateEnvironment(s, st);
+  // v2.6：诊断「已规划但没长出建筑」的格子卡在哪一步，供 HUD 提醒条给出下一步操作
+  s.diag = growthDiag(s);
   const cong = Math.min(1.2, (s.congestionBase || 0) * rushFactor(s));
 
   // 满意度：就业、财政 + 各项市政服务覆盖率 − 缺电缺水 − 税负 − 交通拥堵
@@ -223,6 +225,42 @@ function onDay(s) {
   updateQuests(s);
   // 长期成就（v2.4）
   updateAchievements(s);
+}
+
+// v2.6：为什么还不长楼？统计「已规划 + 还没建筑」的格子各自被什么卡住
+// （新建筑只会在紧邻「通电 + 通水」的地面道路旁长出来；重污染地块不长住宅）
+export function growthDiag(s) {
+  const net = s._net;
+  if (!net) return null;
+  const zones = s.zones, bg = s.bGrid, pw = net.power, wt = net.water;
+  const d = { zoned: 0, ok: 0, noRoad: 0, noPower: 0, noWater: 0, noBoth: 0, polluted: 0, first: null };
+  const mark = (x, z) => { if (!d.first) d.first = [x, z]; };
+  for (let z = 1; z < N - 1; z++) {
+    const row = z * N;
+    for (let x = 1; x < N - 1; x++) {
+      const i = row + x;
+      if (!zones[i] || bg[i] >= 0) continue;
+      d.zoned++;
+      let roadN = false, hp = false, hw = false;
+      for (let k = 0; k < 4; k++) {
+        const nx = k === 0 ? x - 1 : k === 1 ? x + 1 : x;
+        const nz = k === 2 ? z - 1 : k === 3 ? z + 1 : z;
+        if (!hasGroundRoad(s, nx, nz)) continue;
+        roadN = true;
+        const ni = nz * N + nx;
+        if (pw[ni]) hp = true;
+        if (wt[ni]) hw = true;
+      }
+      if (!roadN) { d.noRoad++; mark(x, z); }
+      else if (hp && hw) {
+        if (codeType(zones[i]) === ZONE_R && s.poll && s.poll[i] > 55) { d.polluted++; mark(x, z); }
+        else d.ok++;
+      } else if (!hp && !hw) { d.noBoth++; mark(x, z); }
+      else if (!hp) { d.noPower++; mark(x, z); }
+      else { d.noWater++; mark(x, z); }
+    }
+  }
+  return d;
 }
 
 function growBuildings(s) {

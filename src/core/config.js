@@ -341,6 +341,7 @@ export function terraSetCell(x, z, v) {
     const t = terrainYAt((x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2);
     _terrainMap.depth[i] = t.d;
     _terrainMap.hill[i] = t.hill;
+    _terrainMap.ver++; // v2.6：地貌变了，环境模拟里的静态地价底数需要重建
   }
 }
 // 叠加了地形改造后的地表信息：y = 最终地表高度，d = 等效水深 0..1（y<0 时），hill = 等效山高
@@ -390,7 +391,7 @@ function rebuildTerrainMap() {
       hill[i] = t.hill;
     }
   }
-  _terrainMap = { depth, hill };
+  _terrainMap = { depth, hill, ver: ((_terrainMap && _terrainMap.ver) || 0) + 1 };
 }
 export function terrainMap() {
   if (_terrainMap) return _terrainMap;

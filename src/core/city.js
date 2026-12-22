@@ -147,6 +147,7 @@ export function recountRoads(s) {
   let c = 0;
   for (let i = 0; i < s.roads.length; i++) if (s.roads[i]) c++;
   s.roadCount = c;
+  s._roadList = null; // v2.6：道路索引失效，下次 updateTraffic / updateEnvironment 时重建
   return c;
 }
 
@@ -219,6 +220,7 @@ export function buildRoad(s, x, z, type = 1) {
     if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; }
   }
   s.dirtyRoads = true;
+  s._roadList = null; // v2.6：道路格变动，稀疏索引重建
   s.stats = computeStats(s);
   return null;
 }
@@ -342,6 +344,7 @@ export function bulldozeAt(s, x, z) {
       if (s.under && s.under[i]) delete s.under[i];
     }
     s.dirtyRoads = true;
+    s._roadList = null;
     changed = true;
   }
   if (changed) s.stats = computeStats(s);

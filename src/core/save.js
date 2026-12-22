@@ -237,6 +237,10 @@ export function applyData(s, data) {
   s.powerMul = 1; s.trafficMul = 1; s.eventHap = 0;
   recountRoads(s);
   rebuildBGrid(s);
+  // v2.6：读档 / 导入后，路网稀疏索引、环境模拟的包围盒与地价底数全部作废，由下一帧重新计算
+  s._roadList = null; s._tBuf = null; s._trafficCells = null;
+  s.land = null; s.poll = null; s.noise = null; s._landBase = null; s._envBox = null; s._envBuf = null;
+  s.diag = null;
   s.stats = computeStats(s);
   updateTraffic(s);
   try { updateFerryRoutes(s); } catch (_) { s.ferryRoutes = []; }
@@ -264,6 +268,7 @@ export function loadLocal(s) {
     applyData(s, JSON.parse(raw));
     return true;
   } catch (e) {
+    try { console.warn('[save] loadLocal failed:', e && (e.stack || e.message || e)); } catch (_) {}
     return false;
   }
 }

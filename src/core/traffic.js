@@ -68,12 +68,45 @@ export function jamOfLoad(load, rush = 1) {
   return smooth(JAM_LO, JAM_HI, load * rush);
 }
 
+// v2.6：道路格稀疏索引（挂在 state 上，道路增删时把 s._roadList 置空，下次用到时重建一次）
+// 原来 updateTraffic / updateEnvironment 每天对 500×500=25 万格做 8 轮扩散 + 每次新分配 3 个 1MB 数组，
+// 小城（几十格路）也要 30~50ms/天（12x 快进 = 每 5 秒卡一下，拖路时每格卡一下）；改成只遍历道路格后小城是微秒级
+export function ensureRoadList(s) {
+  if (s._roadList && s._roadCount === s.roadCount) return s._roadList;
+  const n = N * N, R = s.roads;
+  let cnt = 0;
+  for (let i = 0; i < n; i++) if (R[i]) cnt++;
+  const list = new Int32Array(cnt);
+  const rc = s._rcIdx && s._rcIdx.length === n ? s._rcIdx : new Int32Array(n);
+  rc.fill(-1);
+  let k = 0;
+  for (let i = 0; i < n; i++) if (R[i]) { list[k] = i; rc[i] = k; k++; }
+  s._roadList = list; s._rcIdx = rc; s._roadCount = s.roadCount;
+  return list;
+}
+
 // 每日结算一次：按建筑分布生成出行源，沿路网做多轮扩散得到每条道路的流量
+// v2.6：只遍历道路格（稀疏），缓冲区挂在 state 上复用
 export function updateTraffic(s) {
   const n = N * N;
   if (!s.traffic || s.traffic.length !== n) s.traffic = new Float32Array(n);
   const R = s.roads;
-  const src = new Float32Array(n);
+  const list = ensureRoadList(s);
+  const rc = s._rcIdx;
+  const m = list.length;
+  // 道路被拆后遗留的流量值清掉（只清上一次写入过、现在已不是道路的格）
+  const prev = s._trafficCells;
+  if (prev && prev !== list) { for (let k = 0; k < prev.length; k++) { const c = prev[k]; if (rc[c] < 0) s.traffic[c] = 0; } }
+  s._trafficCells = list;
+  if (!m) {
+    s.congestionBase = 0; s.congestion = 0; s.trafficMax = 0;
+    s.trafficVersion = (s.trafficVersion || 0) + 1;
+    return 0;
+  }
+  let buf = s._tBuf;
+  if (!buf || buf.m !== m) buf = s._tBuf = { m, src: new Float32Array(m), cur: new Float32Array(m), nxt: new Float32Array(m), flow: new Float32Array(m) };
+  buf.src.fill(0); buf.flow.fill(0);
+  const src = buf.src;
   const bs = s.buildings;
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
@@ -99,64 +132,66 @@ export function updateTraffic(s) {
       const nx = b.x + dx, nz = b.z + dz;
       if (!inBounds(nx, nz)) continue;
       const t = R[idx(nx, nz)];
-      if (isGroundType(t)) src[idx(nx, nz)] += per;
+      if (isGroundType(t)) src[rc[idx(nx, nz)]] += per;
     }
   }
   // 出行量沿路网做 8 轮扩散：流量 = 随机步行者期望经过次数（单行道只顺向流出）
-  let cur = src;
-  const flow = new Float32Array(n);
+  let cur = src, nxt = buf.nxt;
+  const flow = buf.flow;
   for (let it = 0; it < 8; it++) {
-    const nxt = new Float32Array(n);
+    nxt.fill(0);
     let any = false;
-    for (let z = 0; z < N; z++) {
-      for (let x = 0; x < N; x++) {
-        const i = idx(x, z);
-        const v = cur[i];
-        if (v <= 0.0001 || !R[i]) continue;
-        flow[i] += v;
-        if (isOneWayType(R[i])) {
-          const d = oneWayDirOf(s, x, z);
-          const nx = x + d[0], nz = z + d[1];
-          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) { nxt[idx(nx, nz)] += v; any = true; }
-        } else {
-          let c = 0;
-          for (const [dx, dz] of DIRS) {
-            const nx = x + dx, nz = z + dz;
-            if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) c++;
-          }
-          if (!c) continue;
-          const share = v / c;
-          for (const [dx, dz] of DIRS) {
-            const nx = x + dx, nz = z + dz;
-            if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) { nxt[idx(nx, nz)] += share; any = true; }
-          }
+    for (let k = 0; k < m; k++) {
+      const v = cur[k];
+      if (v <= 0.0001) continue;
+      const i = list[k];
+      const t = R[i];
+      if (!t) continue;
+      flow[k] += v;
+      const x = i % N, z = (i / N) | 0;
+      if (isOneWayType(t)) {
+        const d = oneWayDirOf(s, x, z);
+        const nx = x + d[0], nz = z + d[1];
+        if (inBounds(nx, nz)) { const ni = idx(nx, nz); if (R[ni] > 0) { nxt[rc[ni]] += v; any = true; } }
+      } else {
+        let c = 0;
+        for (let q = 0; q < 4; q++) {
+          const nx = x + DIRS[q][0], nz = z + DIRS[q][1];
+          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) c++;
+        }
+        if (!c) continue;
+        const share = v / c;
+        for (let q = 0; q < 4; q++) {
+          const nx = x + DIRS[q][0], nz = z + DIRS[q][1];
+          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) { nxt[rc[idx(nx, nz)]] += share; any = true; }
         }
       }
     }
-    cur = nxt;
+    const tmp = cur; cur = nxt; nxt = tmp;
     if (!any) break;
   }
-  let jamSum = 0, cnt = 0, maxLoad = 0;
+  let jamSum = 0, maxLoad = 0;
   const metroMap = metroCorridor(s);
-  for (let i = 0; i < n; i++) {
+  const nRoute = s.busRoutes ? s.busRoutes.length : 0;
+  const netBus = s._net && s._net.bus;
+  const mul = s.trafficMul && s.trafficMul !== 1 ? s.trafficMul : 1;
+  for (let k = 0; k < m; k++) {
+    const i = list[k];
     const t = R[i];
-    if (!t) { s.traffic[i] = 0; continue; }
-    let load = flow[i] * FLOW_K / capOf(t);
+    let load = flow[k] * FLOW_K / capOf(t);
     // 公交覆盖 / 公交专用道：把一部分私家车出行转移到公交，路段流量打八折
-    if (s._net && s._net.bus && s._net.bus[i]) load *= 0.78;
+    if (netBus && netBus[i]) load *= 0.78;
     if (ROAD_INFO[t] && ROAD_INFO[t].kind === 'bus') load *= 0.9;
     // v1.8：公交线路把沿线出行转到公交（每条线路 −4%，最多 −16%）；随机事件（暴雪 / 大型活动）整体放大或缩小车流
-    const nRoute = s.busRoutes ? s.busRoutes.length : 0;
     if (nRoute) load *= 1 - Math.min(0.16, 0.04 * nRoute);
     // v2.4：地铁沿线分流——每条地铁线 −10%，最多 −30%
     if (metroMap) { const mc = metroMap.get(i); if (mc) load *= 1 - Math.min(0.30, 0.10 * mc); }
-    if (s.trafficMul && s.trafficMul !== 1) load *= s.trafficMul;
+    if (mul !== 1) load *= mul;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
     jamSum += smooth(JAM_LO, JAM_HI, load);
-    cnt++;
   }
-  s.congestionBase = cnt ? jamSum / cnt : 0;   // 平峰时的平均拥堵度 0..1
+  s.congestionBase = jamSum / m;   // 平峰时的平均拥堵度 0..1
   s.congestion = clamp(s.congestionBase * rushFactor(s), 0, 1);
   s.trafficMax = maxLoad;
   s.trafficVersion = (s.trafficVersion || 0) + 1;

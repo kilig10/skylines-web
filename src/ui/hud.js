@@ -26,7 +26,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -107,6 +107,56 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       if (qArrow) qArrow.textContent = questOpen ? '▴' : '▾';
       renderQuests(lastState);
     });
+  }
+
+  // ---------------- 建设提醒条（v2.6）：已规划却没长出建筑的格子卡在哪 ----------------
+  const growHintEl = $('grow-hint');
+  if (growHintEl) {
+    growHintEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fix]');
+      if (!b) return;
+      e.stopPropagation();
+      if (onGrowFix) onGrowFix(b.dataset.fix);
+      b.blur();
+    });
+  }
+  function renderGrowHint(s) {
+    const el = growHintEl;
+    if (!el) return;
+    const d = s.diag;
+    const stuck = d ? d.noRoad + d.noPower + d.noWater + d.noBoth + d.polluted : 0;
+    if (!d || !d.zoned || stuck <= 0) {
+      if (el._shown) { el.classList.add('hidden'); el._shown = false; }
+      return;
+    }
+    // 紧跟在任务条（显示时）或左上城市概况下方
+    const qVisible = questEl && questEl.style.display !== 'none';
+    const above = qVisible ? questEl : $('topbar');
+    if (above) { const r = above.getBoundingClientRect(); if (r.height > 0) el.style.top = Math.round(r.bottom + 6) + 'px'; }
+    const parts = [];
+    if (d.noPower) parts.push(`⚡ 缺电 ${d.noPower} 格`);
+    if (d.noWater) parts.push(`💧 缺水 ${d.noWater} 格`);
+    if (d.noBoth) parts.push(`⚡💧 缺电也缺水 ${d.noBoth} 格`);
+    if (d.noRoad) parts.push(`🛣 不临路 ${d.noRoad} 格`);
+    if (d.polluted) parts.push(`🏭 污染太重 ${d.polluted} 格`);
+    const mr = Math.round(s.demand.r || 0), mc = Math.round(s.demand.c || 0), mi = Math.round(s.demand.i || 0), mo = Math.round(s.demand.o || 0);
+    const maxDem = Math.max(mr, mc, mi, mo);
+    let html = `<span class="gh-ico">🏗</span><span class="gh-text">有 ${stuck} 格规划区还没长出建筑：${parts.join(' · ')}</span>`;
+    if (d.noPower || d.noBoth) html += `<button class="gh-btn" data-fix="power">⚡ 去建电厂</button>`;
+    if (d.noWater || d.noBoth) html += `<button class="gh-btn" data-fix="water">💧 去建水站</button>`;
+    if (d.noRoad) html += `<button class="gh-btn" data-fix="road">🛣 去修路</button>`;
+    if (d.polluted) html += `<button class="gh-btn" data-fix="poll">🏭 看污染</button>`;
+    let extra = '';
+    if (d.ok > 0 && maxDem < 12) {
+      const top = maxDem === mr ? '住宅' : maxDem === mc ? '商业' : maxDem === mi ? '工业' : '办公';
+      const topKey = maxDem === mr ? 'R' : maxDem === mc ? 'C' : maxDem === mi ? 'I' : 'O';
+      const why = topKey === 'R' ? '住宅需求低：通常是缺岗位或空房多，先划商业 / 工业区创造就业' : `「${top}」需求最高（${topKey} ${maxDem}）：用对应分区工具多划一些，或适当降低税率`;
+      extra = `水电已通的 ${d.ok} 格暂时没长楼：需求不足（R ${mr} / C ${mc} / I ${mi} / O ${mo}）→ ${why}`;
+    } else if (d.ok > 0) extra = `另有 ${d.ok} 格水电已通，正在等新楼长出来（1 天 ≈ 1 分钟，可切到 3x~12x 加速，需求越高长得越快）`;
+    if (d.noPower || d.noWater || d.noBoth) extra = (extra ? extra + ' · ' : '') + '新楼只长在紧邻「通电 + 通水」地面道路的规划格上（覆盖见「数据图层 → 电力 / 供水」）';
+    if (extra) html += `<span class="gh-extra">${extra}</span>`;
+    if (el._sig !== html) { el.innerHTML = html; el._sig = html; }
+    if (!el._shown) { el.classList.remove('hidden'); el._shown = true; }
   }
 
   // ---------------- 突发事件徽章（v1.8） ----------------
@@ -597,6 +647,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     lastState = s;
     renderEvents(s);
     renderQuests(s);
+    renderGrowHint(s);
 
     pauseBtn.textContent = s.paused ? '▶' : '⏸';
     pauseBtn.classList.toggle('active', s.paused);
