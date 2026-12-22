@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS } from './core/config.js';
-import { createState, buildRoad, zoneAt, bulldozeAt, placePlant } from './core/city.js';
-import { simStep, advanceDays } from './core/sim.js';
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
+import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats } from './core/city.js';
+import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, getDate } from './core/sim.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor } from './core/traffic.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot } from './core/save.js';
@@ -34,10 +34,16 @@ const touchPanUI = () => isMobileUI() || isCoarsePointer();
 function resyncAll() {
   lastEventShown = -1;
   busDraftStops = [];
+  terrainBox = null;
+  if (state) state.dirtyTerrain = false;
+  lastFerrySig = '';
   if (view) {
     view.resetCars();
     view.setBusDraft([]);
     view.syncBusRoutes(state);
+    view.refreshTerrain();            // v2.3：读档 / 撤销 / 新游戏后重建地面（地形叠层可能变了）
+    view.syncFerries(state);
+    view.syncUnlock(state, tool === 'expand');
   }
 }
 
@@ -65,9 +71,9 @@ hud = createHud({
   onPhoto: () => savePhoto(),
   onUndo: () => undo(),
   onReport: () => { hud.renderReport(state); hud.showReport(); },
-  // v1.8：多存档槽
+  // v1.8：多存档槽（v2.3：带缩略图）
   onSlotSave: (n) => {
-    const ok = saveSlot(n, state);
+    const ok = saveSlot(n, state, view ? view.thumbnail() : undefined);
     hud.toast(ok ? `💾 已保存到存档槽 ${n}` : '保存失败：浏览器存储空间不足或被禁用');
     if (ok) audio.playCash();
     hud.renderSlots();
@@ -102,6 +108,23 @@ hud = createHud({
     writePref('skylines-fpscap', String(fpsCap));
     lastFrame = performance.now();
     hud.toast(fpsCap > 0 ? `帧率上限：${fpsCap} FPS` : '帧率上限：不限制', 1500);
+  },
+  // v2.3：政策与贷款
+  onPolicy: (key) => {
+    if (!state.policies) state.policies = {};
+    state.policies[key] = !state.policies[key];
+    const names = { busSub: '公交补贴', indLimit: '重污染工业限制', congFee: '拥堵费', ecoZone: '环保限行' };
+    hud.toast(`${state.policies[key] ? '✅ 已开启' : '已关闭'}政策：${names[key] || key}`);
+    try { updateEnvironment(state); } catch (_) {}
+    hud.renderPolicy(state);
+    hud.update(state, tool);
+  },
+  onLoan: (act) => {
+    const err = act === 'borrow' ? takeLoan(state, 50000) : repayLoan(state);
+    if (err) hud.toast(err, 2200);
+    else { hud.toast(act === 'borrow' ? '💰 贷款 ¥50,000 已到账（月息 1.5%）' : '✅ 已还清全部贷款', 2200); audio.playCash(); }
+    hud.renderPolicy(state);
+    hud.update(state, tool);
   },
 });
 
@@ -209,6 +232,16 @@ window.__skylines = {
   get serviceStats() { return view ? view.serviceStats : null; },
   get routeBusCount() { return view ? view.routeBusCount : 0; },
   get ready() { return !!view && !!window.__skylinesFrame; },
+  // v2.3 测试 / 调试入口
+  unlockTile: (tid) => { const e = unlockTile(state, tid); return e || null; },
+  tileOfCell, tileCost: () => tileCost(unlockedTiles(state)), unlockedTiles: () => unlockedTiles(state),
+  applyTerrainAt: (x, z, opKey) => { if (opKey) { opt.terrain = opKey; } setTool('terrain'); applyTerrainAt(x, z); return { terra: terraGetCell(x, z), dirty: !!state.dirtyTerrain }; },
+  flushTerrain: () => { if (view) { view.refreshTerrain(); if (terrainBox) view.refreshTerrain(terrainBox[0] - 1, terrainBox[1] - 1, terrainBox[2] + 1, terrainBox[3] + 1); terrainBox = null; state.dirtyTerrain = false; view.syncTrees(state); view.syncUnlock(state, tool === 'expand'); view.syncFerries(state); } },
+  takeLoan: (amt) => takeLoan(state, amt), repayLoan: () => repayLoan(state),
+  togglePolicy: (k) => { state.policies[k] = !state.policies[k]; return state.policies[k]; },
+  policy: (s) => { if (s) hud.showPolicy(); return hud.isPolicyOpen(); },
+  syncFerries: () => { if (view) view.syncFerries(state); },
+  skipToMonthEnd: () => { const rem = state.day % 30; advanceDays(state, rem === 0 ? 30 : 30 - rem); hud.update(state, tool); },
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps }),
   ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
 };
@@ -235,7 +268,10 @@ function undo() {
 }
 
 // 各工具的二级选项（道路等级 / 密度 / 设施种类 / 地标 / 公交线路）
-const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1', landmark: 'lm_ferris' };
+const opt = { road: 1, power: 'power1', water: 'water1', service: 'garbage1', landmark: 'lm_ferris', terrain: 'up1', expand: 'tile' };
+let terrainBox = null;        // v2.3：地形改造后需要局部刷新的格范围 [x0,z0,x1,z1]
+let lastFerrySig = '';        // 渡轮航线签名（变化才重建码头间航线）
+let lastTerrainRefresh = 0;
 const dens = { 1: 0, 2: 0, 3: 0 }; // 住宅/商业/工业各自选中的密度
 
 let painting = false;
@@ -289,8 +325,61 @@ const TOOL_COLOR = {
   service: 0x7ddc7a,
   landmark: 0xe8b34a,
   busroute: 0x2e86ff,
+  terrain: 0x9c7b55,
+  expand: 0xffd23f,
 };
 const isPlantTool = (t) => t === 'power' || t === 'water' || t === 'service' || t === 'landmark';
+const TERRAIN_OPS = {
+  up1: { name: '抬高一点', icon: '⬆️', sub: '单击 +0.5m', d: 1, mode: 0, desc: '把这一格地面抬高 0.5m（每格 ¥110）' },
+  up3: { name: '隆起一片', icon: '⛰️', sub: '3×3 +0.5m · ¥990', d: 1, mode: 1, desc: '把周围 3×3 格一起抬高 0.5m，慢慢堆出小山丘' },
+  down1: { name: '降低一点', icon: '⬇️', sub: '单击 −0.5m', d: -1, mode: 0, desc: '把这一格地面降低 0.5m（每格 ¥110）' },
+  down3: { name: '下挖一片', icon: '🕳️', sub: '3×3 −0.5m · ¥990', d: -1, mode: 1, desc: '把周围 3×3 格一起降低 0.5m' },
+  water3: { name: '挖湖', icon: '💧', sub: '3×3 挖到水面以下', mode: 2, desc: '把 3×3 格挖到水面以下形成湖泊（挖低的地方自动变成水）' },
+  flat3: { name: '整平', icon: '▬', sub: '3×3 恢复到原始地表', mode: 3, desc: '把 3×3 格恢复到原始地形高度' },
+};
+function applyTerrainAt(x, z) {
+  if (!inBounds(x, z)) return;
+  const op = TERRAIN_OPS[opt.terrain] || TERRAIN_OPS.up1;
+  const cells = [];
+  if (op.mode === 0) cells.push([x, z]);
+  else for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (Math.abs(dx) + Math.abs(dz) <= 2) cells.push([x + dx, z + dz]);
+  let changed = 0, cost = 0, locked = 0;
+  let bx0 = 1e9, bz0 = 1e9, bx1 = -1e9, bz1 = -1e9;
+  for (const [cx, cz] of cells) {
+    if (!inBounds(cx, cz)) continue;
+    if (!isUnlocked(state, cx, cz)) { locked++; continue; }
+    const i = cz * N + cx;
+    if (state.roads[i] || state.zones[i] || (state.bGrid && state.bGrid[i] >= 0) || (state.uGrid && state.uGrid[i] >= 0)) continue;
+    const cur = terraGetCell(cx, cz);
+    let nv = cur;
+    if (op.mode === 0 || op.mode === 1) nv = cur + op.d;
+    else if (op.mode === 2) {
+      // 目标：地表挖到约 -2.2m（低于水面 -1.4m），四舍五入到 0.5m 步长
+      const base = terrainY((cx + 0.5) * CELL - WORLD / 2, (cz + 0.5) * CELL - WORLD / 2);
+      const want = 128 + Math.round((-2.2 - base) / TERRA_STEP);
+      nv = Math.min(cur, want);
+    } else if (op.mode === 3) nv = 128;
+    if (nv < 0) nv = 0; else if (nv > 255) nv = 255;
+    if (nv !== cur) {
+      terraSetCell(cx, cz, nv);
+      changed++; cost += 80 + Math.abs(nv - cur) * 60;
+      if (cx < bx0) bx0 = cx; if (cx > bx1) bx1 = cx;
+      if (cz < bz0) bz0 = cz; if (cz > bz1) bz1 = cz;
+    }
+  }
+  if (!changed) {
+    if (locked) hud.toast('这里是未解锁区域：先用「🗺 扩地」工具解锁这块地');
+    else hud.toast('这里无法改造地形（道路 / 建筑 / 设施 / 规划中的格子不能动）');
+    return;
+  }
+  state.money -= cost;
+  state.dirtyTerrain = true;
+  if (!terrainBox) terrainBox = [bx0, bz0, bx1, bz1];
+  else { terrainBox[0] = Math.min(terrainBox[0], bx0); terrainBox[1] = Math.min(terrainBox[1], bz0); terrainBox[2] = Math.max(terrainBox[2], bx1); terrainBox[3] = Math.max(terrainBox[3], bz1); }
+  try { state.stats = computeStats(state); } catch (_) {}
+  const now = performance.now();
+  if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
+}
 
 const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌', landmark: '🗼' };
 const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉', 11: '🔄', 12: '🚇' };
@@ -394,6 +483,11 @@ function subItems() {
         title: `${def.name} · 造价 ¥${def.cost} · 维护 ¥${def.upkeep}/月 · ${capTxt}${def.needRiver ? ' · 需建在河边' : ''}${def.minPop ? ` · 人口达到 ${def.minPop} 解锁` : ''}${def.desc ? ` · ${def.desc}` : ''}${def.unique ? ' · 每座城市限建一座' : ''}`,
       });
     }
+  } else if (tool === 'terrain') {
+    for (const k of Object.keys(TERRAIN_OPS)) {
+      const o = TERRAIN_OPS[k];
+      items.push({ key: k, icon: o.icon, label: o.name, sub: o.sub, active: opt.terrain === k, title: o.desc });
+    }
   } else if (tool === 'busroute') {
     const routes = state.busRoutes || [];
     if (busDraftStops.length) {
@@ -410,7 +504,7 @@ function subItems() {
   return items;
 }
 
-const SUBBAR_TITLE = { road: '🛣️ 道路类型', zone1: '🏠 住宅密度', zone2: '🏬 商业密度', zone3: '🏭 工业密度', power: '⚡ 电厂类型', water: '💧 水务 / 污水设施', service: '🏥 市政设施', landmark: '🗼 地标（每城限一座）', busroute: '🚌 公交线路' };
+const SUBBAR_TITLE = { road: '🛣️ 道路类型', zone1: '🏠 住宅密度', zone2: '🏬 商业密度', zone3: '🏭 工业密度', power: '⚡ 电厂类型', water: '💧 水务 / 污水设施', service: '🏥 市政设施', landmark: '🗼 地标（每城限一座）', busroute: '🚌 公交线路', terrain: '⛰️ 地形改造' };
 function refreshSubbar() {
   hud.renderSubbar(subItems(), (key) => {
     if (tool === 'busroute') { handleBusRoutePick(key); hud.update(state, tool); return; }
@@ -436,6 +530,13 @@ function setTool(t) {
   lastPaintKey = '';
   boxStart = null; boxCur = null;
   if (view) {
+    // v2.3：扩地工具下显示未解锁地块高亮 + 界桩；其他工具收起高亮
+    view.syncUnlock(state, t === 'expand');
+    view.setHover(null, null);
+  }
+  if (t === 'terrain') hud.toast('⛰️ 地形改造：选好抬高 / 降低 / 挖湖 / 整平后，在地面点击或拖动', 3000);
+  else if (t === 'expand') hud.toast(`🗺️ 扩地：点击黄色地块解锁（下一块 ${fmtMoney(tileCost(unlockedTiles(state)))}）`, 3000);
+  if (view) {
     // 视角工具下允许左键拖动旋转镜头；选中建造工具时左键留给建造
     view.controls.mouseButtons.LEFT = t === 'none' ? THREE.MOUSE.ROTATE : null;
     // 触屏（v1.8）：视角工具下单指拖动平移（旋转/缩放用双指），建造工具下单指拖动留给建造
@@ -456,6 +557,18 @@ function currentRoadType() { return opt.road; }
 let lastBuildSound = 0;
 function applyToolAt(x, z) {
   if (tool === 'busroute') { toggleBusStop(x, z); return; }
+  if (tool === 'terrain') { applyTerrainAt(x, z); return; }
+  if (tool === 'expand') {
+    const tid = tileOfCell(x, z);
+    const err = unlockTile(state, tid);
+    if (err) hud.toast(err, 2200);
+    else {
+      if (view) view.syncUnlock(state, true);
+      hud.toast(`🗺️ 新地块已解锁！下一块 ${fmtMoney(tileCost(unlockedTiles(state)))}`, 1800);
+      audio.playSuccess();
+    }
+    return;
+  }
   let err = null;
   if (tool === 'road') err = buildRoad(state, x, z, currentRoadType());
   else if (tool === 'zone1') err = zoneAt(state, x, z, zoneCode(ZONE_R, dens[1]));
@@ -522,8 +635,8 @@ function bindCanvasEvents() {
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       return;
     }
-    // 设施 / 地标 / 公交站点：只点击一次，不进入连续拖动（公交站点由「完成线路 / 删除线路」时统一记撤销）
-    if (isPlantTool(tool) || tool === 'busroute') {
+    // 设施 / 地标 / 公交站点 / 地形 / 扩地：只点击一次，不进入连续拖动（公交站点由「完成线路 / 删除线路」时统一记撤销）
+    if (isPlantTool(tool) || tool === 'busroute' || tool === 'terrain' || tool === 'expand') {
       if (tool !== 'busroute') pushUndo();
       applyToolAt(cell[0], cell[1]);
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -648,12 +761,46 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   e.currentTarget.blur();
   if (!window.confirm('确定要重新开始吗？当前进度不会自动保留（建议先导出）。')) return;
   pushUndo();
+  terraReset();                       // v2.3：新游戏清空地形改造
   state = createState();
   resyncAll();
-  hud.toast('新的城市开始了');
+  hud.toast('新的城市开始了（已解锁中心 2×2 地块，用 🗺 扩地解锁更多）', 2600);
   hud.update(state, tool);
   hud.hideMenu();
 });
+
+// v2.3：政策与贷款弹窗、跳到月底、提示栏收起
+document.getElementById('btn-policy')?.addEventListener('click', (e) => {
+  hud.hideMenu(); hud.showPolicy(); e.currentTarget.blur();
+});
+document.getElementById('btn-eom')?.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  const rem = state.day % 30;
+  const n = rem === 0 ? 30 : 30 - rem;  // 下个月 1 日
+  if (tool !== 'none' && tool !== 'road') setTool('none');
+  advanceDays(state, n);
+  const d = getDate(state);
+  hud.toast(`⏭ 已跳到 ${d.year} 年 ${d.month} 月 1 日（月末财政已结算）`, 2000);
+  hud.update(state, tool);
+  if (hud.isPolicyOpen()) hud.renderPolicy(state);
+});
+{
+  const hintEl = document.getElementById('hint');
+  const applyHint = (min) => {
+    if (!hintEl) return;
+    hintEl.classList.toggle('min', min);
+    const b = document.getElementById('hint-x');
+    if (b) b.textContent = min ? '❔' : '收起';
+  };
+  let hintMin = readPref('skylines-hint-min', '0') === '1';
+  applyHint(hintMin);
+  document.getElementById('hint-x')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    hintMin = !hintMin;
+    writePref('skylines-hint-min', hintMin ? '1' : '0');
+    applyHint(hintMin);
+  });
+}
 
 // ---------- 键盘 ----------
 const keys = new Set();
@@ -671,11 +818,14 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyL') setTool('landmark');
   else if (e.code === 'KeyU') setTool('busroute');
   else if (e.code === 'KeyP') setPhotoMode(!photoMode);
+  else if (e.code === 'KeyG') setTool('terrain');
+  else if (e.code === 'KeyY') setTool('expand');
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
   else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
     if (hud.isSheetOpen()) hud.closeSheets();
     else if (hud.isSlotsOpen()) hud.hideSlots();
+    else if (hud.isPolicyOpen && hud.isPolicyOpen()) hud.hidePolicy();
     else if (hud.isMenuOpen()) hud.hideMenu();
     else if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
@@ -759,12 +909,35 @@ function frame() {
   // 读档 / 导入 / 撤销 / 新游戏后（环境数组未生成时）立即补算一次污染 / 噪音 / 地价
   if (!state.land) { try { updateEnvironment(state); } catch (_) {} }
 
+  // v2.3：读档后重建地面 / 地形改造节流刷新（地形叠层变化 → 重刷顶点高度、颜色与法线，并更新树）
+  if (state.terrainReloaded) {
+    state.terrainReloaded = false; state.dirtyTerrain = false; terrainBox = null;
+    view.refreshTerrain();
+    view.syncTrees(state);
+    view.syncFerries(state);
+    if (view.syncUnlock) view.syncUnlock(state, tool === 'expand');
+  }
+  if (state.dirtyTerrain && now - lastTerrainRefresh > 280) {
+    lastTerrainRefresh = now;
+    if (terrainBox) view.refreshTerrain(terrainBox[0] - 1, terrainBox[1] - 1, terrainBox[2] + 1, terrainBox[3] + 1);
+    else view.refreshTerrain();
+    terrainBox = null;
+    state.dirtyTerrain = false;
+    view.syncTrees(state);
+  }
+
   const roadsDirty = state.dirtyRoads, zonesDirty = state.dirtyZones, bDirty = state.dirtyBuildings;
   if (roadsDirty) { view.syncRoads(state); state.dirtyRoads = false; }
   if (zonesDirty) { view.syncZones(state); state.dirtyZones = false; }
   if (bDirty) { view.syncBuildings(state); view.syncUtilities(state); state.dirtyBuildings = false; }
   if (roadsDirty || zonesDirty || bDirty) {
     view.syncTrees(state);
+  }
+  // v2.3：渡轮航线变化（或码头 / 道路变化）时重建船只
+  const fsig = (state.ferryRoutes || []).map((r) => `${r[0].x},${r[0].z}>${r[1].x},${r[1].z}`).join('|');
+  if (fsig !== lastFerrySig || bDirty || roadsDirty) {
+    lastFerrySig = fsig;
+    view.syncFerries(state);
   }
 
   view.updateCars(dt, state);

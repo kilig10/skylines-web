@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.2）</title>
+  <title>天际线 Web · 城市建造原型（v2.3）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -42,6 +42,7 @@
       <span class="chip">💧 <b id="water">0/0</b></span>
       <span class="chip">🚽 <b id="sewage">0/0</b></span>
       <span class="chip">🚗 <b id="traffic">畅通</b></span>
+      <span class="chip" title="当前风向：污染会往下风向漂，工业区尽量放下风向">🌬 <b id="wind">东风</b></span>
       <span class="chip event hidden" id="event-chip"></span>
     </div>
     <span id="tb-arrow" class="m-only" title="点击展开 / 收起城市详情">▾</span>
@@ -67,6 +68,7 @@
       <button class="speed" data-speed="3">3x</button>
       <button class="speed" data-speed="6">6x</button>
       <button class="speed" data-speed="12">12x</button>
+      <button id="btn-eom" title="跳到下月 1 日（立刻结算本月财政）">⏭ 月底</button>
     </div>
     <div id="action-ctl" class="panel row">
       <button id="btn-undo" title="撤销上一次建造（Ctrl+Z）">↩ 撤销</button>
@@ -86,6 +88,7 @@
       <button id="btn-import" title="导入存档文件">📥 导入</button>
     </div>
     <button id="btn-slots" class="menu-wide" title="5 个手动存档槽位，可同时保存多座城市、互相切换">🗂 存档槽（5 座城市）</button>
+    <button id="btn-policy" class="menu-wide" title="银行贷款与政策法令：贷款利率月息 1.5%；政策会影响满意度、需求与污染">🏛 政策与贷款</button>
     <button id="btn-new" class="menu-wide" title="重新开始">🔄 新游戏</button>
     <input type="file" id="file-input" accept=".json,application/json" hidden />
     <div class="menu-sec">画质</div>
@@ -155,6 +158,12 @@
     <div class="rep-note">右上「💾 保存 / 📂 读取」使用的是自动存档位（每 15 个游戏日自动覆盖）；这里的 5 个槽位互不影响，可以同时保存多座城市随时切换。</div>
   </div>
 
+  <!-- 政策与贷款弹窗（v2.3） -->
+  <div id="policy" class="modal hidden">
+    <div class="modal-head"><span>🏛 政策与贷款</span><button id="btn-close-policy">✕</button></div>
+    <div id="policy-body"></div>
+  </div>
+
   <!-- 右侧：需求 · 税率（合并为一行一项） -->
   <div id="demand" class="panel">
     <div class="m-sheet-head"><span>📊 需求与税率</span><button class="m-sheet-x" data-close="all" title="关闭">✕</button></div>
@@ -195,6 +204,8 @@
     <button class="tool" data-tool="service"><b>🏥</b><span>市政服务</span></button>
     <button class="tool" data-tool="landmark"><b>🗼</b><span>地标</span></button>
     <button class="tool" data-tool="busroute"><b>🚌</b><span>公交线路</span></button>
+    <button class="tool" data-tool="terrain"><b>⛰️</b><span>地形</span></button>
+    <button class="tool" data-tool="expand"><b>🗺️</b><span>扩地</span></button>
     <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
   </div>
 
@@ -209,9 +220,10 @@
   </div>
 
   <!-- 左下：操作提示（精简版；完整说明放在 title 里，鼠标悬停可看） -->
-  <div id="hint" class="panel" title="左键 建造/规划（可按住拖动）；视角工具下左键拖动旋转；右键拖动旋转；中键拖动平移；滚轮缩放；WASD 移动镜头。触屏：视角工具下单指拖动平移、双指捏合缩放/旋转。快捷键：R 道路 · 1/2/3 住宅/商业/工业 · L 地标 · U 公交线路 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）。🗼 地标每城限一座，提供满意度与旅游收入；🚌 公交线路上点击道路加站、点「完成线路」开通；右上「☰ 菜单」里有 5 个手动存档槽、画质、帧率上限与「界面模式（PC / 手机）」切换。">
-    左键 建造/拖动 · 右键 旋转 · 滚轮 缩放 · WASD 移镜头<br />
-    触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照
+  <div id="hint" class="panel" title="左键 建造/规划（可按住拖动）；视角工具下左键拖动旋转；右键拖动旋转；中键拖动平移；滚轮缩放；WASD 移动镜头。触屏：视角工具下单指拖动平移、双指捏合缩放/旋转。快捷键：R 道路 · 1/2/3 住宅/商业/工业 · L 地标 · U 公交线路 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）。⛰️ 地形工具可抬高 / 降低 / 挖湖 / 整平；🗺️ 扩地工具花资金解锁地图外围地块；右上「☰ 菜单 → 🏛 政策与贷款」可贷款和开关政策。">
+    <button id="hint-x" title="收起 / 展开操作提示">收起</button>
+    <span id="hint-body">左键 建造/拖动 · 右键 旋转 · 滚轮 缩放 · WASD 移镜头<br />
+    触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照</span>
   </div>
 
   <div id="toast"></div>

@@ -1,4 +1,4 @@
-import { N, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES } from './config.js';
+import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
@@ -30,11 +30,74 @@ export function advanceDays(s, n) {
   for (let i = 0; i < n; i++) { s.day++; onDay(s); }
 }
 
+// v2.3：波动风向（每 5 天左右转一次，肉眼可见污染羽流往下风向漂）
+function updateWind(s) {
+  const ang = 0.7 + Math.sin(s.day * 0.021) * 1.15 + Math.sin(s.day * 0.0071 + 1.3) * 0.5;
+  const nx = Math.cos(ang), nz = Math.sin(ang);
+  if (!s.wind) s.wind = { x: 1, z: 0, deg: 0 };
+  s.wind.x = nx; s.wind.z = nz;
+  s.wind.deg = ((ang * 180 / Math.PI) % 360 + 360) % 360;
+}
+
+// v2.3：渡轮航线——两座码头之间连线（8 个采样点）全在水面上且距离 ≤ 17 格，就自动配对成一条航线
+function updateFerryRoutes(s) {
+  const docks = [];
+  for (const p of (s.plants || [])) {
+    const def = PLANT_SPECS[p.spec];
+    if (def && def.kind === 'ferry') docks.push(p);
+  }
+  const routes = [];
+  const used = new Set();
+  for (let i = 0; i < docks.length; i++) {
+    if (used.has(i)) continue;
+    let best = -1, bd = 1e9;
+    for (let j = i + 1; j < docks.length; j++) {
+      if (used.has(j)) continue;
+      const dx = docks[j].x - docks[i].x, dz = docks[j].z - docks[i].z;
+      const d = Math.hypot(dx, dz);
+      if (d > 17 || d < 5) continue;
+      let ok = true;
+      for (let k = 1; k < 8; k++) {
+        const cx = Math.floor(docks[i].x + dx * k / 8 + 0.5);
+        const cz = Math.floor(docks[i].z + dz * k / 8 + 0.5);
+        if (!isWaterCell(cx, cz)) { ok = false; break; }
+      }
+      if (ok && d < bd) { bd = d; best = j; }
+    }
+    if (best >= 0) {
+      used.add(i); used.add(best);
+      routes.push([{ x: docks[i].x, z: docks[i].z }, { x: docks[best].x, z: docks[best].z }]);
+    }
+  }
+  s.ferryRoutes = routes;
+  if (s.stats) s.stats.ferryRoutes = routes.length;
+  return routes;
+}
+export { updateFerryRoutes };
+
+export function takeLoan(s, amt = 50000) {
+  if (!s.loan) s.loan = { amount: 0 };
+  if (s.loan.amount + amt > 200000) return '贷款总额不能超过 ¥200,000';
+  s.loan.amount += amt;
+  s.money += amt;
+  return null;
+}
+export function repayLoan(s) {
+  const a = (s.loan && s.loan.amount) || 0;
+  if (a <= 0) return '当前没有贷款';
+  if (s.money < a) return `资金不足，还清需要 ¥${a.toLocaleString('zh-CN')}`;
+  s.money -= a;
+  s.loan.amount = 0;
+  return null;
+}
+
 function onDay(s) {
   // v1.8：先处理随机事件（过期 / 触发 / 全局倍率），再算城市统计，这样热浪的用电倍率当天就生效
   tickEvents(s);
+  updateWind(s);
   const st = computeStats(s);
   s.stats = st;
+  updateFerryRoutes(s);
 
   // 居民与岗位逐步填充，避免数字瞬间跳变
   const workTarget = Math.min(st.jobCap, st.resCap * 0.55);
@@ -61,8 +124,9 @@ function onDay(s) {
   const workforce = s.pop * 0.55;
   const vacancy = st.resCap > 0 ? Math.max(0, 1 - s.pop / st.resCap) : 0;
   const rd = 40 + clamp((st.jobCap - workforce) * 1.0, -25, 35) - vacancy * 70 - (tx.r - ECO.baseTax) * 1.8;
-  const cd = 48 + clamp(s.pop * 0.28 - st.cJobs, -25, 30) - (tx.c - ECO.baseTax) * 1.8;
-  const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8;
+  const pol = s.policies || {};
+  const cd = 48 + clamp(s.pop * 0.28 - st.cJobs, -25, 30) - (tx.c - ECO.baseTax) * 1.8 + (pol.busSub ? 4 : 0) + ((s.ferryRoutes && s.ferryRoutes.length) ? 3 : 0);
+  const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8 - (pol.indLimit ? 16 : 0);
   s.demand.r = clamp(rd, 0, 100);
   s.demand.c = clamp(cd, 0, 100);
   s.demand.i = clamp(id, 0, 100);
@@ -106,7 +170,9 @@ function onDay(s) {
     - (avgTax - ECO.baseTax) * 2.2
     - cong * 9
     + (s.eventHap || 0)                        // 随机事件（热浪 −4 / 庆典 +8 …）
-    + Math.min(8, (st.landmarkCount || 0) * 1.5); // 地标提升城市自豪感
+    + Math.min(8, (st.landmarkCount || 0) * 1.5) // 地标提升城市自豪感
+    + (pol.busSub ? 3 : 0) + (pol.ecoZone ? 2 : 0) - (pol.congFee ? 4 : 0) // v2.3 政策
+    + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2); // 渡轮航线
   // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
   if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
   if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
@@ -284,8 +350,13 @@ function settleMonth(s, st) {
     const def = PLANT_SPECS[p.spec];
     if (def && def.kind === 'landmark') tour += (def.tourism || 0) * (0.6 + Math.min(2.4, s.pop / 3000));
   }
+  // v2.3：渡轮旅游收入（每条活跃航线） + 拥堵费
+  updateFerryRoutes(s);
+  tour += ((s.ferryRoutes && s.ferryRoutes.length) || 0) * 260 * (0.6 + Math.min(2.4, s.pop / 3000));
   tour *= (s._eventIncomeMul || 1);
-  const income = resTax + comTax + indTax + tour;
+  const pol = s.policies || {};
+  const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
+  const income = resTax + comTax + indTax + tour + congFee;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
@@ -297,7 +368,10 @@ function settleMonth(s, st) {
     if (def) plantUp += def.upkeep;
   }
   const buildUp = s.buildings.length * ECO.buildingUpkeep;
-  const expense = roadUp + buildUp + plantUp;
+  // v2.3：政策月度成本 + 贷款月息（1.5%）
+  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0);
+  const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
+  const expense = roadUp + buildUp + plantUp + policyUp + interest;
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;
@@ -305,6 +379,7 @@ function settleMonth(s, st) {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
     landmarks: st.landmarkCount || 0,
+    incFee: congFee, expPolicy: policyUp, expLoan: interest, loan: (s.loan && s.loan.amount) || 0,
     expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),
     income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
     landMul: +landMul.toFixed(3),

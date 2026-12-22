@@ -7,20 +7,23 @@ import { computeStats } from './city.js';
 const N2 = N * N;
 const HALF = WORLD / 2;
 
-// 4 邻域扩散（自身 0.6 + 四邻各 0.1，每轮总和仍为 1），每轮乘衰减系数；返回结果数组
-function diffuse(base, iters, decay) {
+// 4 邻域扩散（自身 0.6 + 四邻合计 0.4，每轮总和仍为 1），每轮乘衰减系数；返回结果数组
+// v2.3：带风向偏置——上风向邻格权重 0.15、下风向 0.05，污染羽流会往下风向拉长（windX/windZ 指向风吹去的方向）
+function diffuse(base, iters, decay, windX = 0, windZ = 0) {
   let a = base;
   let b = new Float32Array(N2);
+  const wW = 0.1 + 0.05 * windX, wE = 0.1 - 0.05 * windX;
+  const wN = 0.1 + 0.05 * windZ, wS = 0.1 - 0.05 * windZ;
   for (let it = 0; it < iters; it++) {
     for (let z = 0; z < N; z++) {
       const row = z * N;
       for (let x = 0; x < N; x++) {
         const i = row + x;
         let sum = a[i] * 0.6;
-        if (x > 0) sum += a[i - 1] * 0.1;
-        if (x < N - 1) sum += a[i + 1] * 0.1;
-        if (z > 0) sum += a[i - N] * 0.1;
-        if (z < N - 1) sum += a[i + N] * 0.1;
+        if (x > 0) sum += a[i - 1] * wW;
+        if (x < N - 1) sum += a[i + 1] * wE;
+        if (z > 0) sum += a[i - N] * wN;
+        if (z < N - 1) sum += a[i + N] * wS;
         b[i] = sum * decay;
       }
     }
@@ -43,6 +46,11 @@ export function updateEnvironment(s, stIn) {
   const noiSrc = new Float32Array(N2);
 
   // 1) 建筑：工业排污 + 噪音；商业主要产生少量噪音
+  // v2.3 政策：「重污染工业限制」工业排污 ×0.65；「环保限行」道路尾气 ×0.55、道路噪音 ×0.8
+  const pol = s.policies || {};
+  const indMul = pol.indLimit ? 0.65 : 1;
+  const roadPolMul = pol.ecoZone ? 0.55 : 1;
+  const roadNoiMul = pol.ecoZone ? 0.8 : 1;
   const bs = s.buildings;
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
@@ -50,7 +58,7 @@ export function updateEnvironment(s, stIn) {
     const lv = (b.level || 1) - 1;
     const dm = b.dens === 2 ? 1.5 : b.dens === 1 ? 1.15 : 1;
     if (b.type === ZONE_I) {
-      polSrc[i] += (220 + lv * 80) * dm;
+      polSrc[i] += (220 + lv * 80) * dm * indMul;
       noiSrc[i] += (70 + lv * 20) * dm;
     } else if (b.type === ZONE_C) {
       noiSrc[i] += 22 + lv * 10;
@@ -82,11 +90,11 @@ export function updateEnvironment(s, stIn) {
     const kind = def ? def.kind : 'street';
     if (kind === 'tunnel') continue; // 隧道在地下：不产生地面噪音与尾气
     const nk = kind === 'highway' ? 300 : kind === 'elev' ? 120 : kind === 'bus' ? 140 : kind === 'round' ? 95 : 150;
-    noiSrc[i] += Math.min(620, 30 + load * nk);
-    polSrc[i] += load * (kind === 'highway' ? 42 : 18);
+    noiSrc[i] += Math.min(620, 30 + load * nk) * roadNoiMul;
+    polSrc[i] += load * (kind === 'highway' ? 42 : 18) * roadPolMul;
   }
 
-  const polF = diffuse(polSrc, 6, 0.95); // 污染：扩散较远（约 2~4 格）
+  const polF = diffuse(polSrc, 6, 0.95, s.wind ? s.wind.x : 0, s.wind ? s.wind.z : 0); // 污染：扩散较远（约 2~4 格）+ 下风向漂移
   const noiF = diffuse(noiSrc, 3, 0.9);  // 噪音：更贴近源头
 
   // 4) 公园加成（离公园越近地价越高）

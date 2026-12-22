@@ -1,6 +1,7 @@
-import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS } from './config.js';
-import { rebuildBGrid, recountRoads, computeStats } from './city.js';
+import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, TILES, TILE, terraRaw, terraSetAll, terraReset } from './config.js';
+import { rebuildBGrid, recountRoads, computeStats, underRoad } from './city.js';
 import { updateTraffic } from './traffic.js';
+import { updateFerryRoutes } from './sim.js';
 
 const KEY = 'skylines-web-autosave-v1';
 export const SLOTS = 5;
@@ -44,6 +45,12 @@ export function serialize(s) {
     enc: 'rle',
     roads: rleEnc(s.roads),
     zones: rleEnc(s.zones),
+    // ---- v2.3 ----
+    under: { ...(s.under || {}) },             // 高架立交：被高架压住的地面路
+    terra: rleEnc(terraRaw()),                 // 地形改造叠层（128 = 原样）
+    unlocked: Array.from(s.unlocked || [], (v, i) => (v ? i : -1)).filter((i) => i >= 0), // 已解锁区块编号
+    loan: { amount: (s.loan && s.loan.amount) || 0 },
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, ...(s.policies || {}) },
     buildings: s.buildings.map((b) => ({ ...b })),
     plants: (s.plants || []).map((p) => ({ x: p.x, z: p.z, spec: p.spec })),
     taxes: { ...s.taxes },
@@ -123,8 +130,39 @@ export function applyData(s, data) {
   }
   const inOld = (x, z) => Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < oldN && z < oldN;
   const roads = Uint8Array.from(roadsRaw, (v) => (v >= 0 && v <= 12 && ROAD_INFO[v] ? v : 0));
+  // ---- v2.3 地形叠层：先恢复（后面清岸坡/水域逻辑依赖最新地貌）；旧存档没有该字段 → 归零 ----
+  {
+    const tr = typeof data.terra === 'string' ? rleDec(data.terra) : null;
+    if (tr && tr.length === total) terraSetAll(tr); else terraReset();
+  }
+  // ---- v2.3 高架立交 under 层：旧存档没有 → 空表；迁移旧网格时键号按偏移平移 ----
+  {
+    const u = (data.under && typeof data.under === 'object') ? data.under : {};
+    const nu = {};
+    for (const k of Object.keys(u)) {
+      const oi = parseInt(k, 10);
+      if (!Number.isFinite(oi) || oi < 0 || oi >= oldN * oldN) continue;
+      const ox = oi % oldN, oz = (oi / oldN) | 0;
+      const t = u[k] | 0;
+      if (!isGroundType(t)) continue;
+      const ni = (oz + off) * N + (ox + off);
+      if (isElevType(roads[ni])) nu[ni] = t;
+    }
+    s.under = nu;
+  }
   s.roads.set(roads);
   s.zones.set(Uint8Array.from(zonesRaw, (v) => (v >= 0 && v <= 9 ? v : 0)));
+  // ---- v2.3 区域解锁：旧存档没有该字段 → 默认全图已解锁（不破坏之前的大地图城市） ----
+  {
+    const un = new Uint8Array(TILES * TILES);
+    if (Array.isArray(data.unlocked)) {
+      for (const t of data.unlocked) if (Number.isInteger(t) && t >= 0 && t < TILES * TILES) un[t] = 1;
+    } else un.fill(1);
+    s.unlocked = un;
+  }
+  s.loan = { amount: clamp(Number((data.loan && data.loan.amount) || 0), 0, 200000) };
+  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.wind = { x: 1, z: 0, deg: 0 };
   s.buildings = (data.buildings || [])
     .filter((b) => b && inOld(b.x, b.z))
     .map((b) => ({ dens: 1, ...b, x: b.x + off, z: b.z + off }));
@@ -141,9 +179,14 @@ export function applyData(s, data) {
   for (let z = 0; z < N; z++) {
     for (let x = 0; x < N; x++) {
       const i = z * N + x;
-      if (TM.depth[i] <= 0.02 && TM.hill[i] <= 0.6) continue;
+      if (TM.depth[i] <= 0.02 && TM.hill[i] <= 0.6) { continue; }
       if (s.roads[i] && !isElevType(s.roads[i]) && !isTunnelType(s.roads[i])) s.roads[i] = 0; // 高架桥与隧道允许跨河 / 穿山
-      s.zones[i] = 0;
+      if (s.roads[i] && isElevType(s.roads[i]) && s.under && s.under[i] && isElevType(s.roads[i])) {
+        // 桥下的地面路落在新增水域 / 山坡上：去掉，只保留高架
+        const ut = s.under[i];
+        if (isElevType(s.roads[i])) delete s.under[i];
+      }
+      if (!isElevType(s.roads[i])) s.zones[i] = 0;
     }
   }
   s.buildings = s.buildings.filter((b) => !isBankCell(b.x, b.z) && !isGroundType(s.roads[b.z * N + b.x]));
@@ -173,9 +216,11 @@ export function applyData(s, data) {
   rebuildBGrid(s);
   s.stats = computeStats(s);
   updateTraffic(s);
+  try { updateFerryRoutes(s); } catch (_) { s.ferryRoutes = []; }
   s.dirtyRoads = true;
   s.dirtyZones = true;
   s.dirtyBuildings = true;
+  s.terrainReloaded = true; // 主循环据此重建地面 / 雪遮罩
   s._dayAcc = 0;
 }
 
@@ -222,7 +267,7 @@ export function slotInfo(n) {
     const o = JSON.parse(raw);
     const d = o && o.data;
     if (!d || d.v !== 1) return null;
-    return { n, savedAt: o.savedAt || 0, day: d.day || 0, pop: Math.round(d.pop || 0), money: Math.round(d.money || 0), maxPop: d.maxPop || 0, name: o.name || '' };
+    return { n, savedAt: o.savedAt || 0, day: d.day || 0, pop: Math.round(d.pop || 0), money: Math.round(d.money || 0), maxPop: d.maxPop || 0, name: o.name || '', thumb: typeof o.thumb === 'string' ? o.thumb : '' };
   } catch (e) { return null; }
 }
 export function listSlots() {
@@ -230,10 +275,12 @@ export function listSlots() {
   for (let n = 1; n <= SLOTS; n++) out.push(slotInfo(n));
   return out;
 }
-export function saveSlot(n, s) {
+export function saveSlot(n, s, thumb) {
   try {
     const d = serialize(s);
-    localStorage.setItem(slotKey(n), JSON.stringify({ savedAt: Date.now(), data: d }));
+    const o = { savedAt: Date.now(), data: d };
+    if (typeof thumb === 'string' && thumb.length < 60000) o.thumb = thumb;
+    localStorage.setItem(slotKey(n), JSON.stringify(o));
     return true;
   } catch (e) { return false; }
 }

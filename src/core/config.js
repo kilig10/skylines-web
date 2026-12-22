@@ -6,6 +6,13 @@ export const OLD_N = 96;        // v2.0 及以前的网格边长（旧存档迁�
 export const CELL = 8;          // 每格对应的世界单位
 export const WORLD = N * CELL;  // 地图边长（世界单位）
 
+// 区域解锁（v2.3）：地图划成 10×10 个 50×50 格的大区块，新城市只开放中心 2×2 区块，其余花钱逐个解锁
+export const TILE = 50;
+export const TILES = N / TILE;
+export const START_TILES = [44, 45, 54, 55]; // 中心 2×2（tid = 区块行 tz * TILES + 区块列 tx）
+export function tileOfCell(x, z) { return Math.floor(z / TILE) * TILES + Math.floor(x / TILE); }
+export function tileCost(unlockedCount) { return 8000 + Math.max(0, unlockedCount - 4) * 3000; }
+
 export const ZONE_NONE = 0;
 export const ZONE_R = 1; // 住宅
 export const ZONE_C = 2; // 商业
@@ -95,6 +102,8 @@ export const PLANT_SPECS = {
   health2: { kind: 'health', name: '综合医院', cost: 30000, cap: 0, upkeep: 220, icon: '🏥', needRiver: false, radius: 36, minPop: 1100 },
   edu1: { kind: 'edu', name: '小学', cost: 10000, cap: 0, upkeep: 90, icon: '🏫', needRiver: false, radius: 20, minPop: 300 },
   edu2: { kind: 'edu', name: '大学', cost: 34000, cap: 0, upkeep: 240, icon: '🎓', needRiver: false, radius: 36, minPop: 1800 },
+  // ---- 渡轮（v2.3）：码头 + 同水域两座以上自动开通航线 ----
+  ferry1: { kind: 'ferry', name: '渡轮码头', cost: 18000, cap: 0, upkeep: 160, icon: '⛴️', needRiver: true, radius: 0, minPop: 500, desc: '建在河岸或湖畔；两座以上位于同一片水域的码头会自动开通渡轮航线（旅游收入 + 满意度）' },
   // ---- 地标（v1.8）：每座城市只能建一座，提供满意度（每座 +1.5，最多 +8）和旅游收入 ----
   lm_ferris: { kind: 'landmark', name: '滨江摩天轮', cost: 90000, cap: 0, upkeep: 320, icon: '🎡', needRiver: true, radius: 0, minPop: 400, unique: true, tourism: 260, satisfy: 1.5, desc: '建在河边的城市地标，夜景灯光璀璨' },
   lm_tv: { kind: 'landmark', name: '广播电视塔', cost: 180000, cap: 0, upkeep: 650, icon: '🗼', needRiver: false, radius: 0, minPop: 900, unique: true, tourism: 460, satisfy: 1.5, desc: '高耸入云的城市名片，带旋转观光层' },
@@ -103,7 +112,7 @@ export const PLANT_SPECS = {
   lm_station: { kind: 'landmark', name: '中央火车站', cost: 220000, cap: 0, upkeep: 800, icon: '🚄', needRiver: false, radius: 0, minPop: 2600, unique: true, tourism: 360, satisfy: 1.5, desc: '带钟楼与玻璃穹顶的枢纽车站' },
   lm_airport: { kind: 'landmark', name: '国际机场', cost: 320000, cap: 0, upkeep: 1200, icon: '✈️', needRiver: false, radius: 0, minPop: 4000, unique: true, tourism: 620, satisfy: 1.5, desc: '航站楼 + 塔台 + 停机坪上的客机' },
 };
-export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'landmark'];
+export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'ferry', 'landmark'];
 // 公交线路配色（v1.8）
 export const BUS_ROUTE_COLORS = [0x2e86ff, 0xe64a3c, 0x22b573, 0xf2a51f, 0xa25bd6, 0x18a6b8, 0xe86aa6, 0x7a8a2e];
 export const MAX_BUS_ROUTES = 12;   // 最多线路数
@@ -276,32 +285,78 @@ export function terrainY(wx, wz) {
   const w = waterDepth(wx, wz);
   return w > 0 ? -RIVER.depth * w : hillHeight(wx, wz);
 }
+
+// ---------------------------------------------------------------------------
+// 地形改造叠层（v2.3）：玩家用「⛰ 地形」工具在任意格上加减高度。
+// TERRA 每格 1 字节：128 = 原样，每 ±1 = ±0.5m（范围 ±64m），RLE 压缩后空图只有几十字节。
+// 所有「这里能不能建 / 是不是水 / 山高多少」都改为先查 terrainMap 缓存（叠层已并入）。
+// ---------------------------------------------------------------------------
+export const TERRA_MID = 128;
+export const TERRA_STEP = 0.5;
+const TERRA = new Uint8Array(N * N).fill(TERRA_MID);
+export function terraRaw() { return TERRA; }
+export function terraReset() {
+  TERRA.fill(TERRA_MID);
+  if (_terrainMap) rebuildTerrainMap();
+}
+export function terraSetAll(u8) {
+  if (!u8 || u8.length !== N * N) return;
+  TERRA.set(u8);
+  rebuildTerrainMap();
+}
+export function terraDeltaAt(wx, wz) {
+  const cx = clamp(Math.floor((wx + WORLD / 2) / CELL), 0, N - 1);
+  const cz = clamp(Math.floor((wz + WORLD / 2) / CELL), 0, N - 1);
+  const v = TERRA[cz * N + cx] - TERRA_MID;
+  return v === 0 ? 0 : v * TERRA_STEP;
+}
+export function terraGetCell(x, z) { return inBounds(x, z) ? TERRA[z * N + x] : TERRA_MID; }
+export function terraSetCell(x, z, v) {
+  if (!inBounds(x, z)) return;
+  const i = z * N + x;
+  const nv = clamp(Math.round(v), 0, 255);
+  if (TERRA[i] === nv) return;
+  TERRA[i] = nv;
+  if (_terrainMap) {
+    const t = terrainYAt((x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2);
+    _terrainMap.depth[i] = t.d;
+    _terrainMap.hill[i] = t.hill;
+  }
+}
+// 叠加了地形改造后的地表信息：y = 最终地表高度，d = 等效水深 0..1（y<0 时），hill = 等效山高
+export function terrainYAt(wx, wz) {
+  const w = waterDepth(wx, wz);
+  const base = w > 0 ? -RIVER.depth * w : hillHeight(wx, wz);
+  const y = base + terraDeltaAt(wx, wz);
+  if (y < 0) return { y, d: clamp(-y / RIVER.depth, 0, 1), hill: 0 };
+  return { y, d: 0, hill: y };
+}
 function cellW(x, z) { return [(x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2]; }
-// 水格（被水淹没的格子：河道或湖泊）
+// 水格（被水淹没的格子：河道、湖泊或玩家挖出来的水）
 export function isWaterCell(x, z) {
   if (x < 0 || z < 0 || x >= N || z >= N) return false;
-  const [wx, wz] = cellW(x, z);
-  return waterDepth(wx, wz) > (0.55 / RIVER.depth);
+  return terrainMap().depth[z * N + x] > (0.55 / RIVER.depth);
 }
 // 不可建造格：水域 / 岸坡 / 山坡
 export function isBankCell(x, z) {
   if (x < 0 || z < 0 || x >= N || z >= N) return true;
-  const [wx, wz] = cellW(x, z);
-  if (waterDepth(wx, wz) > 0.02) return true;
-  return hillHeight(wx, wz) > 0.6;
+  const i = z * N + x;
+  const TM = terrainMap();
+  if (TM.depth[i] > 0.02) return true;
+  return TM.hill[i] > 0.6;
 }
 // 是否是山坡格（用于提示文案）
 export function isHillCell(x, z) {
   if (x < 0 || z < 0 || x >= N || z >= N) return false;
-  const [wx, wz] = cellW(x, z);
-  return waterDepth(wx, wz) <= 0.02 && hillHeight(wx, wz) > 0.6;
+  const TM = terrainMap();
+  const i = z * N + x;
+  return TM.depth[i] <= 0.02 && TM.hill[i] > 0.6;
 }
 
 // 静态地貌缓存（v2.2）：500×500 = 25 万格，把每格中心的「水深」「山高」预先算一遍，
-// 供每日环境模拟 / 积雪遮罩 / 树木放置等全图循环直接查表，避免反复遍历几十个湖山做椭圆判定。
+// 供每日环境模拟 / 积雪遮罩 / 树木放置等全图循环直接查表；v2.3 起同时包含玩家地形改造叠层
 let _terrainMap = null;
-export function terrainMap() {
-  if (_terrainMap) return _terrainMap;
+function rebuildTerrainMap() {
   const n2 = N * N;
   const depth = new Float32Array(n2);
   const hill = new Float32Array(n2);
@@ -310,11 +365,16 @@ export function terrainMap() {
     for (let x = 0; x < N; x++) {
       const wx = (x + 0.5) * CELL - WORLD / 2;
       const i = z * N + x;
-      depth[i] = waterDepth(wx, wz);
-      hill[i] = hillHeight(wx, wz);
+      const t = terrainYAt(wx, wz);
+      depth[i] = t.d;
+      hill[i] = t.hill;
     }
   }
   _terrainMap = { depth, hill };
+}
+export function terrainMap() {
+  if (_terrainMap) return _terrainMap;
+  rebuildTerrainMap();
   return _terrainMap;
 }
 

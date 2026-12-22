@@ -25,7 +25,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -139,7 +139,8 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       const info = list[i], n = i + 1;
       if (info) {
         const gd = getDate({ day: info.day || 0 });
-        h += `<div class="slot-row${info.n === n ? '' : ''}" data-n="${n}">
+        h += `<div class="slot-row" data-n="${n}">
+          ${info.thumb ? `<img class="slot-thumb" src="${info.thumb}" alt="缩略图">` : ''}
           <div class="slot-info"><b>槽位 ${n}</b><span class="slot-meta">${fmtTime(info.savedAt)} 保存 · ${gd.year}年${gd.month}月${gd.day}日</span>
           <span class="slot-meta">人口 ${fmt(info.pop || 0)} · 资金 ${fmtY(info.money || 0)}</span></div>
           <div class="slot-btns"><button class="slot-btn" data-act="save" title="用当前城市覆盖这个槽位">💾 保存</button><button class="slot-btn primary" data-act="load" title="读取这个槽位（当前进度仍可用撤销返回）">📂 读取</button><button class="slot-btn danger" data-act="del" title="删除这个槽位">🗑</button></div>
@@ -170,6 +171,45 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   function isSlotsOpen() { return !!slotsEl && !slotsEl.classList.contains('hidden'); }
   $('btn-close-slots')?.addEventListener('click', (e) => { hideSlots(); e.currentTarget.blur(); });
   if (slotsEl) slotsEl.addEventListener('pointerdown', (e) => { if (e.target === slotsEl) hideSlots(); });
+
+  // ---------------- 政策与贷款弹窗（v2.3） ----------------
+  const policyEl = $('policy'), policyBody = $('policy-body');
+  const POLICY_DEFS = [
+    { key: 'busSub', name: '🚌 公交补贴', desc: '每月补贴 ¥1,200：公交出行更有吸引力，满意度 +3，商业需求 +4' },
+    { key: 'indLimit', name: '🏭 重污染工业限制', desc: '工业需求 −16，工业排污 ×0.65（工厂变少、空气变好）' },
+    { key: 'congFee', name: '🚗 拥堵费', desc: '按拥堵程度每月收拥堵费（最高约 ¥6,000），满意度 −4' },
+    { key: 'ecoZone', name: '🌿 环保限行', desc: '每月支出 ¥800：道路尾气 ×0.55、道路噪音 ×0.8，满意度 +2' },
+  ];
+  function renderPolicy(s) {
+    if (!policyBody) return;
+    const loan = (s.loan && s.loan.amount) || 0;
+    const pol = s.policies || {};
+    const fmt1 = (n) => Math.round(n).toLocaleString('zh-CN');
+    let h = `<div class="rep-note">银行贷款：月息 1.5%（每月结算自动扣息），总额度 ¥200,000</div>`;
+    h += `<div class="policy-loan"><div><b>当前贷款：¥${fmt1(loan)}</b><span class="slot-meta">${loan > 0 ? `每月利息约 ¥${fmt1(loan * 0.015)}` : '无贷款'}</span></div>
+      <div class="slot-btns"><button class="slot-btn primary" data-act="borrow" ${loan + 50000 > 200000 ? 'disabled' : ''}>借 ¥50,000</button><button class="slot-btn" data-act="repay" ${loan <= 0 ? 'disabled' : ''}>还清 ¥${fmt1(loan)}</button></div></div>`;
+    h += `<div class="menu-sec">政策法令（随时开关，立即生效）</div>`;
+    for (const p of POLICY_DEFS) {
+      const on = !!pol[p.key];
+      h += `<div class="policy-row"><div class="policy-txt"><b>${p.name}${on ? ' <em class="pol-on">已生效</em>' : ''}</b><span class="slot-meta">${p.desc}</span></div>
+        <button class="slot-btn ${on ? 'danger' : 'primary'}" data-act="pol:${p.key}">${on ? '关闭' : '开启'}</button></div>`;
+    }
+    policyBody.innerHTML = h;
+  }
+  if (policyBody) policyBody.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'borrow' && onLoan) onLoan('borrow');
+    else if (act === 'repay' && onLoan) onLoan('repay');
+    else if (act.startsWith('pol:') && onPolicy) onPolicy(act.slice(4));
+    b.blur();
+  });
+  function showPolicy() { if (!policyEl) return; renderPolicy(lastState); policyEl.classList.remove('hidden'); }
+  function hidePolicy() { if (policyEl) policyEl.classList.add('hidden'); }
+  function isPolicyOpen() { return !!policyEl && !policyEl.classList.contains('hidden'); }
+  $('btn-close-policy')?.addEventListener('click', (e) => { hidePolicy(); e.currentTarget.blur(); });
+  if (policyEl) policyEl.addEventListener('pointerdown', (e) => { if (e.target === policyEl) hidePolicy(); });
   const fpsSel = $('fpscap');
   if (fpsSel) fpsSel.addEventListener('change', () => { if (onFpsCap) onFpsCap(Number(fpsSel.value) || 0); fpsSel.blur(); });
 
@@ -367,12 +407,15 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="rep-line pos"><span>住宅税</span><span>${fmtY(b.incRes)}</span></div>`;
       h += `<div class="rep-line pos"><span>商业税</span><span>${fmtY(b.incCom)}</span></div>`;
       h += `<div class="rep-line pos"><span>工业税</span><span>${fmtY(b.incInd)}</span></div>`;
-      if (b.incTour) h += `<div class="rep-line pos"><span>地标旅游${b.landmarks ? `（${b.landmarks} 座）` : ''}</span><span>${fmtY(b.incTour)}</span></div>`;
+      if (b.incTour) h += `<div class="rep-line pos"><span>地标 / 渡轮旅游${b.landmarks ? `（${b.landmarks} 座地标）` : ''}</span><span>${fmtY(b.incTour)}</span></div>`;
+      if (b.incFee) h += `<div class="rep-line pos"><span>拥堵费</span><span>${fmtY(b.incFee)}</span></div>`;
       h += `<div class="rep-line pos rep-total"><span>合计</span><span>${fmtY(b.income)}</span></div></div>`;
       h += `<div class="rep-box"><h4>支出</h4>`;
       h += `<div class="rep-line neg"><span>道路维护</span><span>${fmtY(b.expRoad)}</span></div>`;
       h += `<div class="rep-line neg"><span>设施维护</span><span>${fmtY(b.expPlant)}</span></div>`;
       h += `<div class="rep-line neg"><span>建筑维护</span><span>${fmtY(b.expBuild)}</span></div>`;
+      if (b.expPolicy) h += `<div class="rep-line neg"><span>政策补贴</span><span>${fmtY(b.expPolicy)}</span></div>`;
+      if (b.expLoan) h += `<div class="rep-line neg"><span>贷款利息</span><span>${fmtY(b.expLoan)}</span></div>`;
       h += `<div class="rep-line neg rep-total"><span>合计</span><span>${fmtY(b.expense)}</span></div></div>`;
       h += `</div>`;
       h += `<div class="rep-line rep-total ${b.net >= 0 ? 'pos' : 'neg'}" style="margin-top:8px;font-size:14px"><span>本月净收支</span><span>${b.net >= 0 ? '+' : ''}${fmtY(b.net)}</span></div>`;
@@ -494,6 +537,15 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       trafficEl.textContent = `${label} ${Math.round(cong * 100)}%`;
       trafficEl.classList.toggle('warn', cong >= 0.45);
     }
+    // 风向（v2.3）
+    const windEl = $('wind');
+    if (windEl && s.wind) {
+      const WN = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
+      const wd = ((s.wind.deg || 0) % 360 + 360) % 360;
+      const wi = Math.round(wd / 45) % 8;
+      windEl.textContent = `${WN[wi]}风`;
+      windEl.parentElement.title = `风吹向${WN[wi]}：污染羽流会往下风向拉长，工业区 / 电厂尽量放在上风向、住宅放下风向`;
+    }
 
     for (const k of ['r', 'c', 'i']) {
       const v = Math.round(s.demand[k]);
@@ -512,5 +564,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
 }

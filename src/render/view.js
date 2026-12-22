@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType } from '../core/config.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE } from '../core/config.js';
 import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
@@ -506,46 +506,64 @@ export function createView(container) {
   // 顶点色区分草地（含明暗斑块）/ 河湖岸沙土 / 水下淤泥 / 丘陵（低坡深绿 → 高处岩石灰褐）
   const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, N, N); // v2.2：每个网格一格，500×500 顶点精确贴合湖盆 / 山脊
   groundGeo.rotateX(-Math.PI / 2);
-  {
-    const gp = groundGeo.attributes.position;
-    const gcol = new Float32Array(gp.count * 3);
-    for (let i = 0; i < gp.count; i++) {
-      const wx = gp.getX(i), wz = gp.getZ(i);
-      const d = waterDepth(wx, wz);
-      const hill = d > 0 ? 0 : hillHeight(wx, wz);
-      gp.setY(i, d > 0 ? -RIVER.depth * d : hill);
-      // 沙滩 → 水下
-      let r = 1, g = 1, b = 1;
-      if (d > 0) {
-        const t = clamp(d / 0.32, 0, 1);            // 岸边沙土（略偏暖黄）
-        r = 1 - 0.06 * t; g = 1 - 0.12 * t; b = 1 - 0.30 * t;
-        const u = clamp((d - 0.3) / 0.5, 0, 1);     // 水下深色淤泥
-        r = r + (0.30 - r) * u; g = g + (0.36 - g) * u; b = b + (0.36 - b) * u;
-      } else {
-        // 草地明暗斑块：两层正弦噪声，模拟日照斑驳 / 土壤干湿
-        const n1 = Math.sin(wx * 0.019 + Math.sin(wz * 0.014) * 1.7) * Math.sin(wz * 0.021 + Math.sin(wx * 0.012) * 1.4);
-        const n2 = Math.sin((wx + wz) * 0.053 + 1.2) * Math.sin((wx - wz) * 0.047);
-        const bright = 0.9 + 0.15 * n1 + 0.06 * n2;
-        const wet = clamp(-n1, 0, 1); // 低洼处略偏深绿
-        r = bright * (1 - 0.10 * wet);
-        g = bright * (1 - 0.03 * wet);
-        b = bright * (1 - 0.10 * wet);
-        if (hill > 0.03) {
-          // 丘陵：山脚草色转深，往上过渡成岩石灰褐（顶点色 > 1 用来抵消草地贴图的绿）
-          const ridge = 0.5 + 0.5 * Math.sin(wx * 0.19 + wz * 0.12) * Math.sin(wz * 0.17 - wx * 0.07 + 0.7);
-          const grassT = clamp(hill / 4.5, 0, 1);
-          r *= 1 - 0.20 * grassT; g *= 1 - 0.10 * grassT; b *= 1 - 0.18 * grassT;
-          const rockT = clamp((hill - 5.0) / 8.0, 0, 1) * (0.82 + 0.18 * ridge);
-          r += (1.95 + 0.5 * ridge - r) * rockT;
-          g += (1.02 + 0.30 * ridge - g) * rockT;
-          b += (2.15 + 0.45 * ridge - b) * rockT;
-        }
-      }
-      gcol[i * 3] = r; gcol[i * 3 + 1] = g; gcol[i * 3 + 2] = b;
+  const groundPos = groundGeo.attributes.position;
+  const groundColArr = new Float32Array(groundPos.count * 3);
+  // v2.3：单个地面顶点的高度与颜色（同时考虑基础地貌 + 玩家地形改造叠层；顶点取四周四格增量的平均 → 坡面圆滑）
+  function paintGroundVertex(i, wx, wz) {
+    const cx = Math.floor((wx + HALF) / CELL), cz = Math.floor((wz + HALF) / CELL);
+    let acc = 0, cnt = 0;
+    for (let k = 0; k < 4; k++) {
+      const ax = cx - (k & 1), az = cz - (k >> 1);
+      if (ax >= 0 && az >= 0 && ax < N && az < N) { acc += terraRaw()[az * N + ax] - 128; cnt++; }
     }
-    groundGeo.setAttribute('color', new THREE.BufferAttribute(gcol, 3));
-    groundGeo.computeVertexNormals();
+    const dlt = cnt ? (acc / cnt) * TERRA_STEP : 0;
+    const bd = waterDepth(wx, wz);
+    const by = bd > 0 ? -RIVER.depth * bd : hillHeight(wx, wz);
+    const y = by + dlt;
+    groundPos.setY(i, y);
+    const d = y < 0 ? clamp(-y / RIVER.depth, 0, 1) : 0;
+    const hill = y > 0 ? y : 0;
+    let r = 1, g = 1, b = 1;
+    if (d > 0) {
+      // 沙滩（更亮的暖黄）→ 浅水 → 水下淤泥
+      const t = clamp(d / 0.32, 0, 1);
+      r = 1.06 - 0.10 * t; g = 1.0 - 0.14 * t; b = 0.74 - 0.3 * (t * 0.5);
+      const u = clamp((d - 0.3) / 0.5, 0, 1);
+      r = r + (0.30 - r) * u; g = g + (0.36 - g) * u; b = b + (0.36 - b) * u;
+    } else {
+      // 草地明暗斑块：两层正弦噪声，模拟日照斑驳 / 土壤干湿
+      const n1 = Math.sin(wx * 0.019 + Math.sin(wz * 0.014) * 1.7) * Math.sin(wz * 0.021 + Math.sin(wx * 0.012) * 1.4);
+      const n2 = Math.sin((wx + wz) * 0.053 + 1.2) * Math.sin((wx - wz) * 0.047);
+      const bright = 0.9 + 0.15 * n1 + 0.06 * n2;
+      const wet = clamp(-n1, 0, 1);
+      r = bright * (1 - 0.10 * wet);
+      g = bright * (1 - 0.03 * wet);
+      b = bright * (1 - 0.10 * wet);
+      // v2.3：水边低地一圈亮沙滩（让湖岸线更清楚）
+      if (hill < 0.55) {
+        const sT = 1 - clamp(hill / 0.55, 0, 1);
+        r += (1.18 - r) * sT * 0.85; g += (1.06 - g) * sT * 0.85; b += (0.72 - b) * sT * 0.85;
+      }
+      if (hill > 0.03) {
+        const ridge = 0.5 + 0.5 * Math.sin(wx * 0.19 + wz * 0.12) * Math.sin(wz * 0.17 - wx * 0.07 + 0.7);
+        const grassT = clamp(hill / 4.5, 0, 1);
+        r *= 1 - 0.20 * grassT; g *= 1 - 0.10 * grassT; b *= 1 - 0.18 * grassT;
+        const rockT = clamp((hill - 5.0) / 8.0, 0, 1) * (0.82 + 0.18 * ridge);
+        r += (1.95 + 0.5 * ridge - r) * rockT;
+        g += (1.02 + 0.30 * ridge - g) * rockT;
+        b += (2.15 + 0.45 * ridge - b) * rockT;
+      }
+    }
+    groundColArr[i * 3] = r; groundColArr[i * 3 + 1] = g; groundColArr[i * 3 + 2] = b;
   }
+  for (let iz = 0; iz <= N; iz++) {
+    for (let ix = 0; ix <= N; ix++) {
+      const i = iz * (N + 1) + ix;
+      paintGroundVertex(i, -HALF + ix * CELL, -HALF + iz * CELL);
+    }
+  }
+  groundGeo.setAttribute('color', new THREE.BufferAttribute(groundColArr, 3));
+  groundGeo.computeVertexNormals();
   const grassNrm = makeGrassNormalTexture();
   grassNrm.repeat.set(N, N);
   const groundMat = new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassNrm, normalScale: new THREE.Vector2(0.5, 0.5), vertexColors: true, roughness: 0.95, metalness: 0.0 });
@@ -574,16 +592,36 @@ export function createView(container) {
   snowMat.alphaMap = snowMaskTex;
   const snowWaterCv = document.createElement('canvas');
   snowWaterCv.width = snowWaterCv.height = SM_PX;
-  {
-    const wctx = snowWaterCv.getContext('2d');
-    wctx.fillStyle = '#000000';
+  const snowWaterCtx = snowWaterCv.getContext('2d');
+  function rebuildSnowWater() {
+    snowWaterCtx.fillStyle = '#000000';
+    snowWaterCtx.fillRect(0, 0, SM_PX, SM_PX);
+    const TM = terrainMap();
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
-        if (terrainWaterCell(x, z)) wctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道与湖泊都不积雪
+        if (TM.depth[z * N + x] > 0.02) snowWaterCtx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道、湖泊与挖出的水面都不积雪
       }
     }
   }
+  rebuildSnowWater();
   let snowMaskKey = -1;
+  // v2.3：地形改造后局部刷新地面网格（x0..x1 / z0..z1 为格坐标；不传则全图重刷）
+  function refreshTerrain(x0, z0, x1, z1) {
+    const ax0 = Math.max(0, (x0 === undefined ? 0 : x0)), az0 = Math.max(0, (z0 === undefined ? 0 : z0));
+    const ax1 = Math.min(N, (x1 === undefined ? N : x1)), az1 = Math.min(N, (z1 === undefined ? N : z1));
+    for (let iz = az0; iz <= az1; iz++) {
+      for (let ix = ax0; ix <= ax1; ix++) {
+        paintGroundVertex(iz * (N + 1) + ix, -HALF + ix * CELL, -HALF + iz * CELL);
+      }
+    }
+    groundPos.needsUpdate = true;
+    groundGeo.attributes.color.needsUpdate = true;
+    groundGeo.computeVertexNormals();
+    groundGeo.attributes.normal.needsUpdate = true;
+    groundGeo.computeBoundingSphere();
+    rebuildSnowWater();
+    snowMaskKey = -1;
+  }
   function updateSnowMask(s) {
     let key = 0;
     for (let i = 0; i < s.roads.length; i++) if (s.roads[i]) key += i * s.roads[i];
@@ -1050,32 +1088,55 @@ export function createView(container) {
   const bTops = []; // 每栋建筑的顶部高度（给图标定位）
 
   // ---------------- 树木（多团簇阔叶 / 多层针叶 + 秋色变化） ----------------
+  // v2.3 帧率优化：树冠由 6 个 detail=1 球（528 三角/棵）减到 6 个 detail=0 球（约 160 三角/棵），
+// 再加上远景低模 LOD（镜头拉远到 1500 外换 ~44 三角的替身），城内 GPU 负载直接降到原来的 1/10 左右
   const treeGeo = (() => {
     const parts = [
-      paintGeo(new THREE.CylinderGeometry(0.15, 0.3, 2.8, 7).translate(0, 1.4, 0), 0x5e4632),
-      paintGeo(new THREE.CylinderGeometry(0.07, 0.1, 1.3, 5).rotateZ(0.55).translate(0.38, 2.9, 0.1), 0x5e4632),
-      paintGeo(new THREE.IcosahedronGeometry(1.6, 1).scale(1.1, 1.0, 1.05).translate(0, 4.0, 0), 0x3f6b39),
-      paintGeo(new THREE.IcosahedronGeometry(1.2, 1).scale(1.05, 0.95, 1.05).translate(0.85, 4.55, 0.3), 0x4a7a40),
-      paintGeo(new THREE.IcosahedronGeometry(1.15, 1).translate(-0.8, 4.35, -0.35), 0x37602f),
-      paintGeo(new THREE.IcosahedronGeometry(1.0, 1).translate(0.15, 5.2, -0.5), 0x4e8043),
-      paintGeo(new THREE.IcosahedronGeometry(0.95, 1).translate(-0.25, 3.55, 0.85), 0x447039),
-      paintGeo(new THREE.IcosahedronGeometry(0.9, 1).translate(0.3, 4.2, -0.9), 0x3a6533),
+      paintGeo(new THREE.CylinderGeometry(0.15, 0.3, 2.8, 5).translate(0, 1.4, 0), 0x5e4632),
+      paintGeo(new THREE.CylinderGeometry(0.07, 0.1, 1.3, 4).rotateZ(0.55).translate(0.38, 2.9, 0.1), 0x5e4632),
+      paintGeo(new THREE.IcosahedronGeometry(1.6, 0).scale(1.1, 1.0, 1.05).translate(0, 4.0, 0), 0x3f6b39),
+      paintGeo(new THREE.IcosahedronGeometry(1.2, 0).scale(1.05, 0.95, 1.05).translate(0.85, 4.55, 0.3), 0x4a7a40),
+      paintGeo(new THREE.IcosahedronGeometry(1.15, 0).translate(-0.8, 4.35, -0.35), 0x37602f),
+      paintGeo(new THREE.IcosahedronGeometry(1.0, 0).translate(0.15, 5.2, -0.5), 0x4e8043),
+      paintGeo(new THREE.IcosahedronGeometry(0.95, 0).translate(-0.25, 3.55, 0.85), 0x447039),
+      paintGeo(new THREE.IcosahedronGeometry(0.9, 0).translate(0.3, 4.2, -0.9), 0x3a6533),
     ];
     return mergeGeometries(parts, false);
   })();
   const pineGeo = (() => {
     const parts = [
-      paintGeo(new THREE.CylinderGeometry(0.13, 0.24, 2.2, 6).translate(0, 1.1, 0), 0x553d2c),
-      paintGeo(new THREE.ConeGeometry(1.6, 2.3, 9, 1).translate(0, 2.9, 0), 0x2a5636),
-      paintGeo(new THREE.ConeGeometry(1.3, 2.1, 9, 1).translate(0, 4.15, 0), 0x31623c),
-      paintGeo(new THREE.ConeGeometry(1.0, 1.9, 9, 1).translate(0, 5.35, 0), 0x386d43),
-      paintGeo(new THREE.ConeGeometry(0.66, 1.7, 9, 1).translate(0, 6.5, 0), 0x3f7849),
+      paintGeo(new THREE.CylinderGeometry(0.13, 0.24, 2.2, 5).translate(0, 1.1, 0), 0x553d2c),
+      paintGeo(new THREE.ConeGeometry(1.6, 2.3, 7, 1).translate(0, 2.9, 0), 0x2a5636),
+      paintGeo(new THREE.ConeGeometry(1.3, 2.1, 7, 1).translate(0, 4.15, 0), 0x31623c),
+      paintGeo(new THREE.ConeGeometry(1.0, 1.9, 7, 1).translate(0, 5.35, 0), 0x386d43),
+      paintGeo(new THREE.ConeGeometry(0.66, 1.7, 7, 1).translate(0, 6.5, 0), 0x3f7849),
+    ];
+    return mergeGeometries(parts, false);
+  })();
+  const treeLowGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.BoxGeometry(0.5, 2.6, 0.5).translate(0, 1.3, 0), 0x5e4632),
+      paintGeo(new THREE.IcosahedronGeometry(2.1, 0).scale(1.05, 1.1, 1.05).translate(0, 4.4, 0), 0x3f6b39),
+    ];
+    return mergeGeometries(parts, false);
+  })();
+  const pineLowGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.BoxGeometry(0.4, 2.0, 0.4).translate(0, 1.0, 0), 0x553d2c),
+      paintGeo(new THREE.ConeGeometry(1.8, 5.6, 5, 1).translate(0, 4.7, 0), 0x2f5d3a),
     ];
     return mergeGeometries(parts, false);
   })();
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 });
   const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, MAXTREES);
   const pineMesh = new THREE.InstancedMesh(pineGeo, treeMat, MAXTREES);
+  let treeLowOn = false;
+  function setTreeLod(low) {
+    if (low === treeLowOn) return;
+    treeLowOn = low;
+    treeMesh.geometry = low ? treeLowGeo : treeGeo;
+    pineMesh.geometry = low ? pineLowGeo : pineGeo;
+  }
   for (const m of [treeMesh, pineMesh]) {
     m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.count = 0;
     scene.add(m);
@@ -1340,6 +1401,23 @@ export function createView(container) {
   snowPoints.visible = false;
   snowPoints.renderOrder = 6;
   scene.add(snowPoints);
+
+  // ---------------- 秋：落叶粒子（v2.3，秋天随风吹落，跟随镜头目标） ----------------
+  const LEAF_N = 240, LEAF_W = 120, LEAF_H = 26, LEAF_D = 120;
+  const leafPos = new Float32Array(LEAF_N * 3);
+  for (let i = 0; i < LEAF_N; i++) {
+    leafPos[i * 3] = (Math.random() - 0.5) * LEAF_W;
+    leafPos[i * 3 + 1] = Math.random() * LEAF_H;
+    leafPos[i * 3 + 2] = (Math.random() - 0.5) * LEAF_D;
+  }
+  const leafGeo = new THREE.BufferGeometry();
+  leafGeo.setAttribute('position', new THREE.BufferAttribute(leafPos, 3));
+  const leafMat = new THREE.PointsMaterial({ color: 0xc9742a, size: 0.62, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: true });
+  const leafPoints = new THREE.Points(leafGeo, leafMat);
+  leafPoints.frustumCulled = false;
+  leafPoints.visible = false;
+  leafPoints.renderOrder = 6;
+  scene.add(leafPoints);
 
   // ---------------- 雨天水洼 / 彩虹 ----------------
   const puddleMat = new THREE.MeshStandardMaterial({ color: 0x18222c, roughness: 0.04, metalness: 0.35, transparent: true, opacity: 0, envMapIntensity: 1.05, depthWrite: false });
@@ -1811,7 +1889,8 @@ export function createView(container) {
   // ---------------- 道路同步 ----------------
   function syncRoads(s) {
     const R = s.roads;
-    const isGround = (x, z) => inBounds(x, z) && isGroundType(R[idx(x, z)]);
+    const UND = s.under || {};
+    const isGround = (x, z) => inBounds(x, z) && (isGroundType(R[idx(x, z)]) || (isElevType(R[idx(x, z)]) && UND[idx(x, z)] > 0));
     const isElev = (x, z) => inBounds(x, z) && isElevType(R[idx(x, z)]);
     const isGroundRoad = (x, z) => isGround(x, z); // 匝道衔接目标：普通地面道路（不含环岛/隧道/高架）
     const isAny = (x, z) => inBounds(x, z) && R[idx(x, z)] > 0;
@@ -1831,14 +1910,18 @@ export function createView(container) {
     for (let z = 0; z < N; z++) {
       for (let x = 0; x < N; x++) {
         const i = idx(x, z);
-        const t = R[i];
-        if (!t) continue;
-        // v2.2：实例容量封顶——地面道路超出上限后不再写入实例（高架 / 隧道 / 环岛走各自的封顶）
-        if (!isElevType(t) && !isTunnelType(t) && !isRoundType(t) && (nRoad >= CELL_CAP || wn + 6 > WALK_CAP || mn + 30 > MAX_MARKS || yn + 8 > MAX_MARKS || an + 5 > MAX_ARROWS)) continue;
-        carCells.push(i);
-        if (isElevType(t)) { elevCells.push([x, z]); continue; }
+        const t0 = R[i];
+        if (!t0) continue;
+        const elevHere = isElevType(t0);
+        if (elevHere) elevCells.push([x, z]);
+        let t = t0;
+        // v2.3 高架立交：高架桥压着地面道路时，桥下照常渲染地面路（under 层）；高架桥本身在下面单独画桥面
+        if (elevHere) { if (!(UND[i] > 0)) continue; t = UND[i]; }
         if (isTunnelType(t)) { tunCells.push([x, z]); continue; }
         if (isRoundType(t)) { roundCells.push([x, z]); continue; }
+        // v2.2：实例容量封顶——地面道路超出上限后不再写入实例（高架 / 隧道 / 环岛走各自的封顶）
+        if (nRoad >= CELL_CAP || wn + 6 > WALK_CAP || mn + 30 > MAX_MARKS || yn + 8 > MAX_MARKS || an + 5 > MAX_ARROWS) continue;
+        carCells.push(i);
         pedCells.push(i);
         const [wx, wz] = cellToWorld(x, z);
 
@@ -2616,12 +2699,21 @@ export function createView(container) {
     if (isOneWayType(t)) { const d = oneWayDir(s, nx, nz); if (d[0] !== dx || d[1] !== dz) return false; }
     return true;
   }
-  function carY(s, x, z) { return isElevType(s.roads[idx(x, z)]) ? ELEVATED_Y : 0.3; }
+  function carY(s, x, z) {
+    const i = idx(x, z);
+    // v2.3：立交跨线格（高架下有地面路）默认按地面高度行驶
+    return isElevType(s.roads[i]) && !(s.under && s.under[i]) ? ELEVATED_Y : 0.3;
+  }
 
   // 车辆沿边（fx→tx）在参数 t 处的高度：高架自动匝道（半格下坡）、隧道洞门（洞内下沉）平滑过渡
   function edgeY(s, fx, fz, tx, tz, t) {
-    const a = s.roads[idx(fx, fz)], b = s.roads[idx(tx, tz)];
-    const aE = isElevType(a), bE = isElevType(b), aT = isTunnelType(a), bT = isTunnelType(b);
+    const ai = idx(fx, fz), bi = idx(tx, tz);
+    const a = s.roads[ai], b = s.roads[bi];
+    const un = s.under || {};
+    const aRaw = isElevType(a), bRaw = isElevType(b);
+    // 立交跨线格：如果对面是纯高架则按高架走，否则按地面走（地面车流从桥下直穿）
+    const aE = aRaw && (!un[ai] || bRaw), bE = bRaw && (!un[bi] || aRaw);
+    const aT = isTunnelType(a), bT = isTunnelType(b);
     if (aE && bE) return ELEVATED_Y;
     if (aE && !bE) { const k = Math.min(1, t * 2); return ELEVATED_Y + (0.3 - ELEVATED_Y) * k; }
     if (!aE && bE) { const k = Math.max(0, t * 2 - 1); return 0.3 + (ELEVATED_Y - 0.3) * k; }
@@ -3627,6 +3719,124 @@ export function createView(container) {
   const WINTER_SKY = new THREE.Color(0x9fb7cf);
   const WINTER_SUN = new THREE.Color(0xdbe7f4);
 
+  // ---------------- 渡轮（v2.3）：按 state.ferryRoutes 在码头之间往返的小船 ----------------
+  const FERRY_CAP = 40;
+  const ferryGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.BoxGeometry(2.6, 0.7, 5.4).translate(0, 0.35, 0), 0xf4f6f8),
+      paintGeo(new THREE.BoxGeometry(2.0, 0.9, 2.8).translate(0, 1.1, -0.3), 0x2f6fb0),
+      paintGeo(new THREE.BoxGeometry(2.2, 0.18, 3.1).translate(0, 1.62, -0.3), 0xdfe6ee),
+      paintGeo(new THREE.CylinderGeometry(0.22, 0.26, 1.1, 6).translate(0, 2.2, -0.9), 0xe7eaee),
+    ];
+    return mergeGeometries(parts, false);
+  })();
+  const ferryMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05 });
+  const ferryMesh = new THREE.InstancedMesh(ferryGeo, ferryMat, FERRY_CAP);
+  ferryMesh.count = 0; ferryMesh.frustumCulled = false; ferryMesh.castShadow = true;
+  scene.add(ferryMesh);
+  let ferryData = [];
+  function syncFerries(s) {
+    ferryData = [];
+    const rs = (s && s.ferryRoutes) || [];
+    for (let r = 0; r < rs.length && ferryData.length < FERRY_CAP; r++) {
+      const A = rs[r][0], B = rs[r][1];
+      if (!A || !B) continue;
+      const ax = (A.x + 0.5) * CELL - HALF, az = (A.z + 0.5) * CELL - HALF;
+      const bx = (B.x + 0.5) * CELL - HALF, bz = (B.z + 0.5) * CELL - HALF;
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nBoat = Math.min(2, FERRY_CAP - ferryData.length);
+      for (let k = 0; k < nBoat; k++) ferryData.push({ ax, az, bx, bz, len, phase: (k * 0.5 + r * 0.21) % 1, speed: 6.2, dir: k ? -1 : 1 });
+    }
+    ferryMesh.count = ferryData.length;
+  }
+  function updateFerries(dt) {
+    if (!ferryData.length) return;
+    const tt = performance.now() / 1000;
+    const d = Math.min(dt || 0.016, 0.1);
+    for (let i = 0; i < ferryData.length; i++) {
+      const f = ferryData[i];
+      f.phase += (f.speed * d) / f.len * f.dir;
+      if (f.phase > 1) { f.phase = 1; f.dir = -1; } else if (f.phase < 0) { f.phase = 0; f.dir = 1; }
+      const x = f.ax + (f.bx - f.ax) * f.phase, z = f.az + (f.bz - f.az) * f.phase;
+      const yaw = Math.atan2(f.bx - f.ax, f.bz - f.az) + (f.dir < 0 ? Math.PI : 0);
+      dummy.position.set(x, -0.62 + Math.sin(tt * 1.7 + i) * 0.06, z);
+      dummy.rotation.set(Math.sin(tt * 1.3 + i * 2) * 0.03, yaw, Math.cos(tt * 1.1 + i) * 0.03);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      ferryMesh.setMatrixAt(i, dummy.matrix);
+    }
+    dummy.rotation.set(0, 0, 0);
+    ferryMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ---------------- 区域解锁（v2.3）：已解锁边界立黄色界桩；扩地工具模式高亮可解锁地块 ----------------
+  const FENCE_CAP = 1100, EXPAND_CAP = 110;
+  const fenceMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 4.4, 0.45).translate(0, 2.2, 0), new THREE.MeshStandardMaterial({ color: 0xffd24d, emissive: 0xffa800, emissiveIntensity: 0.75, roughness: 0.45 }), FENCE_CAP);
+  fenceMesh.count = 0; fenceMesh.frustumCulled = false; scene.add(fenceMesh);
+  const expandMat = new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.22, depthWrite: false });
+  const expandGeo = new THREE.PlaneGeometry(TILE * CELL - 2, TILE * CELL - 2).rotateX(-Math.PI / 2);
+  const expandMesh = new THREE.InstancedMesh(expandGeo, expandMat, EXPAND_CAP);
+  expandMesh.count = 0; expandMesh.frustumCulled = false; expandMesh.renderOrder = 4; scene.add(expandMesh);
+  function tileAdjUnlocked(s, tx, tz) {
+    for (const [dx, dz] of DIRS4) {
+      const nx = tx + dx, nz = tz + dz;
+      if (nx < 0 || nz < 0 || nx >= TILES || nz >= TILES) continue;
+      if (s.unlocked[nz * TILES + nx]) return true;
+    }
+    return false;
+  }
+  function syncUnlock(s, showTiles) {
+    let fn = 0, en = 0;
+    if (!s || !s.unlocked) { fenceMesh.count = 0; expandMesh.count = 0; return; }
+    const TM = terrainMap();
+    const postY = (x, z) => {
+      const i = clamp(z, 0, N - 1) * N + clamp(x, 0, N - 1);
+      return TM.hill[i] > 0 ? TM.hill[i] : -TM.depth[i] * RIVER.depth;
+    };
+    for (let tz = 0; tz < TILES; tz++) {
+      for (let tx = 0; tx < TILES; tx++) {
+        const tid = tz * TILES + tx;
+        if (!s.unlocked[tid]) {
+          if (showTiles && en < EXPAND_CAP && tileAdjUnlocked(s, tx, tz)) {
+            dummy.position.set((tx + 0.5) * TILE * CELL - HALF, 0.6, (tz + 0.5) * TILE * CELL - HALF);
+            dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+            expandMesh.setMatrixAt(en++, dummy.matrix);
+          }
+          continue;
+        }
+        // 四条边：邻格属于未解锁区块或出界 → 每 3 格立一根界桩
+        for (let k = 0; k < TILE; k += 3) {
+          const cx = tx * TILE + k, cz = tz * TILE + k;
+          const edge = (ox, oz, wx, wz) => {
+            if (fn >= FENCE_CAP) return;
+            const nx = Math.floor(ox / TILE), nz = Math.floor(oz / TILE);
+            if (ox >= 0 && oz >= 0 && ox < N && oz < N && s.unlocked[nz * TILES + nx]) return;
+            dummy.position.set(wx, postY(Math.floor(ox), Math.floor(oz)), wz);
+            dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+            fenceMesh.setMatrixAt(fn++, dummy.matrix);
+          };
+          edge(cx, tz * TILE - 1, (cx + 0.5) * CELL - HALF, tz * TILE * CELL - HALF); // 北边
+          edge(cx, (tz + 1) * TILE, (cx + 0.5) * CELL - HALF, (tz + 1) * TILE * CELL - HALF); // 南边
+          edge(tx * TILE - 1, cz, tx * TILE * CELL - HALF, (cz + 0.5) * CELL - HALF); // 西边
+          edge((tx + 1) * TILE, cz, (tx + 1) * TILE * CELL - HALF, (cz + 0.5) * CELL - HALF); // 东边
+        }
+      }
+    }
+    fenceMesh.count = fn; fenceMesh.instanceMatrix.needsUpdate = true;
+    expandMesh.count = en; expandMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ---------------- 保存缩略图（v2.3）：把当前画面缩成 192×108 JPEG dataURL ----------------
+  function thumbnail() {
+    try {
+      composer.render();
+      const cv = document.createElement('canvas');
+      cv.width = 192; cv.height = 108;
+      cv.getContext('2d').drawImage(renderer.domElement, 0, 0, 192, 108);
+      return cv.toDataURL('image/jpeg', 0.62);
+    } catch (_) { return ''; }
+  }
+
   function updateEnv(s, dt) {
     // v2.2：近裁剪面随镜头距离自适应——拉远时抬高 near，深度缓冲精度提升几十倍，
     // 否则 4000 单位宽的大地图在远景俯瞰时，地面与水面（y=-0.85）会在深度上打架出现一条条横向条纹
@@ -3634,6 +3844,8 @@ export function createView(container) {
       const camD = camera.position.distanceTo(controls.target);
       const wantNear = clamp(camD * 0.035, 1, 220);
       if (Math.abs(wantNear - camera.near) > wantNear * 0.08) { camera.near = wantNear; camera.updateProjectionMatrix(); }
+      // v2.3：树木远景 LOD——镜头拉远到 1500 外换低模替身
+      setTreeLod(camD > 1500);
     }
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
@@ -3798,6 +4010,27 @@ export function createView(container) {
       snowGeo.attributes.position.needsUpdate = true;
     }
 
+    // 秋：落叶粒子（10 月最浓，随风飘落）
+    const leafF = clamp(autumnF * 1.2, 0, 1) * (0.55 + 0.45 * day);
+    leafMat.opacity = leafF * 0.9;
+    leafPoints.visible = leafF > 0.05;
+    if (leafPoints.visible) {
+      const dtL = Math.min(dt || 0.016, 0.08);
+      const wxL = (s.wind && s.wind.x) || 0.6, wzL = (s.wind && s.wind.z) || 0.3;
+      const ttL = performance.now() / 1000;
+      leafPoints.position.set(controls.target.x, 0, controls.target.z);
+      for (let i = 0; i < LEAF_N; i++) {
+        let y = leafPos[i * 3 + 1] - (3.4 + (i % 5) * 0.35) * dtL;
+        if (y < 0) { y += LEAF_H; }
+        let x = leafPos[i * 3] + (wxL * 5.5 + Math.sin(ttL * 1.4 + i) * 0.8) * dtL;
+        if (x > LEAF_W / 2) x -= LEAF_W; else if (x < -LEAF_W / 2) x += LEAF_W;
+        let z = leafPos[i * 3 + 2] + (wzL * 5.5 + Math.cos(ttL * 1.1 + i * 0.7) * 0.8) * dtL;
+        if (z > LEAF_D / 2) z -= LEAF_D; else if (z < -LEAF_D / 2) z += LEAF_D;
+        leafPos[i * 3] = x; leafPos[i * 3 + 1] = y; leafPos[i * 3 + 2] = z;
+      }
+      leafGeo.attributes.position.needsUpdate = true;
+    }
+
     // 夜景：亮灯窗户 + 路灯 + 泛光（v1.8：窗灯随机亮灭 + 玻璃反射随昼夜 / 天气 / 季节变化）
     const glassEnv = (0.55 + 0.55 * day) * (1 + 0.6 * rainF) * (1 + 0.12 * (1 - day)) * (1 - 0.1 * winterF);
     const lightT = performance.now() / 1000;
@@ -3816,7 +4049,12 @@ export function createView(container) {
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
     riverMat.color.copy(mixPal('river', day, dusk, cA)).multiplyScalar(1 - 0.28 * rainF);
     riverMat.envMapIntensity = 0.4 + 0.7 * day;
-    if (dt) waterNormal.offset.y -= dt * 0.16;
+    if (dt) {
+      // v2.3：波纹流向随风向轻微偏移
+      waterNormal.offset.y -= dt * 0.16;
+      if (s.wind) waterNormal.offset.x += (s.wind.x || 0) * dt * 0.035;
+    }
+    updateFerries(dt);
 
     // 拥堵路面变色 + 红绿灯相位
     updateTrafficColors(s);
@@ -4046,6 +4284,7 @@ export function createView(container) {
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, capturePhoto, warmup,
     syncBusRoutes, setBusDraft,
+    refreshTerrain, syncFerries, syncUnlock, thumbnail,
     get perf() { return perfLevel; },
     get effPerf() { return effPreset; },
     get hw() { return { gpu: hwGpuName, level: hwLevel, autoIdx }; },

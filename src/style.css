@@ -387,6 +387,31 @@ button.active {
 .slot-btn.primary { background: rgba(52, 180, 138, 0.22); border-color: rgba(82, 214, 164, 0.5); color: #d7f7ea; }
 .slot-btn.danger { color: #ff9a8a; }
 #slots .rep-note { margin-top: 4px; }
+.slot-thumb { width: 96px; height: 54px; border-radius: 6px; object-fit: cover; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.12); background: #0d141d; }
+
+/* ---------- 政策与贷款弹窗（v2.3） ---------- */
+#policy { width: min(520px, calc(100vw - 24px)); }
+.policy-loan { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; margin-top: 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.07); }
+.policy-loan > div:first-child { display: flex; flex-direction: column; gap: 2px; }
+.policy-loan b { font-size: 13.5px; color: #e8eef6; }
+.policy-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06); }
+.policy-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.policy-txt b { font-size: 13px; color: #e8eef6; }
+.pol-on { font-style: normal; font-size: 10.5px; color: #7ee08a; border: 1px solid rgba(126, 224, 138, 0.4); border-radius: 6px; padding: 0 5px; margin-left: 4px; }
+.slot-btn[disabled] { opacity: 0.4; cursor: not-allowed; }
+@media (max-width: 720px) {
+  .policy-loan { flex-direction: column; align-items: stretch; }
+  .policy-loan .slot-btns { width: 100%; }
+}
+
+/* v2.3：提示栏可收起 */
+#hint { position: fixed; }
+#hint-x { position: absolute; top: 5px; right: 6px; padding: 1px 7px; font-size: 10px; border-radius: 6px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); color: #b9c8da; cursor: pointer; }
+#hint-x:hover { color: #fff; background: rgba(255,255,255,.16); }
+#hint-body { display: block; padding-right: 34px; }
+#hint.min { padding: 4px 6px; max-width: none; cursor: default; }
+#hint.min #hint-body { display: none; }
+#hint.min #hint-x { position: static; }
 .menu #fpscap { width: 100%; padding: 7px 8px; font-size: 12.5px; border-radius: 8px; }
 
 /* ---------- 窄屏 / 触屏适配 ---------- */

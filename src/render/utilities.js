@@ -689,6 +689,25 @@ function makeLandmarkAirport() { // lm_airport 国际机场
   return done(parts);
 }
 
+// v2.3：渡轮码头（岸边栈桥 + 候船亭 + 旗杆）
+function makeFerryDock() {
+  const parts = [];
+  parts.push(rbox(6.8, 0.5, 6.8, 0, 0.5, 0, 0x9aa4ad));                 // 候船平台
+  parts.push(rbox(7.0, 0.22, 7.0, 0, 0.86, 0, 0xb9c1c8));                // 平台面层
+  parts.push(rbox(0.5, 0.9, 3.6, -3.2, 0.95, 0, 0x6f7a84));               // 登船栈桥
+  parts.push(rbox(3.0, 2.1, 2.6, 1.2, 2.05, -1.2, 0xf2efe6));             // 候船亭主体
+  parts.push(rbox(3.4, 0.3, 3.0, 1.2, 3.25, -1.2, 0x2f6fb0));             // 蓝色屋顶
+  parts.push(rbox(2.6, 1.1, 0.12, 1.2, 2.0, 0.14, 0x6fb6e8));             // 玻璃窗
+  parts.push(rbox(0.9, 1.5, 0.1, -0.9, 1.75, 0.05, 0x1f5c96));            // 门
+  parts.push(rgeo(new THREE.CylinderGeometry(0.07, 0.09, 5.2, 6), 0xdfe4e8, -2.4, 3.4, -2.4)); // 旗杆
+  parts.push(rbox(1.5, 0.6, 0.06, -1.6, 5.2, -2.4, 0xd9453c));            // 红旗
+  parts.push(rbox(1.5, 0.35, 0.6, -1.0, 1.15, 2.2, 0x8b5a2b));            // 长椅
+  parts.push(rbox(0.3, 0.2, 0.3, -2.4, 1.07, -2.4, 0x4b555e));            // 灯柱底座
+  parts.push(rgeo(new THREE.CylinderGeometry(0.08, 0.1, 3.2, 6), 0x4b555e, 2.8, 2.6, 2.6)); // 码头灯柱
+  parts.push(rgeo(new THREE.SphereGeometry(0.24, 10, 8), 0xfff1b8, 2.8, 4.3, 2.6)); // 灯头
+  return done(parts);
+}
+
 const BUILDERS = {
   power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
   water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],
@@ -700,6 +719,7 @@ const BUILDERS = {
   bus1: [makeBusDepot, 4.4], bus2: [makeBusHub, 5.8],
   health1: [makeClinic, 4.4], health2: [makeHospital, 9.2],
   edu1: [makePrimarySchool, 3.8], edu2: [makeUniversity, 10.2],
+  ferry1: [makeFerryDock, 4.4],
   lm_ferris: [makeLandmarkFerris, 13.4], lm_tv: [makeLandmarkTv, 23.6], lm_port: [makeLandmarkPort, 6.9],
   lm_stadium: [makeLandmarkStadium, 8.4], lm_station: [makeLandmarkStation, 12.6], lm_airport: [makeLandmarkAirport, 9.9],
 };
