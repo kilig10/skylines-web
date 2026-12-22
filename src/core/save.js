@@ -9,6 +9,7 @@ const slotKey = (n) => `skylines-web-slot-${n}`;
 export function serialize(s) {
   return {
     v: 1,
+    size: N, // v2.1：写明地图尺寸，读取时按尺寸自动迁移旧存档（96 → 128）
     roads: Array.from(s.roads),
     zones: Array.from(s.zones),
     buildings: s.buildings.map((b) => ({ ...b })),
@@ -35,15 +36,18 @@ export function serialize(s) {
   };
 }
 
-function normRoutes(data, roads) {
+function normRoutes(data, roads, off = 0) {
   const out = [];
+  const oldN = N - off * 2; // 迁移旧存档时站点坐标仍是旧网格，需要平移 off 格
   if (!Array.isArray(data)) return out;
   for (const r of data) {
     if (!Array.isArray(r && r.stops)) continue;
     const stops = [];
     for (const p of r.stops) {
       if (!Array.isArray(p)) continue;
-      const x = p[0] | 0, z = p[1] | 0;
+      const ox = p[0] | 0, oz = p[1] | 0;
+      if (ox < 0 || oz < 0 || ox >= oldN || oz >= oldN) continue;
+      const x = ox + off, z = oz + off;
       if (x >= 0 && z >= 0 && x < N && z < N && isGroundType(roads[z * N + x])) stops.push([x, z]);
       if (stops.length >= MAX_ROUTE_STOPS) break;
     }
@@ -64,14 +68,34 @@ function normPlant(p) {
 
 export function applyData(s, data) {
   if (!data || data.v !== 1) throw new Error('存档格式不兼容');
-  if (!Array.isArray(data.roads) || data.roads.length !== N * N) throw new Error('道路数据损坏');
-  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 12 && ROAD_INFO[v] ? v : 0));
+  const total = N * N;
+  // ---- v2.1 旧存档迁移：96×96 地图 → 128×128 地图 ----
+  // 旧地图居中嵌入新地图（两侧各多出 16 格）；由于世界坐标以地图中心为原点，旧的道路 / 建筑 / 设施 / 河流位置
+  // 在迁移后分毫不差（x' = x + 16, z' = z + 16），新增的湖泊和山丘全部在旧地图范围之外，不会冲突。
+  let roadsRaw = Array.isArray(data.roads) ? data.roads : null;
+  let zonesRaw = Array.isArray(data.zones) ? data.zones : [];
+  if (!roadsRaw) throw new Error('道路数据损坏');
+  let off = 0, oldN = N;
+  if (roadsRaw.length !== total) {
+    oldN = Math.round(Math.sqrt(roadsRaw.length));
+    if (oldN * oldN !== roadsRaw.length || oldN > N || (N - oldN) % 2 !== 0) throw new Error('存档地图尺寸不兼容');
+    off = (N - oldN) >> 1;
+    const up = (arr, def = 0) => {
+      const out = new Array(total).fill(def);
+      for (let z = 0; z < oldN; z++) for (let x = 0; x < oldN; x++) out[(z + off) * N + (x + off)] = arr[z * oldN + x] ?? def;
+      return out;
+    };
+    roadsRaw = up(roadsRaw);
+    zonesRaw = up(zonesRaw, 0);
+  }
+  const inOld = (x, z) => Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < oldN && z < oldN;
+  const roads = Uint8Array.from(roadsRaw, (v) => (v >= 0 && v <= 12 && ROAD_INFO[v] ? v : 0));
   s.roads.set(roads);
-  s.zones.set(Uint8Array.from(data.zones || [], (v) => (v >= 0 && v <= 9 ? v : 0)));
+  s.zones.set(Uint8Array.from(zonesRaw, (v) => (v >= 0 && v <= 9 ? v : 0)));
   s.buildings = (data.buildings || [])
-    .filter((b) => b && Number.isInteger(b.x) && Number.isInteger(b.z))
-    .map((b) => ({ dens: 1, ...b }));
-  s.plants = (data.plants || []).map(normPlant).filter(Boolean);
+    .filter((b) => b && inOld(b.x, b.z))
+    .map((b) => ({ dens: 1, ...b, x: b.x + off, z: b.z + off }));
+  s.plants = (data.plants || []).filter((p) => p && inOld(p.x, p.z)).map((p) => normPlant({ ...p, x: p.x + off, z: p.z + off })).filter(Boolean);
   const t = data.taxes || {};
   s.taxes = {
     r: clamp(Number.isFinite(t.r) ? t.r : ECO.baseTax, 0, ECO.maxTax),
@@ -105,7 +129,7 @@ export function applyData(s, data) {
   // v1.8：新手引导 / 公交线路 / 随机事件（旧存档给默认值）
   s.quests = Array.isArray(data.quests) ? data.quests.slice() : [];
   s.questHidden = !!data.questHidden;
-  s.busRoutes = normRoutes(data.busRoutes, s.roads).filter((r) => r.stops.every(([x, z]) => !isBankCell(x, z)));
+  s.busRoutes = normRoutes(data.busRoutes, s.roads, off).filter((r) => r.stops.every(([x, z]) => !isBankCell(x, z)));
   s.busRoutes.forEach((r, i) => { r.color = BUS_ROUTE_COLORS[i % BUS_ROUTE_COLORS.length]; });
   s.activeEvents = Array.isArray(data.activeEvents) ? data.activeEvents.filter((e) => e && typeof e.type === 'string' && Number.isFinite(e.until)) : [];
   s.eventCooldown = Number(data.eventCooldown) || 0;

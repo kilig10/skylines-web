@@ -1,6 +1,6 @@
 import {
   N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp,
-  POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell,
+  POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell, isHillCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
   isTunnelType, isRoundType,
 } from './config.js';
@@ -106,15 +106,16 @@ export function buildRoad(s, x, z, type = 1) {
     if (cur && !elevCur) return tunCur ? '这里已有隧道，高架桥不能重叠（可先拆除）' : '这里已有地面道路，高架桥不能重叠（可先拆除）';
     if (s.uGrid[i] >= 0) return '这里有设施，不能架高架桥';
     if (s.bGrid[i] >= 0) return '这里有建筑，不能架高架桥';
+    if (isHillCell(x, z)) return '山坡上不能架高架桥（可绕行，或改用隧道穿山）';
   } else if (tunNew) {
-    // 隧道：可穿过河面、河岸（河底/水下隧道），不能与已有道路/建筑/设施重叠（隧道之间可升级）
+    // 隧道：可穿过河面、河岸（河底/水下隧道），也可从丘陵下方穿过（v2.1）；不能与已有道路/建筑/设施重叠（隧道之间可升级）
     if (cur && !tunCur) return '这里已有道路，隧道不能重叠（可先拆除）';
     if (s.uGrid[i] >= 0) return '这里有设施，不能修隧道';
     if (s.bGrid[i] >= 0) return '这里有建筑，不能修隧道';
   } else {
     if (elevCur) return '这里已是高架桥，不能直接改成地面道路（可先拆除）';
     if (tunCur) return '这里已是隧道，不能直接改成地面道路（可先拆除）';
-    if (isBankCell(x, z)) return '河岸和河面上不能修路（改用高架桥或隧道可跨河）';
+    if (isBankCell(x, z)) return isHillCell(x, z) ? '山坡上不能修路（可绕行，或改用隧道穿山）' : '河岸、河面和湖面上不能修路（改用高架桥或隧道可跨河）';
     if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
   }
   // 同类道路之间直接改建只补差价（升级 / 降级）：地面↔地面、高架↔高架、隧道↔隧道
@@ -135,7 +136,7 @@ export function buildRoad(s, x, z, type = 1) {
 // code = (类型-1)*3 + 密度 + 1
 export function zoneAt(s, x, z, code) {
   if (!inBounds(x, z)) return '越界';
-  if (isBankCell(x, z)) return '河岸和河面上不能规划';
+  if (isBankCell(x, z)) return isHillCell(x, z) ? '山坡上不能规划' : '河岸、河面和湖面上不能规划';
   const i = idx(x, z);
   if (s.roads[i]) return '道路上不能规划';
   if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
@@ -201,12 +202,15 @@ export function placePlant(s, x, z, spec) {
   const def = PLANT_SPECS[spec];
   if (!def) return '未知的设施类型';
   if (!inBounds(x, z)) return '越界';
-  if (isBankCell(x, z)) return def.needRiver ? `${def.name}要建在河边的陆地上` : '河岸和河面上不能建造';
+  if (isBankCell(x, z)) {
+    if (isHillCell(x, z)) return '山坡上不能建造';
+    return def.needRiver ? `${def.name}要建在河边或湖畔的陆地上` : '河岸、河面和湖面上不能建造';
+  }
   const i = idx(x, z);
   if (s.roads[i]) return '道路上不能建造';
   if (s.uGrid[i] >= 0) return '这里已经有设施了';
   if (!adjacentToRoad(s, x, z)) return '必须紧挨地面道路建造';
-  if (def.needRiver && !nearRiver(x, z)) return `${def.name}必须建在河边（离河面 3 格以内）`;
+  if (def.needRiver && !nearRiver(x, z)) return `${def.name}必须建在河边或湖边（离水面 3 格以内）`;
   if ((def.minPop || 0) > (s.maxPop || 0)) return `${def.name}需要人口达到 ${def.minPop} 才解锁`;
   if (def.unique && (s.plants || []).some((p) => p.spec === spec)) return `${def.name}是地标，每座城市只能建造一座`;
   if (s.money < def.cost) return '资金不足';

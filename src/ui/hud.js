@@ -1,5 +1,5 @@
 import { getDate } from '../core/sim.js';
-import { rushFactor } from '../core/traffic.js';
+import { rushFactor, hourOf } from '../core/traffic.js';
 import { MILESTONES } from '../core/config.js';
 import { QUESTS, questState } from '../core/quests.js';
 import { EVENTS, activeEvents } from '../core/events.js';
@@ -8,6 +8,7 @@ import { isMobileUI } from './uimode.js';
 
 const $ = (id) => document.getElementById(id);
 const SEASON_NAME = { 12: '冬', 1: '冬', 2: '冬', 3: '春', 4: '春', 5: '春', 6: '夏', 7: '夏', 8: '夏', 9: '秋', 10: '秋', 11: '秋' };
+const p2 = (n) => String(n).padStart(2, '0');
 
 function tierOf(pop) {
   let name = '拓荒营地';
@@ -467,7 +468,12 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     if (tierEl) tierEl.textContent = tierOf(s.maxPop || s.pop || 0);
     const d = getDate(s);
     const sn = SEASON_NAME[d.month] || '';
-    dateEl.textContent = `${d.year}年${d.month}月${d.day}日 · ${sn}`;
+    // v2.1：日期 + 季节 + 当前时段（☀ 白天 / 🌙 夜晚，按昼夜循环的小时数显示，整点刷新不闪烁）
+    const hr = hourOf(s);
+    const hh = Math.floor(hr) % 24;
+    const phase = hr >= 6 && hr < 18.5 ? '☀' : '🌙';
+    dateEl.textContent = `${d.year}年${d.month}月${d.day}日 · ${sn} · ${phase}${p2(hh)}时`;
+    dateEl.title = `游戏时间：1 天 ≈ 1.5 秒（1 个月约 45 秒）· 当前时段约 ${p2(hh)}:${p2(Math.floor((hr % 1) * 6) * 10)}`;
     const net = s.budget ? s.budget.net : ((s.income || 0) - (s.expense || 0));
     budgetEl.textContent = (net >= 0 ? '+' : '-') + '¥' + fmt(Math.abs(net));
     budgetEl.classList.toggle('pos', net >= 0);

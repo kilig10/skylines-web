@@ -681,7 +681,7 @@ window.addEventListener('keydown', (e) => {
     else if (photoMode) setPhotoMode(false);
     else setTool('none');
   }
-  else if (e.code === 'KeyT') { state.day += 15; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果
+  else if (e.code === 'KeyT') { state.day += 20; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果（20 天 = 4 小时）
   else if (e.code === 'KeyM') { // 一键静音 / 恢复音效
     mutedPref = !audio.muted;
     audio.setMuted(mutedPref);

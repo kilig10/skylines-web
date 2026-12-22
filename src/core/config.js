@@ -1,5 +1,7 @@
 // 全局配置：地图规模、经济数值都集中在这里，调平衡只改这个文件
-export const N = 96;            // 网格边长（格）
+// v2.1：地图从 96 格扩大到 144 格（2.25 倍可建造面积），外圈新增湖泊与丘陵（见下方「自然地貌」）
+export const N = 144;           // 网格边长（格）
+export const OLD_N = 96;        // v2.0 及以前的网格边长（旧存档迁移时按世界坐标居中嵌入）
 export const CELL = 8;          // 每格对应的世界单位
 export const WORLD = N * CELL;  // 地图边长（世界单位）
 
@@ -127,11 +129,81 @@ export const ECO = {
   maxTax: 16,
 };
 
-export const DAY_SECONDS = 0.7; // 1x 速度下，游戏内 1 天对应的真实秒数
+export const DAY_SECONDS = 1.5; // 1x 速度下，游戏内 1 天对应的真实秒数（v2.1：0.7 → 1.5，日期走得更从容：1 个月约 45 秒，1 年约 9 分钟）
 
 // ---------------------------------------------------------------------------
 // 河流：从地图北侧蜿蜒流向南侧的带状河道（世界坐标，x 向东、z 向南）
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 自然地貌（v2.1）：湖泊 + 丘陵山地（世界坐标，x 向东、z 向南，地图中心为 0）
+// 全部布置在 v2.0 旧地图范围（|x|、|z| ≤ OLD_N*CELL/2 = 384）之外的新扩展区：
+//  - 旧存档迁移到 128 格地图后只是居中嵌入，原来修的路、河道位置分毫不差，也不会撞上新地貌；
+//  - 新城市在这些湖 / 山脚周边都有大片可建造的平地。
+// ---------------------------------------------------------------------------
+export const LAKES = [
+  { x: -486, z: 40, rx: 54, rz: 118 },    // 西湖（西侧）
+  { x: 490, z: -90, rx: 52, rz: 102 },    // 东湖（东侧）
+  { x: -170, z: 496, rx: 94, rz: 50 },    // 南湖（南侧偏西，避开河道）
+  { x: -286, z: -506, rx: 74, rz: 44 },   // 北潭（西北角的小湖）
+];
+export const HILLS = [
+  // 东北山脉：主峰 + 两条次峰连成山脊
+  { x: 500, z: -500, rx: 90, rz: 90, h: 32 },
+  { x: 428, z: -522, rx: 74, rz: 50, h: 20 },
+  { x: 540, z: -420, rx: 44, rz: 68, h: 24 },
+  // 西北山丘
+  { x: -496, z: -380, rx: 62, rz: 88, h: 22 },
+  { x: -520, z: -232, rx: 42, rz: 62, h: 12 },
+  // 西南丘陵
+  { x: -390, z: 512, rx: 84, rz: 50, h: 15 },
+  // 北部小山
+  { x: 40, z: -520, rx: 90, rz: 48, h: 16 },
+  // 东南丘陵
+  { x: 370, z: 512, rx: 100, rz: 46, h: 18 },
+  { x: 240, z: 532, rx: 56, rz: 26, h: 9 },
+];
+// 椭圆轮廓 + 角度扰动，让湖岸 / 山脚不是规则椭圆而是自然的凹凸形状；返回 <1 表示在轮廓内
+function ellipseQ(dx, dz, rx, rz) {
+  const ex = dx / rx, ez = dz / rz;
+  const q = Math.hypot(ex, ez);
+  if (q > 1.35) return 9;
+  const a = Math.atan2(ez, ex);
+  const w = 1 + 0.075 * Math.sin(a * 3 + rx * 0.11) + 0.045 * Math.sin(a * 5 + rz * 0.07);
+  return q / w;
+}
+// 湖盆深度 0..1（0 = 干地，1 = 湖心）
+export function lakeDepth(wx, wz) {
+  let d = 0;
+  for (let k = 0; k < LAKES.length; k++) {
+    const L = LAKES[k];
+    const dx = wx - L.x, dz = wz - L.z;
+    if (Math.abs(dx) > L.rx * 1.35 || Math.abs(dz) > L.rz * 1.35) continue;
+    const q = ellipseQ(dx, dz, L.rx, L.rz);
+    if (q >= 1) continue;
+    const t = clamp((1 - q) / 0.62, 0, 1);
+    const v = t * t * (3 - 2 * t);
+    if (v > d) d = v;
+  }
+  return d;
+}
+// 丘陵 / 山地高度（世界单位，0 = 平地）。紧支撑：椭圆轮廓外严格为 0
+export function hillHeight(wx, wz) {
+  let h = 0;
+  for (let k = 0; k < HILLS.length; k++) {
+    const H = HILLS[k];
+    const dx = wx - H.x, dz = wz - H.z;
+    if (Math.abs(dx) > H.rx * 1.35 || Math.abs(dz) > H.rz * 1.35) continue;
+    const q = ellipseQ(dx, dz, H.rx, H.rz);
+    if (q >= 1) continue;
+    const t = 1 - q;
+    let v = H.h * t * t * (3 - 2 * t);
+    // 山体表面起伏：叠一点山脊 / 沟谷噪声，避免光秃秃的馒头山
+    v *= 0.84 + 0.16 * Math.abs(Math.sin(wx * 0.083 + wz * 0.057) * Math.sin(wz * 0.101 - wx * 0.047 + 1.3));
+    h += v;
+  }
+  return h;
+}
+
 export const RIVER = { core: 15, bank: 29, depth: 2.4, waterY: -0.55 };
 export function riverCenter(wz) {
   return 150 + 60 * Math.sin(wz * 0.0105 + 0.3) + 22 * Math.sin(wz * 0.027 + 1.1);
@@ -143,17 +215,36 @@ export function riverDepth(wx, wz) {
   const t = clamp((d - RIVER.core) / (RIVER.bank - RIVER.core), 0, 1);
   return 1 - t * t * (3 - 2 * t);
 }
-function cellW(x, z) { return [(x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2]; }
-// 河面（被水淹没的格子）
-export function isWaterCell(x, z) {
-  const [wx, wz] = cellW(x, z);
-  return riverDepth(wx, wz) > (0.55 / RIVER.depth);
+// 所有水面（河道 + 湖泊）的深度 0..1
+export function waterDepth(wx, wz) {
+  const r = riverDepth(wx, wz);
+  if (r > 0) return r;
+  return lakeDepth(wx, wz);
 }
-// 河岸坡或河面（不可建造普通建筑）
+// 地表高度：水面处下挖（河床 / 湖盆），其余为丘陵高度（平地 = 0）
+export function terrainY(wx, wz) {
+  const w = waterDepth(wx, wz);
+  return w > 0 ? -RIVER.depth * w : hillHeight(wx, wz);
+}
+function cellW(x, z) { return [(x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2]; }
+// 水格（被水淹没的格子：河道或湖泊）
+export function isWaterCell(x, z) {
+  if (x < 0 || z < 0 || x >= N || z >= N) return false;
+  const [wx, wz] = cellW(x, z);
+  return waterDepth(wx, wz) > (0.55 / RIVER.depth);
+}
+// 不可建造格：水域 / 岸坡 / 山坡
 export function isBankCell(x, z) {
   if (x < 0 || z < 0 || x >= N || z >= N) return true;
   const [wx, wz] = cellW(x, z);
-  return riverDepth(wx, wz) > 0.02;
+  if (waterDepth(wx, wz) > 0.02) return true;
+  return hillHeight(wx, wz) > 0.6;
+}
+// 是否是山坡格（用于提示文案）
+export function isHillCell(x, z) {
+  if (x < 0 || z < 0 || x >= N || z >= N) return false;
+  const [wx, wz] = cellW(x, z);
+  return waterDepth(wx, wz) <= 0.02 && hillHeight(wx, wz) > 0.6;
 }
 
 export function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }

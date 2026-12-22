@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType } from '../core/config.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType } from '../core/config.js';
 import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
@@ -16,7 +16,7 @@ import { createUtilityKit } from './utilities.js';
 
 const HALF = WORLD / 2;
 const MAXCARS = 620;
-const MAXTREES = 1600;
+const MAXTREES = 2800; // v2.1：128 格地图 + 丘陵森林，树木上限从 1600 提到 2800
 const VARIANT_CAP = 3000;
 const MAX_LAMPS = 1600;
 const MAX_ZEBRA = 40000;
@@ -452,7 +452,7 @@ export function createView(container) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.09;
   controls.minDistance = 22;
-  controls.maxDistance = 1100;
+  controls.maxDistance = 1500; // v2.1：地图扩大到 1024 单位，允许拉远俯瞰全城与山湖
   controls.minPolarAngle = 0.1;
   controls.maxPolarAngle = 1.42;
   controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
@@ -492,17 +492,18 @@ export function createView(container) {
   const grassTex = makeGrassTexture();
   grassTex.repeat.set(N, N);
   grassTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  // 地面按河道起伏：河心下挖 RIVER.depth 米，河岸缓坡过渡；顶点色区分草地 / 河岸沙土 / 水下淤泥，
-  // 并叠加两层大尺度噪声做深浅色斑，让大草原不那么平
-  const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, 192, 192);
+  // 地面按自然地貌起伏（v2.1）：河床 / 湖盆下挖 RIVER.depth，丘陵按 hillHeight 隆起；
+  // 顶点色区分草地（含明暗斑块）/ 河湖岸沙土 / 水下淤泥 / 丘陵（低坡深绿 → 高处岩石灰褐）
+  const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, 288, 288);
   groundGeo.rotateX(-Math.PI / 2);
   {
     const gp = groundGeo.attributes.position;
     const gcol = new Float32Array(gp.count * 3);
     for (let i = 0; i < gp.count; i++) {
       const wx = gp.getX(i), wz = gp.getZ(i);
-      const d = riverDepth(wx, wz);
-      gp.setY(i, -RIVER.depth * d);
+      const d = waterDepth(wx, wz);
+      const hill = d > 0 ? 0 : hillHeight(wx, wz);
+      gp.setY(i, d > 0 ? -RIVER.depth * d : hill);
       // 沙滩 → 水下
       let r = 1, g = 1, b = 1;
       if (d > 0) {
@@ -519,6 +520,16 @@ export function createView(container) {
         r = bright * (1 - 0.10 * wet);
         g = bright * (1 - 0.03 * wet);
         b = bright * (1 - 0.10 * wet);
+        if (hill > 0.03) {
+          // 丘陵：山脚草色转深，往上过渡成岩石灰褐（顶点色 > 1 用来抵消草地贴图的绿）
+          const ridge = 0.5 + 0.5 * Math.sin(wx * 0.19 + wz * 0.12) * Math.sin(wz * 0.17 - wx * 0.07 + 0.7);
+          const grassT = clamp(hill / 4.5, 0, 1);
+          r *= 1 - 0.20 * grassT; g *= 1 - 0.10 * grassT; b *= 1 - 0.18 * grassT;
+          const rockT = clamp((hill - 5.0) / 8.0, 0, 1) * (0.82 + 0.18 * ridge);
+          r += (1.95 + 0.5 * ridge - r) * rockT;
+          g += (1.02 + 0.30 * ridge - g) * rockT;
+          b += (2.15 + 0.45 * ridge - b) * rockT;
+        }
       }
       gcol[i * 3] = r; gcol[i * 3 + 1] = g; gcol[i * 3 + 2] = b;
     }
@@ -570,7 +581,7 @@ export function createView(container) {
           continue;
         }
         const wx = (x - (N - 1) / 2) * CELL;
-        if (riverDepth(wx, wz) > 0.02) ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2);
+        if (waterDepth(wx, wz) > 0.02) ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道与湖泊都不积雪
       }
     }
     snowMaskTex.needsUpdate = true;
@@ -579,6 +590,16 @@ export function createView(container) {
   // ---------------- 河道水面 ----------------
   const waterNormal = makeWaterNormalTexture();
   waterNormal.repeat.set(3, 1);
+  // v2.1：湖泊水面（即 y=-0.85 的全局水平面）加一层细波纹法线，湖面不再是一块死板的纯色
+  {
+    const lakeN = waterNormal.clone();
+    lakeN.needsUpdate = true;
+    lakeN.repeat.set(WORLD / 34, WORLD / 34);
+    waterMat.normalMap = lakeN;
+    waterMat.normalScale.set(0.2, 0.2);
+    waterMat.envMapIntensity = 0.9;
+    waterMat.needsUpdate = true;
+  }
   const riverMat = new THREE.MeshStandardMaterial({
     color: 0x23628f,
     roughness: 0.05,
@@ -2393,10 +2414,19 @@ export function createView(container) {
       const spec = PLANT_SPECS[p.spec];
       if (!mesh || !spec) continue;
       const [cx, cz] = cellToWorld(p.x, p.z);
-      // 朝向：取水/排污类设施正面朝河，其余正面朝旁边的道路
+      // 朝向：取水/排污类设施正面朝最近的河面 / 湖面（v2.1），其余正面朝旁边的道路
       let fx = 0, fz = 1;
       if (spec.needRiver) {
-        fx = riverCenter(cz) > cx ? 1 : -1; fz = 0;
+        let best = 1e9;
+        for (let dz = -4; dz <= 4; dz++) {
+          for (let dx = -4; dx <= 4; dx++) {
+            if (!dx && !dz) continue;
+            if (!isWaterCell(p.x + dx, p.z + dz)) continue;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < best) { best = d2; fx = dx; fz = dz; }
+          }
+        }
+        if (best === 1e9) { fx = riverCenter(cz) > cx ? 1 : -1; fz = 0; }
       } else {
         for (const [dx, dz] of PLANT_DIRS) {
           const nx = p.x + dx, nz = p.z + dz;
@@ -2489,13 +2519,15 @@ export function createView(container) {
       for (let x = 0; x < N && nT + nP < MAXTREES; x++) {
         const i = idx(x, z);
         if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
-        const rPick = hashRnd(i, 777);
-        if (rPick > 0.06) continue;
         const [wx, wz] = cellToWorld(x, z);
+        // v2.1：丘陵上树木更密（形成山林），平地保持稀疏散树
+        const onHill = hillHeight(wx, wz) > 0.8;
+        const rPick = hashRnd(i, 777);
+        if (rPick > (onHill ? 0.24 : 0.06)) continue;
         const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
-        if (riverDepth(wx + ox, wz + oz) > 0.0) continue; // 河岸和河里不长树
+        if (waterDepth(wx + ox, wz + oz) > 0.0) continue; // 河岸、湖岸和水中不长树
         const sc = 0.72 + hashRnd(i, 780) * 0.7;
-        dummy.position.set(wx + ox, 0, wz + oz);
+        dummy.position.set(wx + ox, terrainY(wx + ox, wz + oz), wz + oz);
         dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
         dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
         dummy.updateMatrix();

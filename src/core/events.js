@@ -1,7 +1,7 @@
 // 随机事件与挑战（v1.8）：热浪 / 暴雨内涝 / 流感 / 暴雪 / 节日庆典
 // 每个事件持续若干天，通过 s.powerMul / s.trafficMul 影响模拟（city.js / traffic.js 读取），
 // 满意度与财政收入影响在 sim.js 里结算。
-import { CELL, WORLD, riverDepth } from './config.js';
+import { CELL, WORLD, waterDepth } from './config.js';
 
 export const EVENTS = {
   heatwave: { name: '热浪', icon: '🌡️', days: 4, color: '#ff8a3d', desc: '空调负荷飙升：用电需求 +25%，居民满意度 −4', seasons: [2] },
@@ -76,7 +76,7 @@ export function floodCheck(s) {
   const nearRiver = (x, z) => {
     const wx = (x + 0.5) * CELL - WORLD / 2, wz = (z + 0.5) * CELL - WORLD / 2;
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
-      if (riverDepth(wx + dx * CELL, wz + dz * CELL) > 0.35) return true;
+      if (waterDepth(wx + dx * CELL, wz + dz * CELL) > 0.35) return true; // 临河或临湖的低洼建筑
     }
     return false;
   };
