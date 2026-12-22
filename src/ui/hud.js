@@ -560,7 +560,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
 
     pauseBtn.textContent = s.paused ? '▶' : '⏸';
     pauseBtn.classList.toggle('active', s.paused);
-    for (const b of speedBtns) b.classList.toggle('active', !s.paused && Number(b.dataset.speed) === s.speed);
+    for (const b of speedBtns) { const on = Number(b.dataset.speed) === s.speed; b.classList.toggle('active', !s.paused && on); b.classList.toggle('sel', on); }
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 

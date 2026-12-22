@@ -120,7 +120,7 @@ body.photo #m-fab, body.photo #m-backdrop, body.photo #tb-arrow { display: none 
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25);
   }
   #dv-toggle.on { color: #d7f7ea; border-color: rgba(82, 214, 164, 0.55); background: rgba(24, 52, 46, 0.75); }
-  #topbar { max-width: calc(100vw - 206px); }
+  #topbar { max-width: calc(100vw - var(--rt-w, 360px) - 34px); }
   #report { padding: 10px 12px; }
   .rep-table { font-size: 11px; }
   .rep-table th, .rep-table td { padding: 3px 2px; }
@@ -130,7 +130,7 @@ body.photo #m-fab, body.photo #m-backdrop, body.photo #tb-arrow { display: none 
 #topbar {
   top: 10px; left: 10px;
   display: flex; flex-direction: column; gap: 4px;
-  max-width: min(430px, calc(100vw - 230px));
+  max-width: min(430px, calc(100vw - var(--rt-w, 360px) - 48px));
   padding: 6px 10px 7px;
   background: rgba(14, 20, 29, 0.58);
   border-color: rgba(255, 255, 255, 0.07);
@@ -219,8 +219,12 @@ button.active {
   flex-wrap: wrap; justify-content: center;
   width: max-content; max-width: calc(100vw - 16px);
 }
-/* 宽屏时左下角有操作提示，工具栏收窄一些避免盖住提示 */
-@media (min-width: 1101px) { #toolbar { max-width: calc(100vw - 360px); } }
+/* 宽屏：工具栏不盖住提示（提示改到工具栏上方） */
+@media (min-width: 1101px) { #toolbar { max-width: calc(100vw - 24px); } }
+@media (min-width: 1101px) and (max-width: 1420px) {
+  .tool { width: 64px; }
+  .tool span { font-size: 10px; }
+}
 .tool {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   width: 76px; padding: 8px 4px 6px;
@@ -232,7 +236,7 @@ button.active {
 
 /* 左下提示 */
 #hint {
-  left: 14px; bottom: 16px; max-width: 316px; cursor: help;
+  left: 14px; bottom: calc(var(--dock-h, 64px) + 26px); max-width: 316px; cursor: help;
   font-size: 11px; line-height: 1.65; color: #a9b9cc; padding: 8px 12px;
   background: rgba(16, 23, 33, 0.60);
 }
@@ -249,7 +253,7 @@ button.active {
 
 @media (max-width: 1100px) {
   #hint { display: none; }
-  #topbar { max-width: calc(100vw - 204px); padding: 5px 8px 6px; gap: 3px; }
+  #topbar { max-width: calc(100vw - var(--rt-w, 360px) - 22px); padding: 5px 8px 6px; gap: 3px; }
   .tb-main { gap: 1px 11px; }
   .stat .value { font-size: 13px; }
   .stat-date .value { font-size: 12px; }
@@ -470,7 +474,7 @@ body.ui-mobile.sub-open #m-fab { opacity: 0; pointer-events: none; }
 
 /* 1) 左上城市概况：紧凑卡片，默认只显示 资金/人口/满意度，点一下展开详情 */
 body.ui-mobile #topbar {
-  top: 8px; left: var(--m-pad); right: calc(var(--m-pad) + 182px);
+  top: 8px; left: var(--m-pad); right: calc(var(--m-pad) + var(--rt-w, 160px) + 6px);
   width: auto; max-width: 420px;
   padding: 6px 24px 6px 11px; border-radius: 15px; gap: 0;
   background: rgba(13, 19, 28, 0.74);
@@ -509,7 +513,9 @@ body.ui-mobile #right-top { top: 8px; right: var(--m-pad); gap: 0; }
 body.ui-mobile #action-ctl { display: none; }
 body.ui-mobile #time-ctl { padding: 4px 5px; gap: 4px; border-radius: 15px; background: rgba(13, 19, 28, 0.74); }
 body.ui-mobile #time-ctl button { min-width: 38px; min-height: 0; height: 42px; padding: 0 6px; font-size: 14px; border-radius: 11px; }
-body.ui-mobile #time-ctl .speed { min-width: 38px; }
+body.ui-mobile #time-ctl .speed { min-width: 38px; display: none; }
+body.ui-mobile #time-ctl .speed.sel { display: inline-block; min-width: 46px; }
+body.ui-mobile #time-ctl #btn-eom { padding: 0 8px; font-size: 12px; }
 
 /* 3) 新手任务条：跟随顶部卡片下方（renderQuests 动态算 top），左右留出安全边距 */
 body.ui-mobile #quest { left: var(--m-pad); right: var(--m-pad); max-width: 420px; border-radius: 12px; }

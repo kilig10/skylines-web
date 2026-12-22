@@ -142,6 +142,17 @@ function refreshUiSeg() {
 function measureDock() {
   const tb = document.getElementById('toolbar');
   if (tb) document.documentElement.style.setProperty('--dock-h', tb.offsetHeight + 'px');
+  // v2.3.1：实时量右上时间控制条宽度 → 左上城市概况按它留出右边距，任何窗口宽度都不再被时间选项压住
+  const rt = document.getElementById('right-top');
+  if (rt) {
+    let w = 0;
+    for (const ch of rt.children) {
+      if (!ch || ch.offsetParent === null) continue;
+      const r = ch.getBoundingClientRect();
+      if (r.width > w) w = r.width;
+    }
+    document.documentElement.style.setProperty('--rt-w', Math.ceil(w || rt.offsetWidth || 0) + 'px');
+  }
 }
 function syncUiRuntime() {
   refreshUiSeg();
@@ -695,8 +706,17 @@ for (const btn of document.querySelectorAll('.tool')) {
 for (const btn of document.querySelectorAll('.speed')) {
   btn.addEventListener('click', () => {
     state.paused = false;
-    state.speed = Number(btn.dataset.speed);
+    if (isMobileUI()) {
+      // 手机界面：时间条只显示当前速度按钮，点一下循环切换 1x → 2x → 3x → 6x → 12x
+      const SPEEDS = [1, 2, 3, 6, 12];
+      const cur = SPEEDS.indexOf(Number(btn.dataset.speed));
+      state.speed = SPEEDS[(cur + 1) % SPEEDS.length];
+      hud.toast(`⏩ 速度 ${state.speed}x`, 900);
+    } else {
+      state.speed = Number(btn.dataset.speed);
+    }
     hud.update(state, tool);
+    measureDock();
     btn.blur();
   });
 }
@@ -1076,6 +1096,7 @@ async function boot() {
     view.syncBusRoutes(state);
     syncUiRuntime();
     try { new ResizeObserver(measureDock).observe(document.getElementById('toolbar')); } catch (_) {}
+    try { new ResizeObserver(measureDock).observe(document.getElementById('right-top')); } catch (_) {}
     let rzRaf = 0;
     window.addEventListener('resize', () => {
       cancelAnimationFrame(rzRaf);
