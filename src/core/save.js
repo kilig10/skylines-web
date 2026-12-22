@@ -1,4 +1,4 @@
-import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType } from './config.js';
+import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
 import { updateTraffic } from './traffic.js';
 
@@ -39,7 +39,7 @@ function normPlant(p) {
 export function applyData(s, data) {
   if (!data || data.v !== 1) throw new Error('存档格式不兼容');
   if (!Array.isArray(data.roads) || data.roads.length !== N * N) throw new Error('道路数据损坏');
-  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 10 ? v : 0));
+  const roads = Uint8Array.from(data.roads, (v) => (v >= 0 && v <= 12 && ROAD_INFO[v] ? v : 0));
   s.roads.set(roads);
   s.zones.set(Uint8Array.from(data.zones || [], (v) => (v >= 0 && v <= 9 ? v : 0)));
   s.buildings = (data.buildings || [])
@@ -57,7 +57,7 @@ export function applyData(s, data) {
     for (let x = 0; x < N; x++) {
       if (!isBankCell(x, z)) continue;
       const i = z * N + x;
-      if (s.roads[i] && !isElevType(s.roads[i])) s.roads[i] = 0; // 高架桥允许跨河
+      if (s.roads[i] && !isElevType(s.roads[i]) && !isTunnelType(s.roads[i])) s.roads[i] = 0; // 高架桥与隧道允许跨河
       s.zones[i] = 0;
     }
   }

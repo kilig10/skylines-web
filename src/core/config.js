@@ -43,11 +43,16 @@ export const ROAD_INFO = {
   8: { name: '高速公路', cost: 110, upkeep: 4.2, speed: 1.95, cap: 2.6, lanes: 3, kind: 'highway', desc: '三车道单向高速，带硬路肩' },
   9: { name: '公交专用道', cost: 58, upkeep: 2.0, speed: 1.15, cap: 1.4, lanes: 4, kind: 'bus', desc: '双向四车道，外侧设公交专用道' },
   10: { name: '高架四车道', cost: 230, upkeep: 7.0, speed: 1.8, cap: 2.4, lanes: 4, kind: 'elev', desc: '四车道高架桥，运力更大' },
+  11: { name: '环岛', cost: 42, upkeep: 1.7, speed: 0.82, cap: 1.7, lanes: 2, kind: 'round', desc: '单格环形交叉口：四向自由进出，不需要红绿灯，中央带绿岛' },
+  12: { name: '隧道', cost: 120, upkeep: 3.4, speed: 1.6, cap: 1.5, lanes: 2, kind: 'tunnel', desc: '河底/地下隧道，两端带混凝土洞门，可穿过河面与河岸' },
 };
 export const ELEVATED_Y = 4.75; // 高架桥面离地高度
+export const TUNNEL_Y = -1.75; // 隧道内路面高度
 export const isOneWayType = (t) => t === 2 || t === 5 || t === 7 || t === 8;
 export const isElevType = (t) => t === 4 || t === 10;
-export const isGroundType = (t) => t >= 1 && !!ROAD_INFO[t] && !isElevType(t);
+export const isTunnelType = (t) => t === 12;
+export const isRoundType = (t) => t === 11;
+export const isGroundType = (t) => t >= 1 && !!ROAD_INFO[t] && t !== 11 && t !== 12 && !isElevType(t);
 export const roadLanes = (t) => (ROAD_INFO[t] && ROAD_INFO[t].lanes) || 2;
 
 export const COST = {

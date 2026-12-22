@@ -268,3 +268,28 @@ button.active {
 @media (min-width: 1101px) and (max-height: 820px) {
   #dataview { top: 108px; transform: none; }
 }
+/* ---------- 数据图层图例（v1.6） ---------- */
+#dv-legend {
+  display: none;
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100vw - 24px);
+  padding: 5px 12px;
+  font-size: 11px;
+  color: var(--txt, #e6edf5);
+  pointer-events: none;
+  white-space: nowrap;
+}
+#dv-legend .lg { display: inline-flex; align-items: center; gap: 5px; }
+#dv-legend .lg i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35); }
+@media (max-width: 1100px) {
+  /* 窄屏：图例靠左放在顶部概览下方，避开右侧「需求与税率」面板 */
+  #dv-legend { top: 102px; left: 6px; transform: none; justify-content: flex-start; white-space: normal; align-content: flex-start; max-width: calc(100vw - 250px); font-size: 10px; padding: 4px 8px; }
+}

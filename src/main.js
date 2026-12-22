@@ -185,16 +185,16 @@ const TOOL_COLOR = {
 const isPlantTool = (t) => t === 'power' || t === 'water' || t === 'service';
 
 const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌' };
-const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉' };
+const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉', 11: '🔄', 12: '🚇' };
 const fmtMoney = (v) => (v >= 10000 ? `¥${+(v / 10000).toFixed(1)}万` : `¥${v}`);
 
 // ---------- 二级选项栏 ----------
 function subItems() {
   const items = [];
   if (tool === 'road') {
-    for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       const r = ROAD_INFO[k];
-      const sub = `¥${r.cost} · ${r.lanes}车道${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : ''}`;
+      const sub = `¥${r.cost} · ${r.kind === 'round' ? '环形' : r.kind === 'tunnel' ? '地下' : `${r.lanes}车道`}${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : r.kind === 'round' ? ' · 无红绿灯' : r.kind === 'tunnel' ? ' · 穿河' : ''}`;
       items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k, title: `${r.name}：${r.desc}（造价 ¥${r.cost}/格，维护 ¥${r.upkeep}/月）` });
     }
   } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3') {

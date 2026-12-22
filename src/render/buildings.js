@@ -745,13 +745,13 @@ const TRIM = {
   pipe: 0x88909a,
 };
 
-function addBalconies(parts, rnd, w, d, floors, fh) {
-  // 在前后立面上交错加 3D 阳台（楼板 + 玻璃栏板）
+function addBalconies(parts, rnd, w, d, floors, fh, y0 = 0) {
+  // 在前后立面上交错加 3D 阳台（楼板 + 玻璃栏板）；y0 = 起始高度（裙楼上的塔身从裙楼顶开始）
   for (let f = 1; f < floors; f += 2) {
     const front = f % 4 === 1;
     const zSign = front ? 1 : -1;
-    const ox = (rnd() - 0.5) * (w - 3.0);
-    const slabY = f * fh + 0.08;
+    const ox = (rnd() - 0.5) * Math.max(0.6, w - 3.0);
+    const slabY = y0 + f * fh + 0.08;
     const out = 0.55;
     parts.push(box(2.5, 0.16, 0.95, ox, slabY, zSign * (d / 2 + out * 0.48), TRIM.concreteLight));
     parts.push(box(2.5, 0.78, 0.07, ox, slabY + 0.47, zSign * (d / 2 + out), TRIM.rail));
@@ -774,10 +774,25 @@ function addACUnits(parts, rnd, w, d, floors, fh) {
   }
 }
 
-// 落水管
-function addDrainPipes(parts, w, d, h) {
-  parts.push(cyl(0.06, 0.06, h, 6, w / 2 - 0.1, h / 2, d / 2 + 0.06, TRIM.metalDark));
-  parts.push(cyl(0.06, 0.06, h, 6, -w / 2 + 0.1, h / 2, -d / 2 - 0.06, TRIM.metalDark));
+// 落水管（y0 = 起始高度，h = 管长）
+function addDrainPipes(parts, w, d, h, y0 = 0) {
+  parts.push(cyl(0.06, 0.06, h, 6, w / 2 - 0.1, y0 + h / 2, d / 2 + 0.06, TRIM.metalDark));
+  parts.push(cyl(0.06, 0.06, h, 6, -w / 2 + 0.1, y0 + h / 2, -d / 2 - 0.06, TRIM.metalDark));
+}
+
+// 屋顶广告牌：两根立柱 + 边框 + 背板（霓虹面板由 view.js 叠在背板前面，夜间发光）
+function addBillboard(parts, rnd, w, d, y, { sw = null, sh = 1.35, z = null } = {}) {
+  const bw = sw || Math.min(w * 0.62, 4.4);
+  const bz = z === null ? d * 0.24 : z;
+  const postH = 0.85;
+  const cy = y + postH + sh / 2;
+  parts.push(box(0.16, postH + 0.3, 0.16, -bw * 0.34, y + postH / 2, bz, TRIM.metalDark));
+  parts.push(box(0.16, postH + 0.3, 0.16, bw * 0.34, y + postH / 2, bz, TRIM.metalDark));
+  parts.push(box(0.1, postH * 1.25, 0.1, -bw * 0.34, y + postH * 0.5, bz - 0.38, TRIM.metalDark));
+  parts.push(box(0.1, postH * 1.25, 0.1, bw * 0.34, y + postH * 0.5, bz - 0.38, TRIM.metalDark));
+  parts.push(box(bw + 0.3, sh + 0.3, 0.24, 0, cy, bz, TRIM.metalDark));
+  parts.push(box(bw, sh, 0.12, 0, cy, bz + 0.12, 0x1b1f26));
+  return { y: cy, z: bz + 0.2, w: bw, h: sh };
 }
 
 // 屋顶水箱（带支架）
@@ -834,6 +849,172 @@ function texFor(kind, level, floors, bays, style) {
   return t;
 }
 
+// ---------------------------------------------------------------------------
+// 裙楼 + 塔楼（v1.6）：底商裙楼（外扩、通长雨棚、店招、女儿墙露台、屋顶广告牌）
+// + 内缩塔身（独立立面贴图、角部竖肋 / 阳台 / 阶梯冠顶 / 桅杆）
+// 返回变体带 tiers[]（每个 tier 一套 wallGeo + trimGeo + PBR 贴图），view.js 按层渲染。
+// ---------------------------------------------------------------------------
+function makePodiumTower(kind, level, idx, spec, rnd) {
+  const isCom = kind === 2;
+  const fh = isCom ? 3.5 : 3.0;
+  const pf = spec.pod;                       // 裙楼层数
+  const w = spec.w, d = spec.d, floors = spec.f;
+  const pfh = isCom ? 4.4 : 4.1;             // 底商层高更高
+  const ph = pf * pfh;                       // 裙楼高度
+  const towerFloors = Math.max(3, floors - pf);
+  const th = Math.max(8, floors * fh - ph - 0.3);
+  const totalTop = ph + th;
+  const pw = w + 0.5, pd = d + 0.5;          // 裙楼外扩 0.25m
+  const inset = spec.inset || (isCom ? 0.95 : 0.72);
+  const tw = Math.max(3.1, w - inset * 2), td = Math.max(3.1, d - inset * 2);
+
+  const pbays = Math.max(3, Math.round(pw / 2.6));
+  const ptex = texFor(2, 1, pf, pbays, idx % 2); // 底商橱窗立面
+  const tbay = Math.max(2, Math.round(tw / (isCom ? 2.9 : 3.0)));
+  const ttex = texFor(kind, level, towerFloors, tbay, idx % (isCom && level === 1 ? 2 : 1));
+  const podWallGeo = new THREE.BoxGeometry(pw, ph, pd); podWallGeo.translate(0, ph / 2, 0);
+  const towerWallGeo = new THREE.BoxGeometry(tw, th, td); towerWallGeo.translate(0, ph + th / 2, 0);
+
+  const pParts = [], tParts = [];
+  const signHex = [0xb23a34, 0x2a5fa8, 0x2c7a52, 0xc07a22, 0x6a468c][Math.floor(rnd() * 5)];
+
+  // ---------------- 裙楼 ----------------
+  addParapet(pParts, pw, pd, ph, 0.55, 0.28);
+  addDrainPipes(pParts, pw, pd, ph);
+  // 通长雨棚（正面 +z）+ 雨棚压顶
+  pParts.push(box(pw * 0.9, 0.2, 1.35, 0, pfh - 0.25, pd / 2 + 0.6, 0x8d939a));
+  pParts.push(box(pw * 0.9 + 0.06, 0.08, 1.4, 0, pfh - 0.25 + 0.14, pd / 2 + 0.6, TRIM.metalLight));
+  // 雨棚上方的店招横匾 + 彩色招贴
+  const sw1 = pw * 0.62;
+  pParts.push(box(sw1, 0.72, 0.16, 0, pfh + 0.5, pd / 2 + 0.12, signHex));
+  pParts.push(box(sw1 - 0.2, 0.52, 0.1, 0, pfh + 0.5, pd / 2 + 0.17, 0xf6f1e2));
+  for (let k = 0; k < 4; k++) pParts.push(box(sw1 * 0.075, 0.3, 0.04, -sw1 * 0.28 + k * sw1 * 0.187, pfh + 0.5, pd / 2 + 0.24, signHex));
+  // 转角竖招牌
+  pParts.push(box(0.46, 2.2, 0.2, pw / 2 - 0.5, pfh * 1.6, pd / 2 + 0.14, signHex));
+  pParts.push(box(0.3, 1.2, 0.1, pw / 2 - 0.5, pfh * 1.6, pd / 2 + 0.22, 0xf6f1e2));
+  // 裙楼屋顶露台：花池（靠两侧）+ 空调机组 + 出入口小房（靠后）
+  for (const sgn of [-1, 1]) pParts.push(box(1.0, 0.42, 0.55, sgn * (pw / 2 - 0.85), ph + 0.75, pd / 2 - 0.75, 0x5f7a4a));
+  addRoofAC(pParts, rnd, pw * 0.4, pd * 0.35, ph, 1);
+  pParts.push(box(1.45, 1.2, 1.25, -pw * 0.34, ph + 1.0, -pd * 0.28, TRIM.concreteLight));
+  // 屋顶广告牌（商业为主，住宅底商的较小）
+  let sign = null;
+  if (isCom) {
+    sign = addBillboard(pParts, rnd, pw, pd, ph + 0.55, { sw: Math.min(pw * 0.66, 4.6), sh: 1.4, z: pd / 2 - 0.55 });
+  }
+
+  // ---------------- 塔身 ----------------
+  addParapet(tParts, tw, td, totalTop, 0.72, 0.26);
+  addDrainPipes(tParts, tw, td, th, ph);
+  const top = totalTop;
+  const rib = (y0, y1, size = 0.42) => {
+    for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      tParts.push(box(size, y1 - y0, size, sx * (tw / 2 - size * 0.22), (y0 + y1) / 2, sz * (td / 2 - size * 0.22), TRIM.metalLight));
+    }
+  };
+  const stepRoof = (s1, h1, s2, h2, hex1 = TRIM.concreteLight, hex2 = TRIM.metal) => {
+    tParts.push(box(tw * s1, h1, td * s1, 0, top + h1 / 2, 0, hex1));
+    tParts.push(box(tw * s1 + 0.22, 0.16, td * s1 + 0.22, 0, top + h1 + 0.08, 0, TRIM.metalLight));
+    tParts.push(box(tw * s2, h2, td * s2, 0, top + h1 + h2 / 2, 0, hex2));
+    tParts.push(box(tw * s2 + 0.16, 0.12, td * s2 + 0.16, 0, top + h1 + h2 + 0.06, 0, TRIM.metalLight));
+  };
+  const mast = (x, z, y0, hh, light = true) => {
+    tParts.push(cyl(0.05, 0.11, hh, 6, x, y0 + hh / 2, z, TRIM.antenna));
+    if (light) tParts.push(cyl(0.03, 0.05, 1.4, 6, x, y0 + hh + 0.7, z, 0xb84a3a));
+  };
+  const a = spec.a;
+
+  if (kind === 1) {
+    // 住宅塔身：阳台从裙楼顶往上排
+    addBalconies(tParts, rnd, tw, td, Math.min(towerFloors, 13), fh, ph);
+    if (a === 'twin') {
+      for (const [sx, sz] of [[1, -1], [-1, 1]]) {
+        tParts.push(box(tw * 0.36, 2.7, td * 0.36, sx * tw * 0.24, top + 1.35, sz * td * 0.2, TRIM.concreteLight));
+        tParts.push(box(tw * 0.36 + 0.18, 0.14, td * 0.36 + 0.18, sx * tw * 0.24, top + 2.77, sz * td * 0.2, TRIM.concrete));
+        mast(sx * tw * 0.24, sz * td * 0.2, top + 2.9, 5.0);
+      }
+      tParts.push(box(tw * 0.4, 0.6, 0.6, 0, top + 0.4, 0, TRIM.metal));
+    } else if (a === 'step') {
+      stepRoof(0.74, 2.5, 0.44, 2.2);
+      mast(0, 0, top + 4.8, 7.0);
+    } else if (a === 'spire') {
+      tParts.push(box(tw * 0.6, 1.7, td * 0.6, 0, top + 0.95, 0, TRIM.concreteLight));
+      tParts.push(box(tw * 0.6 + 0.2, 0.16, td * 0.6 + 0.2, 0, top + 1.88, 0, TRIM.concrete));
+      tParts.push(cyl(0.16, 0.42, 3.2, 8, 0, top + 1.9 + 1.6, 0, TRIM.metal));
+      mast(0, 0, top + 5.1, 9.0);
+    } else if (a === 'fin') {
+      rib(ph + 2, top, 0.4);
+      stepRoof(0.7, 1.5, 0.44, 1.3);
+      mast(tw * 0.18, td * 0.12, top + 2.9, 4.5);
+      addWaterTank(tParts, -tw * 0.28, top + 0.62, td * 0.26, 0.52, 1.25);
+    } else if (a === 'slab') {
+      tParts.push(box(tw * 0.32, 1.7, td * 0.44, -tw * 0.24, top + 0.85, 0, TRIM.concreteLight));
+      tParts.push(box(tw * 0.32 + 0.16, 0.12, td * 0.44 + 0.16, -tw * 0.24, top + 1.76, 0, TRIM.roof));
+      mast(tw * 0.28, td * 0.08, top, 6.0);
+      addWaterTank(tParts, tw * 0.18, top + 0.62, -td * 0.18, 0.52, 1.3);
+    } else { // tower
+      stepRoof(0.58, 1.9, 0.4, 1.2);
+      mast(tw * 0.12, td * 0.08, top + 3.1, 5.5);
+      mast(-tw * 0.14, -td * 0.08, top + 3.1, 3.4);
+      addWaterTank(tParts, -tw * 0.3, top + 0.62, -td * 0.28, 0.5, 1.25);
+    }
+  } else {
+    // 商业塔身
+    if (a === 'glass' || a === 'super' || a === 'fin' || a === 'officeTower' || a === 'officeSlab') {
+      rib(ph + 3, top, a === 'officeSlab' ? 0.36 : 0.46);
+    }
+    if (a === 'super') {
+      stepRoof(0.72, 2.6, 0.46, 2.2);
+      tParts.push(cyl(0.14, 0.3, 2.6, 8, 0, top + 5.1 + 1.3, 0, TRIM.metal));
+      mast(0, 0, top + 7.7, 11.0);
+    } else if (a === 'twin') {
+      for (const [sx, sz] of [[1, -1], [-1, 1]]) {
+        tParts.push(box(tw * 0.36, 3.0, td * 0.36, sx * tw * 0.25, top + 1.5, sz * td * 0.22, TRIM.concreteLight));
+        tParts.push(box(tw * 0.36 + 0.2, 0.16, td * 0.36 + 0.2, sx * tw * 0.25, top + 3.06, sz * td * 0.22, TRIM.metalLight));
+        mast(sx * tw * 0.25, sz * td * 0.22, top + 3.15, 6.0, false);
+      }
+      tParts.push(box(tw * 0.52, 1.5, 0.7, 0, top + 0.75, 0, TRIM.metal));
+    } else if (a === 'spire') {
+      tParts.push(box(tw * 0.6, 1.8, td * 0.6, 0, top + 1.0, 0, TRIM.concreteLight));
+      tParts.push(box(tw * 0.6 + 0.2, 0.14, td * 0.6 + 0.2, 0, top + 1.95, 0, TRIM.metalLight));
+      tParts.push(cyl(0.18, 0.46, 3.6, 8, 0, top + 2.0 + 1.8, 0, TRIM.metal));
+      mast(0, 0, top + 5.6, 12.0);
+    } else if (a === 'slant') {
+      tParts.push(box(tw * 0.82, 2.0, td * 0.82, 0, top + 1.0, 0, TRIM.concreteLight));
+      tParts.push(box(tw * 0.62, 2.0, td * 0.62, -tw * 0.08, top + 2.0, 0, TRIM.metal));
+      tParts.push(box(tw * 0.42, 1.8, td * 0.42, -tw * 0.15, top + 4.0, 0, TRIM.metalLight));
+      mast(-tw * 0.15, 0, top + 4.9, 4.5);
+    } else if (a === 'step') {
+      stepRoof(0.66, 2.4, 0.4, 1.1);
+      mast(0, 0, top + 3.6, 4.5);
+    } else if (a === 'fin') {
+      stepRoof(0.74, 1.8, 0.46, 1.4);
+      mast(tw * 0.14, td * 0.1, top + 3.2, 5.0);
+      addRoofAC(tParts, rnd, tw * 0.5, td * 0.5, top, 1);
+    } else if (a === 'officeSlab') {
+      addRoofAC(tParts, rnd, tw * 0.8, td * 0.8, top, 2);
+      addWaterTank(tParts, tw * 0.24, top + 0.62, -td * 0.2, 0.52, 1.3);
+    } else if (a === 'hotel') {
+      mast(tw * 0.26, -td * 0.24, top, 4.2, false);
+      addRoofAC(tParts, rnd, tw * 0.6, td * 0.5, top, 2);
+      addWaterTank(tParts, -tw * 0.24, top + 0.62, -td * 0.18, 0.52, 1.3);
+    } else { // glass / officeTower
+      stepRoof(0.64, 2.2, 0.42, 1.3);
+      mast(0, 0, top + 3.5, 6.5);
+      addRoofAC(tParts, rnd, tw * 0.6, td * 0.6, top + 2.4, 1);
+    }
+  }
+
+  return {
+    type: kind, level, w: pw, d: pd, h: totalTop,
+    tiers: [
+      { w: pw, d: pd, h: ph, wallGeo: podWallGeo, ...ptex, trimGeo: mergeGeometries(pParts, false), roofGeo: null, roughness: 1.0, metalness: 1.0 },
+      { w: tw, d: td, h: totalTop, wallGeo: towerWallGeo, ...ttex, trimGeo: mergeGeometries(tParts, false), roofGeo: null, roughness: 1.0, metalness: 1.0 },
+    ],
+    sign,
+    roughness: 1.0, metalness: 1.0,
+  };
+}
+
 // 低密度住宅（2~3 层）：双坡小屋 / 带门廊 / 带车库 / 联排平顶 / 带附房院落 / 现代平顶
 const RES_SPEC = {
   1: [
@@ -865,24 +1046,25 @@ const RES_SPEC = {
     { a: 'garden',  w: 6.0, d: 5.8, f: 6 },
   ],
   3: [
-    { a: 'tower', w: 5.8, d: 5.8, f: 18 },
+    { a: 'tower', w: 5.8, d: 5.8, f: 18, pod: 2 },
     { a: 'slab',  w: 6.9, d: 4.9, f: 15 },
     { a: 'step',  w: 6.4, d: 6.2, f: 22 },
-    { a: 'twin',  w: 6.6, d: 5.8, f: 26 },
+    { a: 'twin',  w: 6.6, d: 5.8, f: 26, pod: 2 },
     { a: 'fin',   w: 5.8, d: 5.8, f: 18 },
-    { a: 'spire', w: 5.4, d: 5.4, f: 30 },
-    { a: 'tower', w: 6.1, d: 6.1, f: 22 },
+    { a: 'spire', w: 5.4, d: 5.4, f: 30, pod: 2 },
+    { a: 'tower', w: 6.1, d: 6.1, f: 22, pod: 3, inset: 0.8 },
     { a: 'slab',  w: 6.8, d: 4.7, f: 18 },
-    { a: 'step',  w: 6.2, d: 6.0, f: 15 },
+    { a: 'step',  w: 6.2, d: 6.0, f: 15, pod: 2 },
     { a: 'fin',   w: 6.0, d: 6.0, f: 12 },
     { a: 'twin',  w: 6.4, d: 6.2, f: 18 },
-    { a: 'spire', w: 5.6, d: 5.6, f: 26 },
+    { a: 'spire', w: 5.6, d: 5.6, f: 26, pod: 2 },
   ],
 };
 
 function makeResidential(level, idx) {
   const rnd = mulberry32(1000 + level * 100 + idx);
   const spec = RES_SPEC[level][idx % RES_SPEC[level].length];
+  if (spec.pod) return makePodiumTower(1, level, idx, spec, rnd);
   const { w, d, f: floors } = spec;
   const fh = 3.0;
   const h = floors * fh;
@@ -1122,36 +1304,37 @@ const COM_SPEC = {
   2: [
     { a: 'officeSlab', w: 6.6, d: 5.6, f: 7 },
     { a: 'mallMid',    w: 6.9, d: 6.2, f: 6 },
-    { a: 'hotel',      w: 6.0, d: 5.8, f: 9 },
-    { a: 'step',       w: 6.4, d: 6.0, f: 10 },
-    { a: 'officeTower', w: 5.9, d: 5.9, f: 12 },
+    { a: 'hotel',      w: 6.0, d: 5.8, f: 9, pod: 2 },
+    { a: 'step',       w: 6.4, d: 6.0, f: 10, pod: 2 },
+    { a: 'officeTower', w: 5.9, d: 5.9, f: 12, pod: 2 },
     { a: 'twin',       w: 6.6, d: 5.6, f: 8 },
-    { a: 'officeSlab', w: 6.8, d: 5.4, f: 12 },
+    { a: 'officeSlab', w: 6.8, d: 5.4, f: 12, pod: 2 },
     { a: 'mallMid',    w: 6.8, d: 6.0, f: 9 },
     { a: 'hotel',      w: 6.2, d: 6.0, f: 10 },
-    { a: 'step',       w: 6.3, d: 6.2, f: 8 },
+    { a: 'step',       w: 6.3, d: 6.2, f: 8, pod: 2 },
     { a: 'officeTower', w: 6.1, d: 6.1, f: 6 },
-    { a: 'twin',       w: 6.5, d: 5.8, f: 7 },
+    { a: 'twin',       w: 6.5, d: 5.8, f: 7, pod: 2 },
   ],
   3: [
-    { a: 'glass', w: 6.0, d: 6.0, f: 22 },
-    { a: 'super', w: 6.4, d: 6.4, f: 30 },
-    { a: 'twin',  w: 6.8, d: 6.0, f: 26 },
+    { a: 'glass', w: 6.0, d: 6.0, f: 22, pod: 2 },
+    { a: 'super', w: 6.4, d: 6.4, f: 30, pod: 2 },
+    { a: 'twin',  w: 6.8, d: 6.0, f: 26, pod: 2 },
     { a: 'slant', w: 6.0, d: 5.8, f: 18 },
-    { a: 'fin',   w: 6.2, d: 6.2, f: 15 },
-    { a: 'spire', w: 5.8, d: 5.8, f: 34 },
-    { a: 'glass', w: 6.2, d: 6.2, f: 26 },
-    { a: 'super', w: 6.2, d: 6.2, f: 22 },
-    { a: 'twin',  w: 6.6, d: 5.8, f: 30 },
+    { a: 'fin',   w: 6.2, d: 6.2, f: 15, pod: 2 },
+    { a: 'spire', w: 5.8, d: 5.8, f: 34, pod: 2 },
+    { a: 'glass', w: 6.2, d: 6.2, f: 26, pod: 2 },
+    { a: 'super', w: 6.2, d: 6.2, f: 22, pod: 3, inset: 0.85 },
+    { a: 'twin',  w: 6.6, d: 5.8, f: 30, pod: 2 },
     { a: 'slant', w: 6.2, d: 6.0, f: 22 },
     { a: 'fin',   w: 6.0, d: 6.0, f: 18 },
-    { a: 'spire', w: 5.6, d: 5.6, f: 30 },
+    { a: 'spire', w: 5.6, d: 5.6, f: 30, pod: 2 },
   ],
 };
 
 function makeCommercial(level, idx) {
   const rnd = mulberry32(2000 + level * 100 + idx);
   const spec = COM_SPEC[level][idx % COM_SPEC[level].length];
+  if (spec.pod) return makePodiumTower(2, level, idx, spec, rnd);
   const { w, d, f: floors } = spec;
   const fh = level === 1 ? 3.4 : 3.5;
   const h = floors * fh;
@@ -1312,10 +1495,13 @@ function makeCommercial(level, idx) {
       }
     }
   }
+  // 屋顶广告牌（中高密度商业楼）：背板 + 支架在 trim 里，霓虹发光面板在 view 里按 sign 定位
+  const sign = level >= 2 ? addBillboard(parts, rnd, w, d, h + (level === 3 ? 0.96 : 0.63), { sw: Math.min(w * 0.6, 4.2), sh: 1.3, z: d * 0.24 }) : null;
   return {
     type: 2, level, w, d, h, wallGeo, ...tex,
     trimGeo: mergeGeometries(parts, false),
     roofGeo: null,
+    sign,
     roughness: 1.0, metalness: 1.0,
   };
 }
@@ -1565,13 +1751,19 @@ function makeIndustrial(level, idx) {
 }
 
 // 生成套件：3 类 × 3 级 × 12 变体 = 108 种建筑（立面贴图按 层数/开间/样式 缓存共享）
+// 每个变体统一成 tiers[]：普通变体 1 层体块（裙楼+塔楼变体 2 层体块）
 export function createBuildingKit() {
   const variants = { 1: [[], [], []], 2: [[], [], []], 3: [[], [], []] };
+  const norm = (v) => {
+    if (v.tiers) return v;
+    const { wallGeo, trimGeo, roofGeo, ...rest } = v;
+    return { ...rest, tiers: [{ ...rest, wallGeo, trimGeo, roofGeo }] };
+  };
   for (let level = 1; level <= 3; level++) {
     for (let idx = 0; idx < BUILDING_VARIANTS; idx++) {
-      variants[1][level - 1].push(makeResidential(level, idx));
-      variants[2][level - 1].push(makeCommercial(level, idx));
-      variants[3][level - 1].push(makeIndustrial(level, idx));
+      variants[1][level - 1].push(norm(makeResidential(level, idx)));
+      variants[2][level - 1].push(norm(makeCommercial(level, idx)));
+      variants[3][level - 1].push(norm(makeIndustrial(level, idx)));
     }
   }
   return { variants };

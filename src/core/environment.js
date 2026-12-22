@@ -80,7 +80,8 @@ export function updateEnvironment(s, stIn) {
     const def = ROAD_INFO[t];
     const load = tr ? Math.min(tr[i] || 0, 2.2) : 0;
     const kind = def ? def.kind : 'street';
-    const nk = kind === 'highway' ? 300 : kind === 'elev' ? 120 : kind === 'bus' ? 140 : 150;
+    if (kind === 'tunnel') continue; // 隧道在地下：不产生地面噪音与尾气
+    const nk = kind === 'highway' ? 300 : kind === 'elev' ? 120 : kind === 'bus' ? 140 : kind === 'round' ? 95 : 150;
     noiSrc[i] += Math.min(620, 30 + load * nk);
     polSrc[i] += load * (kind === 'highway' ? 42 : 18);
   }

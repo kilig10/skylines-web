@@ -86,11 +86,37 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     edu: '🏫 教育', police: '🚓 治安', park: '🌳 公园', bus: '🚌 公交', garbage: '🗑️ 垃圾',
   };
   let curDvMode = 'none';
+  // 图层图例（v1.6）：选中数据图层时在顶部显示颜色说明
+  const dvLegend = $('dv-legend');
+  const DV_LEGEND = {
+    power: [['#ffcc38', '电网管线'], ['#40c868', '已通电建筑'], ['#ee3434', '未通电建筑 / 未接通路段'], ['#ffcc38', '电＝电厂']],
+    water: [['#40aaff', '供水管线'], ['#40c868', '已供水建筑'], ['#ee3434', '未供水建筑 / 未接通路段'], ['#40aaff', '水＝水厂']],
+    sewage: [['#d69648', '污水管线'], ['#40c868', '已接污水厂'], ['#ee3434', '未接污水厂 / 未接通路段'], ['#d69648', '污＝污水厂']],
+    traffic: [['#28d23c', '畅通'], ['#ffc828', '缓行'], ['#e63c28', '拥堵']],
+    land: [['#e1463e', '地价低'], ['#ffd23c', '中等'], ['#3cdc50', '地价高']],
+    poll: [['#32af37', '清洁'], ['#ff8a37', '轻度污染'], ['#b42828', '重污染']],
+    noise: [['#375fe1', '安静'], ['#b064c8', '一般'], ['#e84b3c', '嘈杂']],
+    fire: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    health: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    edu: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    police: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    park: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    bus: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    garbage: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+  };
+  function refreshLegend(mode) {
+    if (!dvLegend) return;
+    const items = DV_LEGEND[mode];
+    if (!items) { dvLegend.style.display = 'none'; return; }
+    dvLegend.innerHTML = (DV_LABEL[mode] || '') + items.map(([c, t]) => `<span class="lg"><i style="background:${c}"></i>${t}</span>`).join('');
+    dvLegend.style.display = 'flex';
+  }
   function refreshDvToggle() {
     if (!dvToggle) return;
     const open = !!dataviewEl && dataviewEl.classList.contains('open');
     dvToggle.textContent = open ? '✕ 收起' : (DV_LABEL[curDvMode] || '🗺 图层');
     dvToggle.classList.toggle('on', open || curDvMode !== 'none');
+    refreshLegend(curDvMode);
   }
   function setDvOpen(open) {
     if (!dataviewEl) return;

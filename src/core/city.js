@@ -2,6 +2,7 @@ import {
   N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, CAP_R, CAP_C, CAP_I, clamp,
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
+  isTunnelType, isRoundType,
 } from './config.js';
 import { updateTraffic } from './traffic.js';
 
@@ -99,24 +100,31 @@ export function buildRoad(s, x, z, type = 1) {
   const cur = s.roads[i];
   if (cur === type) return null;
   const elevNew = isElevType(type), elevCur = isElevType(cur);
+  const tunNew = isTunnelType(type), tunCur = isTunnelType(cur);
   if (elevNew) {
-    // 高架桥：可以跨河、跨河岸，但不能叠在地面道路/建筑/设施上（高架之间可升级）
-    if (cur && !elevCur) return '这里已有地面道路，高架桥不能重叠（可先拆除）';
+    // 高架桥：可以跨河、跨河岸，但不能叠在地面道路/隧道/建筑/设施上（高架之间可升级）
+    if (cur && !elevCur) return tunCur ? '这里已有隧道，高架桥不能重叠（可先拆除）' : '这里已有地面道路，高架桥不能重叠（可先拆除）';
     if (s.uGrid[i] >= 0) return '这里有设施，不能架高架桥';
     if (s.bGrid[i] >= 0) return '这里有建筑，不能架高架桥';
+  } else if (tunNew) {
+    // 隧道：可穿过河面、河岸（河底/水下隧道），不能与已有道路/建筑/设施重叠（隧道之间可升级）
+    if (cur && !tunCur) return '这里已有道路，隧道不能重叠（可先拆除）';
+    if (s.uGrid[i] >= 0) return '这里有设施，不能修隧道';
+    if (s.bGrid[i] >= 0) return '这里有建筑，不能修隧道';
   } else {
     if (elevCur) return '这里已是高架桥，不能直接改成地面道路（可先拆除）';
-    if (isBankCell(x, z)) return '河岸和河面上不能修路（改用高架桥可跨河）';
+    if (tunCur) return '这里已是隧道，不能直接改成地面道路（可先拆除）';
+    if (isBankCell(x, z)) return '河岸和河面上不能修路（改用高架桥或隧道可跨河）';
     if (s.uGrid[i] >= 0) return '这里有设施，请先用推土机拆除';
   }
-  // 同类道路之间直接改建只补差价（升级 / 降级）
+  // 同类道路之间直接改建只补差价（升级 / 降级）：地面↔地面、高架↔高架、隧道↔隧道
   let cost = ROAD_INFO[type].cost;
-  if (cur && elevCur === elevNew) cost = Math.max(0, cost - ROAD_INFO[cur].cost);
+  if (cur && elevCur === elevNew && tunCur === tunNew) cost = Math.max(0, cost - ROAD_INFO[cur].cost);
   if (s.money < cost) return '资金不足';
   s.money -= cost;
   s.roads[i] = type;
   if (!cur) s.roadCount++;
-  // 道路会移除该格的建筑与规划（高架桥不占地面，下面已有建筑时上面已拦截）
+  // 道路会移除该格的建筑与规划（高架/隧道不占地面时上面已拦截；隧道会清掉河岸上的规划）
   removeBuildingAt(s, i);
   if (s.zones[i]) { s.zones[i] = 0; s.dirtyZones = true; }
   s.dirtyRoads = true;
