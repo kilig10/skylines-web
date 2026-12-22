@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType } from '../core/config.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType } from '../core/config.js';
 import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
@@ -16,22 +16,28 @@ import { createUtilityKit } from './utilities.js';
 
 const HALF = WORLD / 2;
 const MAXCARS = 620;
-const MAXTREES = 2800; // v2.1：128 格地图 + 丘陵森林，树木上限从 1600 提到 2800
+const MAXTREES = 6500; // v2.2：500 格大地图（12 倍面积），树木上限 2800 → 6500
 const VARIANT_CAP = 3000;
+// v2.2：地图扩到 500×500=25 万格，实例容量不能再直接按 N*N 分配（每 1 万实例约 0.64MB 矩阵显存，25 万 × 多个网格会爆内存）；
+// 这里改为按「城市实际规模」封顶，syncRoads / syncZones 超出上限后停止渲染后续格子（性能与显存可控）。
+const CELL_CAP = Math.min(N * N, 36000);
+const WALK_CAP = CELL_CAP * 4;
+const ROUND_CAP = Math.min(N * N, 2400);
+const ZONE_CAP = Math.min(N * N, 36000);
 const MAX_LAMPS = 1600;
 const MAX_ZEBRA = 40000;
-const MAX_MARKS = N * N * 4;
+const MAX_MARKS = Math.min(N * N * 4, 150000);
 const MAX_PADS = 6000;
 const MAX_PLANTS = 64;
 const MAX_ICONS = 3000;
-const MAX_RAILS = N * N * 4;
+const MAX_RAILS = Math.min(N * N * 4, 150000);
 const MAX_PUD = 260;
 const MAX_STREET_TREE = 1400;
 const MAX_PARKED = 420;
 const MAX_BLINK = 800;
 const MAX_GLOW = 1400;
 const MAXBUS = 40;
-const MAX_ARROWS = N * N * 2;
+const MAX_ARROWS = Math.min(N * N * 2, 80000);
 const MAX_TUN_PORTAL = 400;
 const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
@@ -42,6 +48,10 @@ export function worldToCell(wx, wz) {
   const x = Math.floor((wx + HALF) / CELL);
   const z = Math.floor((wz + HALF) / CELL);
   return inBounds(x, z) ? [x, z] : null;
+}
+// 该格中心是否水面（查静态地貌缓存，25 万格全图循环时不用再逐格做椭圆判定）
+export function terrainWaterCell(x, z) {
+  return terrainMap().depth[z * N + x] > 0.02;
 }
 
 function hashRnd(seed, k) {
@@ -368,7 +378,7 @@ void main() {
   if (d >= 0.99999 || mask < 0.02) { gl_FragColor = vec4(base.rgb, 1.0); return; }
   vec3 P = viewPos(vUv, d);
   float dist = -P.z;
-  if (dist > 1500.0) { gl_FragColor = vec4(base.rgb, 1.0); return; }
+  if (dist > 4200.0) { gl_FragColor = vec4(base.rgb, 1.0); return; }
   vec3 N = normalize(cross(dFdx(P), dFdy(P)));
   vec3 V = normalize(P);
   if (dot(N, V) > 0.0) N = -N;
@@ -398,7 +408,7 @@ void main() {
     vec2 e = smoothstep(vec2(0.02), vec2(0.09), hitUv) * (vec2(1.0) - smoothstep(vec2(0.91), vec2(0.98), hitUv));
     float edge = e.x * e.y;
     vec3 hitCol = texture2D(tDiffuse, hitUv).rgb;
-    float fadeDist = 1.0 - smoothstep(950.0, 1500.0, dist);
+    float fadeDist = 1.0 - smoothstep(2600.0, 4200.0, dist);
     float w = clamp(mask * uStrength * (fres * 1.55 + 0.1), 0.0, 0.9) * edge * fadeDist;
     outc = mix(base.rgb, hitCol, w);
   }
@@ -422,7 +432,7 @@ export function createView(container) {
 
   // 天空穹顶
   const skyMat = makeSkyMaterial();
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(2800, 32, 16), skyMat);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(9000, 32, 16), skyMat); // v2.2：天空穹顶半径放大并每帧跟随相机
   sky.frustumCulled = false;
   scene.add(sky);
 
@@ -444,7 +454,7 @@ export function createView(container) {
     pmrem.dispose();
   }
 
-  const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 1, 6000);
+  const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 1, 22000); // v2.2：地图 4000 单位宽，远裁剪面 6000 → 22000
   camera.position.set(70, 300, 500);
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -452,7 +462,7 @@ export function createView(container) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.09;
   controls.minDistance = 22;
-  controls.maxDistance = 1500; // v2.1：地图扩大到 1024 单位，允许拉远俯瞰全城与山湖
+  controls.maxDistance = 5600; // v2.2：4000 单位宽的大地图，允许拉远到能看到整张地图与远山
   controls.minPolarAngle = 0.1;
   controls.maxPolarAngle = 1.42;
   controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
@@ -484,7 +494,7 @@ export function createView(container) {
 
   // ---------------- 水面 + 地面 ----------------
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x33638c, roughness: 0.15, metalness: 0.05 });
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), waterMat);
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), waterMat);
   water.rotation.x = -Math.PI / 2;
   water.position.y = -0.85;
   scene.add(water);
@@ -494,7 +504,7 @@ export function createView(container) {
   grassTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   // 地面按自然地貌起伏（v2.1）：河床 / 湖盆下挖 RIVER.depth，丘陵按 hillHeight 隆起；
   // 顶点色区分草地（含明暗斑块）/ 河湖岸沙土 / 水下淤泥 / 丘陵（低坡深绿 → 高处岩石灰褐）
-  const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, 288, 288);
+  const groundGeo = new THREE.PlaneGeometry(WORLD, WORLD, N, N); // v2.2：每个网格一格，500×500 顶点精确贴合湖盆 / 山脊
   groundGeo.rotateX(-Math.PI / 2);
   {
     const gp = groundGeo.attributes.position;
@@ -552,7 +562,8 @@ export function createView(container) {
   snowGround.renderOrder = 1;
   scene.add(snowGround);
   // 积雪遮罩（alphaMap）：道路与河道透空（路面扫过雪、河面不结白盖），其余草地/空地覆盖
-  const SM_S = 4, SM_PX = N * SM_S;
+  // v2.2：500 格地图，每格 2px（1000×1000 画布）；水域部分一次性预渲染成底图，之后每次修路只需重画道路镂空
+  const SM_S = 2, SM_PX = N * SM_S;
   const snowMaskCv = document.createElement('canvas');
   snowMaskCv.width = snowMaskCv.height = SM_PX;
   const snowMaskCtx = snowMaskCv.getContext('2d');
@@ -561,6 +572,17 @@ export function createView(container) {
   snowMaskTex.minFilter = THREE.LinearFilter;
   snowMaskTex.generateMipmaps = false;
   snowMat.alphaMap = snowMaskTex;
+  const snowWaterCv = document.createElement('canvas');
+  snowWaterCv.width = snowWaterCv.height = SM_PX;
+  {
+    const wctx = snowWaterCv.getContext('2d');
+    wctx.fillStyle = '#000000';
+    for (let z = 0; z < N; z++) {
+      for (let x = 0; x < N; x++) {
+        if (terrainWaterCell(x, z)) wctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道与湖泊都不积雪
+      }
+    }
+  }
   let snowMaskKey = -1;
   function updateSnowMask(s) {
     let key = 0;
@@ -570,18 +592,15 @@ export function createView(container) {
     const ctx = snowMaskCtx;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, SM_PX, SM_PX);
-    ctx.fillStyle = '#000000';
+    ctx.drawImage(snowWaterCv, 0, 0);
+    // 有道路的格子极少：只对非零道路画黑色镂空（隧道在地下不镂空）
     for (let z = 0; z < N; z++) {
-      const wz = (z - (N - 1) / 2) * CELL;
       for (let x = 0; x < N; x++) {
-        const i = z * N + x;
-        if (s.roads[i] > 0) {
-          // 隧道在地下：地面积雪照常覆盖；环岛只镂空圆环范围（正方形格照旧）
-          if (!isTunnelType(s.roads[i])) ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2);
-          continue;
+        const t = s.roads[z * N + x];
+        if (t > 0 && !isTunnelType(t)) {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2);
         }
-        const wx = (x - (N - 1) / 2) * CELL;
-        if (waterDepth(wx, wz) > 0.02) ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道与湖泊都不积雪
       }
     }
     snowMaskTex.needsUpdate = true;
@@ -645,7 +664,7 @@ export function createView(container) {
   const asphaltTex = makeAsphaltTexture();
   const asphaltMat = new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92, metalness: 0.0 });
   const asphaltSsr = injectSsrMask(asphaltMat, 0);
-  const roadMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, 0.3, CELL), asphaltMat, N * N);
+  const roadMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, 0.3, CELL), asphaltMat, CELL_CAP);
   roadMesh.receiveShadow = true;
   roadMesh.frustumCulled = false;
   scene.add(roadMesh);
@@ -656,7 +675,7 @@ export function createView(container) {
   const walkMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     walkMat,
-    N * N * 4
+    WALK_CAP
   );
   walkMesh.receiveShadow = true;
   walkMesh.castShadow = true;
@@ -692,7 +711,7 @@ export function createView(container) {
   const deckMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 0.55, 1),
     deckMat,
-    N * N
+    CELL_CAP
   );
   deckMesh.castShadow = true; deckMesh.receiveShadow = true; deckMesh.frustumCulled = false; deckMesh.count = 0;
   scene.add(deckMesh);
@@ -706,7 +725,7 @@ export function createView(container) {
   const pierMesh = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xbab7ae, roughness: 0.9, metalness: 0.0 }),
-    N * N * 2
+    CELL_CAP * 2
   );
   pierMesh.castShadow = true; pierMesh.receiveShadow = true; pierMesh.frustumCulled = false; pierMesh.count = 0;
   scene.add(pierMesh);
@@ -715,25 +734,25 @@ export function createView(container) {
   const roundRingMesh = new THREE.InstancedMesh(
     new THREE.RingGeometry(2.32, 4.02, 30).rotateX(-Math.PI / 2),
     new THREE.MeshStandardMaterial({ map: asphaltTex, color: 0xc4c8ce, roughness: 0.9, metalness: 0.0 }),
-    N * N
+    ROUND_CAP
   );
   roundRingMesh.receiveShadow = true; roundRingMesh.frustumCulled = false; roundRingMesh.count = 0; scene.add(roundRingMesh);
   const roundCurbMesh = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(2.32, 2.44, 0.5, 28),
     new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd9d6cc, roughness: 0.9, metalness: 0.0 }),
-    N * N
+    ROUND_CAP
   );
   roundCurbMesh.castShadow = true; roundCurbMesh.receiveShadow = true; roundCurbMesh.frustumCulled = false; roundCurbMesh.count = 0; scene.add(roundCurbMesh);
   const roundGrassMesh = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(2.12, 2.12, 0.14, 28),
     new THREE.MeshStandardMaterial({ color: 0x4f7a43, roughness: 0.95, metalness: 0.0 }),
-    N * N
+    ROUND_CAP
   );
   roundGrassMesh.receiveShadow = true; roundGrassMesh.frustumCulled = false; roundGrassMesh.count = 0; scene.add(roundGrassMesh);
   const roundBushMesh = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(1.0, 1).scale(1, 0.85, 1),
     new THREE.MeshStandardMaterial({ color: 0x3c6b39, roughness: 0.9, metalness: 0.0, flatShading: true }),
-    N * N
+    ROUND_CAP
   );
   roundBushMesh.castShadow = true; roundBushMesh.frustumCulled = false; roundBushMesh.count = 0; scene.add(roundBushMesh);
 
@@ -890,7 +909,7 @@ export function createView(container) {
     const m = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(CELL * 0.94, CELL * 0.94).rotateX(-Math.PI / 2),
       new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, depthWrite: false }),
-      N * N
+      ZONE_CAP
     );
     m.frustumCulled = false;
     m.renderOrder = 1;
@@ -1484,7 +1503,12 @@ export function createView(container) {
   draftMesh.frustumCulled = false; draftMesh.count = 0; draftMesh.renderOrder = 5; scene.add(draftMesh);
 
   // ---------------- 数据视图叠加层（离屏 canvas 4× 分辨率 → 覆盖在地面上的热力色块 / 管网图） ----------------
-  const DV_S = 4; // 每格 4px（384×384），方便画管网走线、节点与建筑边框
+  const DV_S = 3; // v2.2：每格 3px（500 格 → 1500×1500 画布），方便画管网走线、节点与建筑边框
+  // 热力图层改为在 500×500 的 ImageData 上逐像素填色再一次放大绘制（25 万格 × 每 0.4 秒，逐格 fillRect 会卡）
+  const dvCellCv = document.createElement('canvas'); dvCellCv.width = N; dvCellCv.height = N;
+  const dvCellCtx = dvCellCv.getContext('2d');
+  const dvCellImg = dvCellCtx.createImageData(N, N);
+  const dvPx = dvCellImg.data;
   const dvCanvas = document.createElement('canvas'); dvCanvas.width = N * DV_S; dvCanvas.height = N * DV_S;
   const dvCtx = dvCanvas.getContext('2d');
   const dvTex = new THREE.CanvasTexture(dvCanvas);
@@ -1595,11 +1619,14 @@ export function createView(container) {
       return;
     }
 
-    // ---------- 其余热力图层：每格一个 4×4 色块 ----------
+    // ---------- 其余热力图层（v2.2）：逐格写入 500×500 ImageData，再整体放大 3 倍贴到覆盖层画布（25 万格不再逐格 fillRect） ----------
     const covKey = { fire: 'covFire', health: 'covHealth', edu: 'covEdu', police: 'covPolice', park: 'covPark', bus: 'covBus', garbage: 'garbage' };
+    const PX = dvPx;
+    PX.fill(0);
     for (let z = 0; z < N; z++) {
+      const row = z * N;
       for (let x = 0; x < N; x++) {
-        const i = idx(x, z);
+        const i = row + x;
         let r = 0, g = 0, b = 0, a = 0;
         if (mode === 'traffic') {
           if (s.roads[i]) {
@@ -1639,12 +1666,15 @@ export function createView(container) {
           } else if (s.zones[i]) { r = 120; g = 130; b = 150; a = 80; }
         }
         if (a > 0) {
-          c.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${(a / 255).toFixed(3)})`;
-          c.fillRect(x * S, z * S, S, S);
+          const p = i * 4;
+          PX[p] = r | 0; PX[p + 1] = g | 0; PX[p + 2] = b | 0; PX[p + 3] = a;
         }
       }
     }
-    // v1.8：公交图层叠加线路走线（线路色）与站点（白圈 + 线路色圆心），草稿线路用浅蓝色
+    dvCellCtx.putImageData(dvCellImg, 0, 0);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(dvCellCv, 0, 0, W, W);
+    c.imageSmoothingEnabled = true;    // v1.8：公交图层叠加线路走线（线路色）与站点（白圈 + 线路色圆心），草稿线路用浅蓝色
     if (mode === 'bus') {
       c.lineCap = 'round';
       for (const rd of routeDraw) {
@@ -1803,6 +1833,8 @@ export function createView(container) {
         const i = idx(x, z);
         const t = R[i];
         if (!t) continue;
+        // v2.2：实例容量封顶——地面道路超出上限后不再写入实例（高架 / 隧道 / 环岛走各自的封顶）
+        if (!isElevType(t) && !isTunnelType(t) && !isRoundType(t) && (nRoad >= CELL_CAP || wn + 6 > WALK_CAP || mn + 30 > MAX_MARKS || yn + 8 > MAX_MARKS || an + 5 > MAX_ARROWS)) continue;
         carCells.push(i);
         if (isElevType(t)) { elevCells.push([x, z]); continue; }
         if (isTunnelType(t)) { tunCells.push([x, z]); continue; }
@@ -2044,6 +2076,7 @@ export function createView(container) {
 
     // ---- 环岛 ----
     for (const [x, z] of roundCells) {
+      if (rdn >= ROUND_CAP) break; // v2.2：实例容量封顶
       const [wx, wz] = cellToWorld(x, z);
       dummy.rotation.set(0, 0, 0);
       dummy.position.set(wx, 0.31, wz); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
@@ -2071,6 +2104,7 @@ export function createView(container) {
 
     // ---- 隧道洞门：每个朝向「相邻道路」的边界放一个洞门（开口朝外，棚洞向隧道内侧延伸遮住地下段） ----
     for (const [x, z] of tunCells) {
+      if (tpn >= MAX_TUN_PORTAL) break; // v2.2：实例容量封顶
       const [wx, wz] = cellToWorld(x, z);
       let anyPortal = false, hasRoadNb = false;
       for (const [dx, dz] of DIRS4) {
@@ -2110,6 +2144,7 @@ export function createView(container) {
     const xAxisQ = new THREE.Vector3(1, 0, 0);
     const pitchQ = new THREE.Quaternion();
     for (const [x, z] of elevCells) {
+      if (dn >= CELL_CAP || pn + 2 > CELL_CAP * 2) break; // v2.2：实例容量封顶
       const [wx, wz] = cellToWorld(x, z);
       const w = isElev(x - 1, z), e = isElev(x + 1, z), up = isElev(x, z - 1), dn2 = isElev(x, z + 1);
       const straightEW = (w || e) && !(up || dn2);
@@ -2289,6 +2324,7 @@ export function createView(container) {
         dummy.position.set(wx, 0.05 + t * 0.01, wz);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
+        if (counts[t] >= ZONE_CAP) continue; // v2.2：规划色块实例封顶
         const k = counts[t]++;
         zoneMeshes[t].setMatrixAt(k, dummy.matrix);
         zoneMeshes[t].setColorAt(k, tmpColor.copy(zoneBase[t]).multiplyScalar(0.8 + dens * 0.2));
@@ -2515,42 +2551,45 @@ export function createView(container) {
     dummy.rotation.set(0, 0, 0);
     treeSeeds.length = 0; pineSeeds.length = 0;
     let nT = 0, nP = 0;
-    for (let z = 0; z < N && nT + nP < MAXTREES; z++) {
-      for (let x = 0; x < N && nT + nP < MAXTREES; x++) {
-        const i = idx(x, z);
-        if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
-        const [wx, wz] = cellToWorld(x, z);
-        // v2.1：丘陵上树木更密（形成山林），平地保持稀疏散树
-        const onHill = hillHeight(wx, wz) > 0.8;
-        const rPick = hashRnd(i, 777);
-        if (rPick > (onHill ? 0.24 : 0.06)) continue;
-        const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
-        if (waterDepth(wx + ox, wz + oz) > 0.0) continue; // 河岸、湖岸和水中不长树
-        const sc = 0.72 + hashRnd(i, 780) * 0.7;
-        dummy.position.set(wx + ox, terrainY(wx + ox, wz + oz), wz + oz);
-        dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
-        dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
-        dummy.updateMatrix();
-        const isPine = hashRnd(i, 783) < 0.38;
-        const hSeed = hashRnd(i, 784);
-        const tint = TREE_TINTS[Math.floor(hSeed * TREE_TINTS.length) % TREE_TINTS.length];
-        if (isPine) {
-          pineMesh.setMatrixAt(nP, dummy.matrix);
-          const pm = seasonMul('pine', curSeasonKey, hSeed);
-          tmpColor.setHex(tint).lerp(WHITE_COL, 0.35);
-          tmpColor.r *= pm[0]; tmpColor.g *= pm[1]; tmpColor.b *= pm[2];
-          pineMesh.setColorAt(nP, tmpColor);
-          pineSeeds[nP] = hSeed;
-          nP++;
-        } else {
-          treeMesh.setMatrixAt(nT, dummy.matrix);
-          const lm = seasonMul('leaf', curSeasonKey, hSeed);
-          tmpColor.setHex(tint);
-          tmpColor.r *= lm[0]; tmpColor.g *= lm[1]; tmpColor.b *= lm[2];
-          treeMesh.setColorAt(nT, tmpColor);
-          treeSeeds[nT] = hSeed;
-          nT++;
-        }
+    // v2.2：500×500 大地图，树木改为「全图均匀抽样」放置：步长 100003 为素数且与 250000 互素，
+    // (k * STRIDE) % N² 恰好遍历全部格子一次 —— 树木均匀散布在整张 4000 单位的地图上，而不是挤在最北边几行。
+    const TOT = N * N, STRIDE = 100003;
+    const TM = terrainMap();
+    for (let k = 0; k < TOT && nT + nP < MAXTREES; k++) {
+      const i = (k * STRIDE) % TOT;
+      if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
+      if (TM.depth[i] > 0.0) continue; // 河岸、湖岸和水中不长树
+      const x = i % N, z = (i / N) | 0;
+      const [wx, wz] = cellToWorld(x, z);
+      // v2.1：丘陵上树木更密（形成山林），平地保持稀疏散树
+      const onHill = TM.hill[i] > 0.8;
+      const rPick = hashRnd(i, 777);
+      if (rPick > (onHill ? 0.24 : 0.06)) continue;
+      const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
+      const sc = 0.72 + hashRnd(i, 780) * 0.7;
+      dummy.position.set(wx + ox, terrainY(wx + ox, wz + oz), wz + oz);
+      dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
+      dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
+      dummy.updateMatrix();
+      const isPine = hashRnd(i, 783) < 0.38;
+      const hSeed = hashRnd(i, 784);
+      const tint = TREE_TINTS[Math.floor(hSeed * TREE_TINTS.length) % TREE_TINTS.length];
+      if (isPine) {
+        pineMesh.setMatrixAt(nP, dummy.matrix);
+        const pm = seasonMul('pine', curSeasonKey, hSeed);
+        tmpColor.setHex(tint).lerp(WHITE_COL, 0.35);
+        tmpColor.r *= pm[0]; tmpColor.g *= pm[1]; tmpColor.b *= pm[2];
+        pineMesh.setColorAt(nP, tmpColor);
+        pineSeeds[nP] = hSeed;
+        nP++;
+      } else {
+        treeMesh.setMatrixAt(nT, dummy.matrix);
+        const lm = seasonMul('leaf', curSeasonKey, hSeed);
+        tmpColor.setHex(tint);
+        tmpColor.r *= lm[0]; tmpColor.g *= lm[1]; tmpColor.b *= lm[2];
+        treeMesh.setColorAt(nT, tmpColor);
+        treeSeeds[nT] = hSeed;
+        nT++;
       }
     }
     treeSeeds.length = nT; pineSeeds.length = nP;
@@ -2599,7 +2638,7 @@ export function createView(container) {
   const pStamp = new Int32Array(N2P);
   const pDone = new Int32Array(N2P);
   let pCur = 0;
-  const HEAP_CAP = N2P * 6;
+  const HEAP_CAP = Math.min(N2P * 6, 600000); // v2.2：25 万格地图上限封顶，避免 A* 堆预分配 ~24MB
   const heapI = new Int32Array(HEAP_CAP);
   const heapF = new Float32Array(HEAP_CAP);
   let heapN = 0;
@@ -3589,6 +3628,13 @@ export function createView(container) {
   const WINTER_SUN = new THREE.Color(0xdbe7f4);
 
   function updateEnv(s, dt) {
+    // v2.2：近裁剪面随镜头距离自适应——拉远时抬高 near，深度缓冲精度提升几十倍，
+    // 否则 4000 单位宽的大地图在远景俯瞰时，地面与水面（y=-0.85）会在深度上打架出现一条条横向条纹
+    {
+      const camD = camera.position.distanceTo(controls.target);
+      const wantNear = clamp(camD * 0.035, 1, 220);
+      if (Math.abs(wantNear - camera.near) > wantNear * 0.08) { camera.near = wantNear; camera.updateProjectionMatrix(); }
+    }
     const CYCLE_DAYS = 120;
     const frac = ((((s.day + (s._dayAcc || 0)) / CYCLE_DAYS) + 0.375) % 1 + 1) % 1;
     const hour = frac * 24;
@@ -3681,8 +3727,9 @@ export function createView(container) {
     // 雾距随镜头拉远同步推远：整体俯瞰（v2.1 大地图）时不会把湖泊山丘洗成一片白雾
     const fogCamD = camera.position.distanceTo(controls.target);
     const fogZoom = Math.max(0, fogCamD - 520);
-    scene.fog.near = 820 + fogZoom * 0.55 - 520 * rainF;
-    scene.fog.far = 2500 + fogZoom * 1.7 - 1350 * rainF;
+    scene.fog.near = 820 + fogZoom * 0.78 - 520 * rainF;
+    scene.fog.far = 2500 + fogZoom * 2.4 - 1350 * rainF;
+    sky.position.copy(camera.position); // v2.2：天空穹顶跟随相机，拉远后地平线仍然正确
     renderer.toneMappingExposure = 1.04 - 0.12 * rainF;
 
     // 雨天：湿润路面（粗糙度降低、颜色压暗、带一点镜面反射）+ 雨丝粒子

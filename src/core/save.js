@@ -1,4 +1,4 @@
-import { N, isBankCell, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS } from './config.js';
+import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats } from './city.js';
 import { updateTraffic } from './traffic.js';
 
@@ -6,12 +6,44 @@ const KEY = 'skylines-web-autosave-v1';
 export const SLOTS = 5;
 const slotKey = (n) => `skylines-web-slot-${n}`;
 
+// ---- v2.2 存档压缩：roads / zones 每张 25 万格的数组按「值 + 连续个数(≤255)」做游程编码再转 base64 ----
+// 空地图的 zones 从 50 万字符压到 ~2.6KB，城市存档一般也只有几 KB~几十 KB，localStorage 5MB 配额足够放下自动存档 + 5 个手动槽。
+export function rleEnc(arr) {
+  let bin = '';
+  const n = arr.length;
+  let i = 0;
+  const buf = [];
+  while (i < n) {
+    const v = arr[i];
+    let c = 1;
+    while (i + c < n && arr[i + c] === v && c < 255) c++;
+    buf.push(v & 255, c);
+    i += c;
+  }
+  // 分块拼接，避免超长参数栈溢出
+  const CH = 0x8000;
+  for (let k = 0; k < buf.length; k += CH) bin += String.fromCharCode.apply(null, buf.slice(k, k + CH));
+  return 'r1:' + btoa(bin);
+}
+export function rleDec(str) {
+  if (typeof str !== 'string' || str.slice(0, 3) !== 'r1:') return null;
+  const bin = atob(str.slice(3));
+  const out = new Uint8Array(N * N);
+  let p = 0;
+  for (let k = 0; k + 1 < bin.length; k += 2) {
+    const v = bin.charCodeAt(k), c = bin.charCodeAt(k + 1);
+    for (let j = 0; j < c && p < out.length; j++) out[p++] = v;
+  }
+  return out.subarray(0, p);
+}
+
 export function serialize(s) {
   return {
     v: 1,
-    size: N, // v2.1：写明地图尺寸，读取时按尺寸自动迁移旧存档（96 → 128）
-    roads: Array.from(s.roads),
-    zones: Array.from(s.zones),
+    size: N, // v2.2：写明地图尺寸，读取时按尺寸自动迁移旧存档（96 / 144 → 500）
+    enc: 'rle',
+    roads: rleEnc(s.roads),
+    zones: rleEnc(s.zones),
     buildings: s.buildings.map((b) => ({ ...b })),
     plants: (s.plants || []).map((p) => ({ x: p.x, z: p.z, spec: p.spec })),
     taxes: { ...s.taxes },
@@ -72,9 +104,10 @@ export function applyData(s, data) {
   // ---- v2.1 旧存档迁移：96×96 地图 → 128×128 地图 ----
   // 旧地图居中嵌入新地图（两侧各多出 16 格）；由于世界坐标以地图中心为原点，旧的道路 / 建筑 / 设施 / 河流位置
   // 在迁移后分毫不差（x' = x + 16, z' = z + 16），新增的湖泊和山丘全部在旧地图范围之外，不会冲突。
-  let roadsRaw = Array.isArray(data.roads) ? data.roads : null;
-  let zonesRaw = Array.isArray(data.zones) ? data.zones : [];
-  if (!roadsRaw) throw new Error('道路数据损坏');
+  let roadsRaw = typeof data.roads === 'string' ? rleDec(data.roads) : Array.isArray(data.roads) ? data.roads : null;
+  let zonesRaw = typeof data.zones === 'string' ? rleDec(data.zones) : Array.isArray(data.zones) ? data.zones : [];
+  if (!roadsRaw || !roadsRaw.length) throw new Error('道路数据损坏');
+  if (!zonesRaw || !zonesRaw.length) zonesRaw = [];
   let off = 0, oldN = N;
   if (roadsRaw.length !== total) {
     oldN = Math.round(Math.sqrt(roadsRaw.length));
@@ -102,12 +135,14 @@ export function applyData(s, data) {
     c: clamp(Number.isFinite(t.c) ? t.c : ECO.baseTax, 0, ECO.maxTax),
     i: clamp(Number.isFinite(t.i) ? t.i : ECO.baseTax, 0, ECO.maxTax),
   };
-  // 河岸 / 河面上不能有普通道路、规划、建筑、设施（旧存档可能落在新增的河道上）：清掉
+  // 河岸 / 河湖面 / 山坡上不能有普通道路、规划、建筑、设施（旧存档可能落在新增水域或山体上）：清掉
+  // v2.2：25 万格逐格做椭圆判定太慢，直接查静态地貌缓存（水深 / 山高）
+  const TM = terrainMap();
   for (let z = 0; z < N; z++) {
     for (let x = 0; x < N; x++) {
-      if (!isBankCell(x, z)) continue;
       const i = z * N + x;
-      if (s.roads[i] && !isElevType(s.roads[i]) && !isTunnelType(s.roads[i])) s.roads[i] = 0; // 高架桥与隧道允许跨河
+      if (TM.depth[i] <= 0.02 && TM.hill[i] <= 0.6) continue;
+      if (s.roads[i] && !isElevType(s.roads[i]) && !isTunnelType(s.roads[i])) s.roads[i] = 0; // 高架桥与隧道允许跨河 / 穿山
       s.zones[i] = 0;
     }
   }

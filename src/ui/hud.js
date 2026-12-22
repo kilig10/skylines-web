@@ -473,7 +473,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     const hh = Math.floor(hr) % 24;
     const phase = hr >= 6 && hr < 18.5 ? '☀' : '🌙';
     dateEl.textContent = `${d.year}年${d.month}月${d.day}日 · ${sn} · ${phase}${p2(hh)}时`;
-    dateEl.title = `游戏时间：1 天 ≈ 1.5 秒（1 个月约 45 秒）· 当前时段约 ${p2(hh)}:${p2(Math.floor((hr % 1) * 6) * 10)}`;
+    dateEl.title = `游戏时间：1 天 ≈ 60 秒（1x 速度下白天 30 秒、夜晚 30 秒；可切换 2x~12x 加速）· 当前时段约 ${p2(hh)}:${p2(Math.floor((hr % 1) * 6) * 10)}`;
     const net = s.budget ? s.budget.net : ((s.income || 0) - (s.expense || 0));
     budgetEl.textContent = (net >= 0 ? '+' : '-') + '¥' + fmt(Math.abs(net));
     budgetEl.classList.toggle('pos', net >= 0);

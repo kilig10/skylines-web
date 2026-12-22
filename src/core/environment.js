@@ -1,7 +1,7 @@
 // 环境模拟（v1.2）：工业 / 电厂 / 焚烧厂 / 污水厂 / 车流产生「污染」与「噪音」，
 // 沿网格扩散后与临河、公园、市政覆盖共同决定每个格子的「地价」。
 // 结果写进 state.poll / state.noise / state.land（0..100 的 Uint8Array）与 state.env（全城平均）。
-import { N, CELL, WORLD, idx, clamp, waterDepth, ZONE_C, ZONE_I, ROAD_INFO, PLANT_SPECS } from './config.js';
+import { N, CELL, WORLD, idx, clamp, terrainMap, ZONE_C, ZONE_I, ROAD_INFO, PLANT_SPECS } from './config.js';
 import { computeStats } from './city.js';
 
 const N2 = N * N;
@@ -113,6 +113,7 @@ export function updateEnvironment(s, stIn) {
 
   // 5) 逐格写结果：地价 = 45 + 临河 + 公园 + 市政覆盖 − 污染×0.3 − 噪音×0.12
   const net = s._net;
+  const TM = terrainMap(); // v2.2：25 万格直接查水深缓存，不再逐格遍历 50 多处湖山
   let lSum = 0, pSum = 0, nSum = 0, cN = 0;
   for (let z = 0; z < N; z++) {
     for (let x = 0; x < N; x++) {
@@ -121,8 +122,7 @@ export function updateEnvironment(s, stIn) {
       const noi = clamp(noiF[i], 0, 100);
       s.poll[i] = Math.round(poll);
       s.noise[i] = Math.round(noi);
-      const wx = (x + 0.5) * CELL - HALF, wz = (z + 0.5) * CELL - HALF;
-      const rd = waterDepth(wx, wz); // 临河 / 临湖（v2.1 湖泊同样抬升地价）
+      const rd = TM.depth[i]; // 临河 / 临湖（v2.1 湖泊同样抬升地价）
       let lv = 45 + Math.min(1, rd * 2.2) * 12 + parkB[i];
       for (let k = 0; k < COV_KEYS.length; k++) {
         const arr = net && net[COV_KEYS[k]];
