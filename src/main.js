@@ -10,6 +10,7 @@ import { questState } from './core/quests.js';
 import { activeEvents } from './core/events.js';
 import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
+import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
 
 let state = createState();
 let tool = 'none';
@@ -26,7 +27,8 @@ let mutedPref = readPref('skylines-mute', '0') === '1';
 audio.setMuted(mutedPref);
 let qualityPref = 'auto';
 let fpsCap = Number(readPref('skylines-fpscap', '0')) || 0;
-const coarsePointer = () => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+const coarsePointer = () => isMobileUI() || isCoarsePointer();
+const touchPanUI = () => isMobileUI() || isCoarsePointer();
 
 // 把所有「当前城市」视图重新同步（读档 / 导入 / 撤销 / 新游戏后调用）
 function resyncAll() {
@@ -102,6 +104,49 @@ hud = createHud({
   },
 });
 
+// ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
+function refreshUiSeg() {
+  const cur = uiPref();
+  for (const b of document.querySelectorAll('#ui-seg button')) b.classList.toggle('active', b.dataset.ui === cur);
+  const note = document.getElementById('ui-mode-note');
+  if (note) {
+    const eff = isMobileUI() ? '手机界面' : 'PC 界面';
+    const head = cur === 'auto' ? `当前：自动 → 正在使用${eff}` : (cur === 'pc' ? '当前：💻 PC 界面（强制）' : '当前：📱 手机界面（强制）');
+    note.textContent = head + '。手机界面：底部大按钮工具坞 + 右侧浮动按钮，面板从底部弹出；触屏单指拖动平移、双指缩放旋转，选中工具后单指拖动建造，再点一次当前工具可取消。';
+  }
+}
+function measureDock() {
+  const tb = document.getElementById('toolbar');
+  if (tb) document.documentElement.style.setProperty('--dock-h', tb.offsetHeight + 'px');
+}
+function syncUiRuntime() {
+  refreshUiSeg();
+  if (view) view.controls.touches.ONE = (tool === 'none' && touchPanUI()) ? THREE.TOUCH.PAN : null;
+  measureDock();
+  if (hud) hud.update(state, tool);
+}
+loadUiPref();
+applyUiMode();
+onUiModeChange(() => {
+  if (hud) { hud.closeSheets(); hud.hideMenu(); }
+  syncUiRuntime();
+});
+for (const b of document.querySelectorAll('#ui-seg button')) {
+  b.addEventListener('click', () => {
+    setUiPref(b.dataset.ui);   // 记住选择 + 立即应用（触发 onUiModeChange 做运行时同步）
+    b.blur();
+    const m = b.dataset.ui === 'auto' ? `自动（当前：${isMobileUI() ? '手机界面' : 'PC 界面'}）` : (b.dataset.ui === 'pc' ? 'PC 界面' : '手机界面');
+    hud.toast(`界面模式已切换：${m}`, 1800);
+  });
+}
+// 手机界面：点击左上城市概况卡片 → 展开 / 收起详情（等级 / 就业 / 收支 / 水电污水 / 交通 / 日期）
+document.getElementById('topbar')?.addEventListener('click', (e) => {
+  if (!isMobileUI()) return;
+  if (e.target.closest('button')) return;
+  e.currentTarget.classList.toggle('expanded');
+  hud.update(state, tool); // 立即重排任务条位置（不等下一帧 HUD 刷新）
+});
+
 // ---------- 镜头定位（Home 回城 / 调试用；小地图已移除） ----------
 function centerCameraAt(wx, wz) {
   const c = view.camera, t = view.controls.target;
@@ -126,6 +171,8 @@ function homeCamera() {
   hud.toast('镜头已回到城市中心', 1200);
 }
 document.getElementById('btn-home')?.addEventListener('click', (e) => { hud.hideMenu(); homeCamera(); e.currentTarget.blur(); });
+// v1.9 手机界面右侧浮动「撤销」按钮
+document.getElementById('m-undo')?.addEventListener('click', (e) => { e.stopPropagation(); undo(); e.currentTarget.blur(); });
 
 // 首次用户手势后启动音频（浏览器的自动播放策略）
 let audioStarted = false;
@@ -162,6 +209,7 @@ window.__skylines = {
   get routeBusCount() { return view ? view.routeBusCount : 0; },
   get ready() { return !!view && !!window.__skylinesFrame; },
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps }),
+  ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
 };
 
 // ---------- 撤销栈 ----------
@@ -294,6 +342,7 @@ function handleBusRoutePick(key) {
     hud.toast(`🚌 已开通公交线路 ${idxR + 1}（${nStops} 站）：线路覆盖的路段车流 −4%（每条线路上限 −16%，最多叠加 4 条）`, 3000);
     hud.update(state, tool);
     refreshSubbar();
+    if (isMobileUI()) hud.setSubbarOpen(false);
     return;
   }
   if (typeof key === 'string' && key.startsWith('del:')) {
@@ -360,6 +409,7 @@ function subItems() {
   return items;
 }
 
+const SUBBAR_TITLE = { road: '🛣️ 道路类型', zone1: '🏠 住宅密度', zone2: '🏬 商业密度', zone3: '🏭 工业密度', power: '⚡ 电厂类型', water: '💧 水务 / 污水设施', service: '🏥 市政设施', landmark: '🗼 地标（每城限一座）', busroute: '🚌 公交线路' };
 function refreshSubbar() {
   hud.renderSubbar(subItems(), (key) => {
     if (tool === 'busroute') { handleBusRoutePick(key); hud.update(state, tool); return; }
@@ -370,7 +420,9 @@ function refreshSubbar() {
     }
     hud.update(state, tool);
     refreshSubbar();
-  });
+    // 手机界面：选好选项后自动收起底部选项抽屉，回到地图继续建造
+    if (isMobileUI()) hud.setSubbarOpen(false);
+  }, SUBBAR_TITLE[tool] || '选项');
 }
 
 // ---------- 工具 ----------
@@ -386,10 +438,16 @@ function setTool(t) {
     // 视角工具下允许左键拖动旋转镜头；选中建造工具时左键留给建造
     view.controls.mouseButtons.LEFT = t === 'none' ? THREE.MOUSE.ROTATE : null;
     // 触屏（v1.8）：视角工具下单指拖动平移（旋转/缩放用双指），建造工具下单指拖动留给建造
-    view.controls.touches.ONE = (t === 'none' && coarsePointer()) ? THREE.TOUCH.PAN : null;
+    view.controls.touches.ONE = (t === 'none' && touchPanUI()) ? THREE.TOUCH.PAN : null;
   }
   hud.update(state, tool);
   refreshSubbar();
+  if (isMobileUI()) {
+    // 手机界面：选中带二级选项的工具（道路 / 分区 / 设施 / 地标）时自动弹出底部选项抽屉；
+    // 回到「视角」时收起所有抽屉
+    if (t === 'none') hud.closeSheets();
+    else if (t !== 'busroute' && subItems().length) hud.setSubbarOpen(true);
+  }
 }
 
 function currentRoadType() { return opt.road; }
@@ -513,7 +571,12 @@ function bindCanvasEvents() {
 
 // ---------- 按钮 ----------
 for (const btn of document.querySelectorAll('.tool')) {
-  btn.addEventListener('click', () => { setTool(btn.dataset.tool); btn.blur(); });
+  btn.addEventListener('click', () => {
+    // 手机界面：再点一次当前工具 = 取消工具回到「视角」（触屏上没有 Esc 键）
+    if (isMobileUI() && tool === btn.dataset.tool && tool !== 'none') setTool('none');
+    else setTool(btn.dataset.tool);
+    btn.blur();
+  });
 }
 for (const btn of document.querySelectorAll('.speed')) {
   btn.addEventListener('click', () => {
@@ -610,7 +673,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
   else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
-    if (hud.isSlotsOpen()) hud.hideSlots();
+    if (hud.isSheetOpen()) hud.closeSheets();
+    else if (hud.isSlotsOpen()) hud.hideSlots();
     else if (hud.isMenuOpen()) hud.hideMenu();
     else if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
@@ -787,6 +851,8 @@ async function boot() {
   try {
     setLd(0.08, '正在准备渲染器…');
     await nextFrame();
+    loadUiPref();
+    applyUiMode();
     view = createView(document.getElementById('viewport'));
     canvas = view.renderer.domElement;
 
@@ -807,7 +873,8 @@ async function boot() {
     await nextFrame();
     view.applyPerf(savedPerf);
     view.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
-    view.controls.touches.ONE = coarsePointer() ? THREE.TOUCH.PAN : null;
+    view.controls.touches.ONE = touchPanUI() ? THREE.TOUCH.PAN : null;
+    view.controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
     view.warmup();
 
     setLd(0.9, '正在载入存档…');
@@ -817,7 +884,13 @@ async function boot() {
     }
     bindCanvasEvents();
     view.syncBusRoutes(state);
-    hud.update(state, tool);
+    syncUiRuntime();
+    try { new ResizeObserver(measureDock).observe(document.getElementById('toolbar')); } catch (_) {}
+    let rzRaf = 0;
+    window.addEventListener('resize', () => {
+      cancelAnimationFrame(rzRaf);
+      rzRaf = requestAnimationFrame(() => { if (uiPref() === 'auto') applyUiMode(); measureDock(); });
+    });
     registerPWA();
 
     lastFrame = performance.now();

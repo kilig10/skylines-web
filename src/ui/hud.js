@@ -4,6 +4,7 @@ import { MILESTONES } from '../core/config.js';
 import { QUESTS, questState } from '../core/quests.js';
 import { EVENTS, activeEvents } from '../core/events.js';
 import { SLOTS, listSlots } from '../core/save.js';
+import { isMobileUI } from './uimode.js';
 
 const $ = (id) => document.getElementById(id);
 const SEASON_NAME = { 12: '冬', 1: '冬', 2: '冬', 3: '春', 4: '春', 5: '春', 6: '夏', 7: '夏', 8: '夏', 9: '秋', 10: '秋', 11: '秋' };
@@ -40,16 +41,18 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   const muteBtn = $('btn-mute');
   const qualitySel = $('quality');
   const menuEl = $('menu'), menuBtn = $('btn-menu');
+  const mMenuBtn = $('m-menu');
 
-  // 主菜单弹层（存档 / 画质 / 其他）：点菜单按钮或 ✕ 关闭，点外面空白处也会关闭
+  // 主菜单弹层（存档 / 画质 / 界面模式 / 其他）：点菜单按钮或 ✕ 关闭，点外面空白处也会关闭
   function hideMenu() { if (menuEl) menuEl.classList.add('hidden'); }
   function isMenuOpen() { return !!menuEl && !menuEl.classList.contains('hidden'); }
   if (menuBtn && menuEl) {
-    menuBtn.addEventListener('click', (e) => { e.stopPropagation(); menuEl.classList.toggle('hidden'); menuBtn.blur(); });
+    const toggleMenu = () => { menuEl.classList.toggle('hidden'); };
+    menuBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); menuBtn.blur(); });
     $('btn-close-menu')?.addEventListener('click', (e) => { hideMenu(); e.currentTarget.blur(); });
     document.addEventListener('pointerdown', (e) => {
       if (!isMenuOpen()) return;
-      if (menuEl.contains(e.target) || menuBtn.contains(e.target)) return;
+      if (menuEl.contains(e.target) || menuBtn.contains(e.target) || (mMenuBtn && mMenuBtn.contains(e.target))) return;
       hideMenu();
       // 点菜单外部只关菜单，不穿透到画布触发建造
       e.stopPropagation(); e.preventDefault();
@@ -190,9 +193,12 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     });
   }
 
-  // 数据图层按钮（窄屏：列表默认收起在「🗺 图层」按钮后面，选中后自动收起）
+  // 数据图层按钮（窄屏 / 手机界面：列表默认收起，从「🗺 图层」入口打开，选中后自动收起）
   const dvToggle = $('dv-toggle');
   const dataviewEl = $('dataview');
+  const demandEl = $('demand');
+  const mLayersBtn = $('m-layers'), mLayersLabel = $('m-layers-label');
+  const mStatsBtn = $('m-stats'), mOptsBtn = $('m-opts'), mOptsLabel = $('m-opts-label');
   const DV_LABEL = {
     none: '🗺 图层', power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水', traffic: '🚗 交通',
     land: '🌱 地价', poll: '🏭 污染', noise: '🔇 噪音', fire: '🚒 消防', health: '🏥 医疗',
@@ -217,6 +223,16 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     bus: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖'], ['#2e86ff', '公交线路走线（各线不同色）'], ['#ffffff', '线路站点（白圈）']],
     garbage: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
   };
+  // ---------- v1.9 手机界面：底部抽屉（图层 / 需求税率 / 工具选项）的统一开关 ----------
+  let subbarHasItems = false;
+  let subbarOpen = false;
+  function anyModalSheetOpen() {
+    return (!!dataviewEl && dataviewEl.classList.contains('open')) || (!!demandEl && demandEl.classList.contains('open'));
+  }
+  function syncSheetState() {
+    document.body.classList.toggle('sheet-open', anyModalSheetOpen());
+    document.body.classList.toggle('sub-open', subbarOpen);
+  }
   function refreshLegend(mode) {
     if (!dvLegend) return;
     const items = DV_LEGEND[mode];
@@ -225,17 +241,50 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     dvLegend.style.display = 'flex';
   }
   function refreshDvToggle() {
-    if (!dvToggle) return;
     const open = !!dataviewEl && dataviewEl.classList.contains('open');
-    dvToggle.textContent = open ? '✕ 收起' : (DV_LABEL[curDvMode] || '🗺 图层');
-    dvToggle.classList.toggle('on', open || curDvMode !== 'none');
+    if (dvToggle) {
+      dvToggle.textContent = open ? '✕ 收起' : (DV_LABEL[curDvMode] || '🗺 图层');
+      dvToggle.classList.toggle('on', open || curDvMode !== 'none');
+    }
+    if (mLayersBtn) {
+      const on = curDvMode !== 'none';
+      mLayersBtn.classList.toggle('on', on);
+      if (mLayersLabel) mLayersLabel.textContent = on ? (DV_LABEL[curDvMode] || '图层').replace(/^\S+\s*/, '') : '图层';
+    }
     refreshLegend(curDvMode);
   }
   function setDvOpen(open) {
     if (!dataviewEl) return;
     dataviewEl.classList.toggle('open', !!open);
+    if (!!open && demandEl) { demandEl.classList.remove('open'); if (mStatsBtn) mStatsBtn.classList.remove('on'); }
     refreshDvToggle();
+    syncSheetState();
   }
+  function setDemandOpen(open) {
+    if (!demandEl) return;
+    demandEl.classList.toggle('open', !!open);
+    if (!!open && dataviewEl) { dataviewEl.classList.remove('open'); refreshDvToggle(); }
+    if (mStatsBtn) mStatsBtn.classList.toggle('on', !!open);
+    syncSheetState();
+  }
+  function setSubbarOpen(open) {
+    subbarOpen = !!open && subbarHasItems;
+    if (subbarEl) subbarEl.classList.toggle('open', subbarOpen);
+    if (mOptsBtn) mOptsBtn.classList.toggle('on', subbarOpen);
+    syncSheetState();
+  }
+  function closeSheets() {
+    if (dataviewEl) dataviewEl.classList.remove('open');
+    if (demandEl) demandEl.classList.remove('open');
+    if (mStatsBtn) mStatsBtn.classList.remove('on');
+    subbarOpen = false;
+    if (subbarEl) subbarEl.classList.remove('open');
+    if (mOptsBtn) mOptsBtn.classList.remove('on');
+    refreshDvToggle();
+    syncSheetState();
+  }
+  function isSheetOpen() { return anyModalSheetOpen() || subbarOpen; }
+
   if (dvToggle && dataviewEl) {
     dvToggle.addEventListener('click', (e) => { e.stopPropagation(); setDvOpen(!dataviewEl.classList.contains('open')); dvToggle.blur(); });
   }
@@ -244,7 +293,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       for (const b of document.querySelectorAll('.dvbtn')) b.classList.toggle('active', b === btn);
       curDvMode = btn.dataset.mode;
       if (onDataView) onDataView(btn.dataset.mode);
-      if (window.innerWidth <= 1100) setDvOpen(false); else refreshDvToggle();
+      if (window.innerWidth <= 1100 || isMobileUI()) setDvOpen(false); else refreshDvToggle();
       btn.blur();
     });
   }
@@ -252,6 +301,39 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of document.querySelectorAll('.dvbtn')) b.classList.toggle('active', b.dataset.mode === mode);
     curDvMode = mode || 'none';
     refreshDvToggle();
+  }
+  // 手机界面：右侧浮动按钮 + 抽屉遮罩 + 抽屉里的 ✕
+  if (mMenuBtn && menuEl) {
+    mMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (dataviewEl) dataviewEl.classList.remove('open');
+      if (demandEl) demandEl.classList.remove('open');
+      refreshDvToggle(); syncSheetState();
+      menuEl.classList.toggle('hidden');
+    });
+  }
+  if (mLayersBtn) mLayersBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeSheets();
+    setDvOpen(true);
+  });
+  if (mStatsBtn) mStatsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeSheets();
+    setDemandOpen(true);
+  });
+  if (mOptsBtn) mOptsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!subbarHasItems) { toast('当前工具没有可选项：选道路 / 分区 / 设施后再点「⚙ 选项」', 1800); return; }
+    if (dataviewEl) dataviewEl.classList.remove('open');
+    if (demandEl) demandEl.classList.remove('open');
+    if (mStatsBtn) mStatsBtn.classList.remove('on');
+    refreshDvToggle();
+    setSubbarOpen(!subbarOpen);
+  });
+  $('m-backdrop')?.addEventListener('click', (e) => { e.stopPropagation(); closeSheets(); });
+  for (const b of document.querySelectorAll('.m-sheet-x[data-close]')) {
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeSheets(); b.blur(); });
   }
 
   if (qualitySel) qualitySel.addEventListener('change', () => { if (onQuality) onQuality(qualitySel.value); qualitySel.blur(); });
@@ -338,10 +420,31 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   function isReportOpen() { return !reportEl.classList.contains('hidden'); }
 
   // 二级选项栏：items = [{ key, icon, label, sub, active }]，点选后回调 onPick(key)
-  function renderSubbar(items, onPick) {
+  // v1.9：手机界面下同一个 #subbar 以底部抽屉形式出现（带标题与 ✕），并同步右侧 ⚙ 按钮上的当前选项名
+  function setOptLabel(txt) {
+    if (!mOptsLabel) return;
+    const t = txt ? String(txt).replace(/\s*[✅🔒]\s*$/, '') : '';
+    mOptsLabel.textContent = t || '选项';
+    if (mOptsBtn) mOptsBtn.title = t ? `当前选项：${t}（点击更换）` : '当前工具的选项（道路类型 / 密度 / 设施种类）';
+  }
+  function renderSubbar(items, onPick, title) {
     subbarEl.innerHTML = '';
-    if (!items || !items.length) { subbarEl.style.display = 'none'; return; }
+    subbarHasItems = !!(items && items.length);
+    if (!subbarHasItems) {
+      subbarEl.style.display = 'none';
+      subbarOpen = false;
+      subbarEl.classList.remove('open');
+      if (mOptsBtn) mOptsBtn.classList.remove('on');
+      setOptLabel(null);
+      syncSheetState();
+      return;
+    }
     subbarEl.style.display = 'flex';
+    const head = document.createElement('div');
+    head.className = 'sub-head';
+    head.innerHTML = `<span>${title || '选项'}</span><button class="m-sheet-x" title="收起">✕</button>`;
+    subbarEl.appendChild(head);
+    head.querySelector('.m-sheet-x').addEventListener('click', (e) => { e.stopPropagation(); setSubbarOpen(false); });
     for (const it of items) {
       const b = document.createElement('button');
       b.className = 'subopt' + (it.active ? ' active' : '');
@@ -350,6 +453,9 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       b.addEventListener('click', () => { onPick(it.key); b.blur(); });
       subbarEl.appendChild(b);
     }
+    const act = items.find((it) => it.active);
+    setOptLabel(act ? act.label : null);
+    syncSheetState();
   }
 
   function update(s, tool) {
@@ -400,5 +506,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderQuests };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
 }

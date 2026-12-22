@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v1.8）</title>
+  <title>天际线 Web · 城市建造原型（v1.9）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -44,6 +44,7 @@
       <span class="chip">🚗 <b id="traffic">畅通</b></span>
       <span class="chip event hidden" id="event-chip"></span>
     </div>
+    <span id="tb-arrow" class="m-only" title="点击展开 / 收起城市详情">▾</span>
   </div>
 
   <!-- 新手引导任务追踪（v1.8）：默认一行小字，点一下展开任务清单 -->
@@ -59,13 +60,13 @@
 
   <!-- 右上：时间控制 + 快捷操作 + 主菜单 -->
   <div id="right-top">
-    <div class="panel row">
+    <div id="time-ctl" class="panel row">
       <button id="btn-pause" title="暂停 / 继续（空格）">⏸</button>
       <button class="speed" data-speed="1">1x</button>
       <button class="speed" data-speed="2">2x</button>
       <button class="speed" data-speed="3">3x</button>
     </div>
-    <div class="panel row">
+    <div id="action-ctl" class="panel row">
       <button id="btn-undo" title="撤销上一次建造（Ctrl+Z）">↩ 撤销</button>
       <button id="btn-report" title="查看月度财政报告">📊 月报</button>
       <button id="btn-menu" title="主菜单：存档 / 画质 / 其他">☰ 菜单</button>
@@ -101,6 +102,13 @@
       <option value="90">帧率上限：90 FPS</option>
       <option value="120">帧率上限：120 FPS</option>
     </select>
+    <div class="menu-sec">界面模式（PC / 手机 自由切换）</div>
+    <div class="ui-seg" id="ui-seg">
+      <button data-ui="auto" title="按设备自动选择：触屏设备 / 窄窗口用手机界面，电脑用 PC 界面">自动</button>
+      <button data-ui="pc" title="PC 界面：键盘鼠标 + 左右面板 + 底部横向工具栏">💻 PC</button>
+      <button data-ui="mobile" title="手机界面：底部大按钮工具坞 + 右侧浮动按钮 + 底部抽屉面板">📱 手机</button>
+    </div>
+    <div class="ui-mode-note" id="ui-mode-note">手机界面：底部大按钮工具坞 · 右侧浮动「菜单 / 撤销 / 图层 / 数据 / 选项」· 面板从底部弹出。切换后立即生效并记住选择。</div>
     <div class="menu-sec">其他</div>
     <div class="menu-grid">
       <button id="btn-mute" title="开关环境音效（快捷键 M）">🔊 音效</button>
@@ -113,6 +121,7 @@
   <button id="dv-toggle" class="panel" title="展开 / 收起数据图层">🗺 图层</button>
   <div id="dv-legend" class="panel"></div>
   <div id="dataview" class="panel">
+    <div class="m-sheet-head"><span>🗺 数据图层</span><button class="m-sheet-x" data-close="all" title="关闭">✕</button></div>
     <div class="dv-title">数据图层</div>
     <button class="dvbtn active" data-mode="none">🗺 总览</button>
     <button class="dvbtn" data-mode="power">⚡ 电力</button>
@@ -146,6 +155,7 @@
 
   <!-- 右侧：需求 · 税率（合并为一行一项） -->
   <div id="demand" class="panel">
+    <div class="m-sheet-head"><span>📊 需求与税率</span><button class="m-sheet-x" data-close="all" title="关闭">✕</button></div>
     <div class="demand-title">需求与税率</div>
     <div class="rci-row" title="住宅需求：需求值高时住宅区才会长出建筑">
       <span class="rci-name"><i class="dot r"></i>住宅</span>
@@ -186,8 +196,18 @@
     <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
   </div>
 
+  <!-- v1.9 手机界面：抽屉遮罩 + 右侧浮动按钮列（PC 模式下隐藏） -->
+  <div id="m-backdrop"></div>
+  <div id="m-fab">
+    <button id="m-menu" title="主菜单：存档 / 画质 / 界面模式"><b>☰</b><span>菜单</span></button>
+    <button id="m-undo" title="撤销上一步"><b>↩</b><span>撤销</span></button>
+    <button id="m-layers" title="数据图层"><b>🗺</b><span id="m-layers-label">图层</span></button>
+    <button id="m-stats" title="需求与税率"><b>📊</b><span>数据</span></button>
+    <button id="m-opts" title="当前工具的选项（道路类型 / 密度 / 设施种类）"><b>⚙</b><span id="m-opts-label">选项</span></button>
+  </div>
+
   <!-- 左下：操作提示（精简版；完整说明放在 title 里，鼠标悬停可看） -->
-  <div id="hint" class="panel" title="左键 建造/规划（可按住拖动）；视角工具下左键拖动旋转；右键拖动旋转；中键拖动平移；滚轮缩放；WASD 移动镜头。触屏：视角工具下单指拖动平移、双指捏合缩放/旋转。快捷键：R 道路 · 1/2/3 住宅/商业/工业 · L 地标 · U 公交线路 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）。🗼 地标每城限一座，提供满意度与旅游收入；🚌 公交线路上点击道路加站、点「完成线路」开通；右上「☰ 菜单」里有 5 个手动存档槽、画质与帧率上限。">
+  <div id="hint" class="panel" title="左键 建造/规划（可按住拖动）；视角工具下左键拖动旋转；右键拖动旋转；中键拖动平移；滚轮缩放；WASD 移动镜头。触屏：视角工具下单指拖动平移、双指捏合缩放/旋转。快捷键：R 道路 · 1/2/3 住宅/商业/工业 · L 地标 · U 公交线路 · X 推土机 · Esc 视角 · Home 回城 · 空格 暂停 · T 快进 4 小时 · M 静音 · Ctrl+Z 撤销 · Shift+拖动 框选 · P 照片模式（Enter 导出 PNG）。🗼 地标每城限一座，提供满意度与旅游收入；🚌 公交线路上点击道路加站、点「完成线路」开通；右上「☰ 菜单」里有 5 个手动存档槽、画质、帧率上限与「界面模式（PC / 手机）」切换。">
     左键 建造/拖动 · 右键 旋转 · 滚轮 缩放 · WASD 移镜头<br />
     触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照
   </div>

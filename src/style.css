@@ -95,7 +95,8 @@ select option { background: #18212e; color: #e8eef6; }
 /* 照片模式：隐藏所有 HUD */
 body.photo #topbar, body.photo #right-top, body.photo #demand, body.photo #dataview, body.photo #dv-toggle,
 body.photo #subbar, body.photo #toolbar, body.photo #hint, body.photo #toast, body.photo #menu,
-body.photo #quest, body.photo #dv-legend, body.photo #loading { display: none !important; }
+body.photo #quest, body.photo #dv-legend, body.photo #loading,
+body.photo #m-fab, body.photo #m-backdrop, body.photo #tb-arrow { display: none !important; }
 
 @media (max-width: 1100px) {
   /* 窄屏：图层列表默认收起，只留一个半透明小胶囊按钮；点开在工具栏上方展开为可换行的胶囊面板 */
@@ -410,4 +411,261 @@ button.active {
   .q-line { padding: 8px 10px; }
   .subopt { min-height: 48px; }
   #hint { display: none; }
+}
+
+
+/* ======================================================================
+   v1.9：界面模式 —— 主菜单里自由切换 PC / 手机，手机界面深度适配
+   · 手机界面：body.ui-mobile（由 src/ui/uimode.js 切换并记忆在 localStorage）
+   · 默认元素（#m-fab / #m-backdrop / .m-only / .m-sheet-head 等）在 PC 模式下全部隐藏
+   ====================================================================== */
+.m-only { display: none !important; }
+body.ui-mobile .m-only { display: block !important; }
+
+/* 主菜单里的「界面模式」三选一 */
+.ui-seg { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.ui-seg button { width: 100%; padding: 7px 4px; font-size: 12.5px; text-align: center; white-space: nowrap; }
+.ui-seg button.active { background: #2e86ff; border-color: #6ab0ff; color: #fff; box-shadow: 0 0 0 2px rgba(46, 134, 255, 0.28); }
+.ui-mode-note { font-size: 10.5px; color: #8396ab; line-height: 1.55; margin-top: 6px; }
+
+/* 抽屉遮罩、二级选项标题——PC 模式隐藏 */
+#m-backdrop { display: none; position: fixed; inset: 0; z-index: 36; background: rgba(4, 8, 13, 0.45); }
+#m-fab { display: none; }
+.sub-head { display: none; }
+.m-sheet-head { display: none; }
+
+/* ---------- 手机界面专属布局 ---------- */
+body.ui-mobile {
+  --m-pad: max(8px, calc(50vw - 272px));
+  --m-dock-bottom: max(8px, env(safe-area-inset-bottom));
+}
+body.ui-mobile.sheet-open #m-backdrop { display: block; }
+body.ui-mobile.sheet-open #m-fab,
+body.ui-mobile.sub-open #m-fab { opacity: 0; pointer-events: none; }
+
+/* 1) 左上城市概况：紧凑卡片，默认只显示 资金/人口/满意度，点一下展开详情 */
+body.ui-mobile #topbar {
+  top: 8px; left: var(--m-pad); right: calc(var(--m-pad) + 182px);
+  width: auto; max-width: 420px;
+  padding: 6px 24px 6px 11px; border-radius: 15px; gap: 0;
+  background: rgba(13, 19, 28, 0.74);
+  cursor: pointer;
+}
+/* 收起状态：一行放得下就一行；数字很大 / 屏幕很窄时允许整项换行（不会把「满意度」三个字竖向折开，也不会被裁掉） */
+body.ui-mobile #topbar .tb-main { flex-wrap: wrap; gap: 3px 9px; align-items: flex-end; overflow: hidden; }
+body.ui-mobile #topbar.expanded .tb-main { overflow: visible; row-gap: 4px; }
+body.ui-mobile .stat { flex: 0 0 auto; min-width: 0; }
+body.ui-mobile .stat .label { font-size: 9px; white-space: nowrap; }
+body.ui-mobile .stat .value { font-size: 15px; white-space: nowrap; }
+/* 收起状态：数字随屏宽自适应缩小；「满意度」在小屏收起时简写为「满意」，避免三个字竖向折行 */
+body.ui-mobile #topbar:not(.expanded) .stat .value { font-size: clamp(12.5px, 3.6vw, 15px); }
+body.ui-mobile #topbar:not(.expanded) .tb-main .stat:nth-child(3) .label { font-size: 0; }
+body.ui-mobile #topbar:not(.expanded) .tb-main .stat:nth-child(3) .label::after { content: '满意'; font-size: 9px; letter-spacing: 0.5px; }
+body.ui-mobile .stat-date .value { font-size: 12.5px; }
+body.ui-mobile #topbar:not(.expanded) .stat-date { display: none; }
+body.ui-mobile #topbar:not(.expanded) .tb-sub { display: none; }
+body.ui-mobile #topbar .tb-sub {
+  flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; gap: 2px 12px;
+  font-size: 11px; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+  touch-action: pan-x; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+body.ui-mobile #topbar .tb-sub::-webkit-scrollbar { display: none; }
+body.ui-mobile #topbar .tb-sub .chip { flex: 0 0 auto; }
+body.ui-mobile #tb-arrow { position: absolute; right: 7px; top: 7px; font-size: 11px; color: #8fa4ba; transition: transform 0.15s; pointer-events: none; }
+body.ui-mobile #topbar.expanded #tb-arrow { transform: rotate(180deg); }
+@media (max-width: 400px) {
+  body.ui-mobile #topbar { padding-right: 18px; }
+  body.ui-mobile #topbar .tb-main { gap: 0 6px; }
+  body.ui-mobile #topbar:not(.expanded) .stat .value { font-size: 13.5px; }
+}
+
+/* 2) 右上时间控制（暂停 / 1x / 2x / 3x）：一行大按钮胶囊；撤销/月报/菜单收进右侧浮动列 */
+body.ui-mobile #right-top { top: 8px; right: var(--m-pad); gap: 0; }
+body.ui-mobile #action-ctl { display: none; }
+body.ui-mobile #time-ctl { padding: 4px 5px; gap: 4px; border-radius: 15px; background: rgba(13, 19, 28, 0.74); }
+body.ui-mobile #time-ctl button { min-width: 38px; min-height: 0; height: 42px; padding: 0 6px; font-size: 14px; border-radius: 11px; }
+body.ui-mobile #time-ctl .speed { min-width: 38px; }
+
+/* 3) 新手任务条：跟随顶部卡片下方（renderQuests 动态算 top），左右留出安全边距 */
+body.ui-mobile #quest { left: var(--m-pad); right: var(--m-pad); max-width: 420px; border-radius: 12px; }
+body.ui-mobile .q-line { padding: 8px 10px; font-size: 12px; gap: 6px; }
+body.ui-mobile .q-text { max-width: none; }
+body.ui-mobile .q-arrow { font-size: 12px; }
+body.ui-mobile .q-body { max-height: 36vh; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+body.ui-mobile .q-item { font-size: 12.5px; padding: 7px 2px; }
+body.ui-mobile .q-hide { min-height: 38px; font-size: 12px; }
+
+/* 4) 底部工具坞：6 列 × 2 行大按钮网格（11 个工具全部直接可见，不用横向滑动） */
+body.ui-mobile #toolbar {
+  left: 50%; bottom: var(--m-dock-bottom);
+  width: min(calc(100vw - var(--m-pad) * 2), 560px); max-width: none;
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px;
+  padding: 6px; border-radius: 20px; overflow: visible;
+  background: rgba(12, 18, 27, 0.88); border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 -4px 26px rgba(0, 0, 0, 0.45);
+}
+body.ui-mobile .tool {
+  width: auto; flex: none; min-height: 52px; padding: 5px 2px 4px; gap: 1px; border-radius: 13px;
+  background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.08);
+  justify-content: center;
+}
+body.ui-mobile .tool b { font-size: 21px; line-height: 1.1; }
+body.ui-mobile .tool span { font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: #c9d7e7; }
+body.ui-mobile .tool.active span { color: #fff; }
+body.ui-mobile .tool.danger { color: #ffb3a8; }
+
+/* 5) 右侧浮动按钮列：菜单 / 撤销 / 图层 / 数据 / 选项（竖排圆角大按钮，单手拇指可点） */
+body.ui-mobile #m-fab {
+  display: flex; flex-direction: column; gap: 8px; align-items: center;
+  position: fixed; z-index: 14; right: var(--m-pad); top: 50%; transform: translateY(-50%);
+  transition: opacity 0.15s;
+}
+body.ui-mobile #m-fab button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  width: 54px; height: 54px; min-height: 0; padding: 0; border-radius: 17px;
+  background: rgba(14, 21, 31, 0.82); border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38); transition: background 0.12s, border-color 0.12s, transform 0.05s;
+}
+body.ui-mobile #m-fab button b { font-size: 20px; font-weight: 400; line-height: 1.05; }
+body.ui-mobile #m-fab button span {
+  font-size: 9px; line-height: 1.15; color: #c5d3e3; max-width: 46px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center;
+}
+body.ui-mobile #m-fab button.on { background: #235f9e; border-color: #6ab0ff; box-shadow: 0 0 0 2px rgba(46, 134, 255, 0.3), 0 4px 14px rgba(0, 0, 0, 0.38); }
+body.ui-mobile #m-fab button.on span { color: #fff; }
+body.ui-mobile #m-fab button:active { transform: scale(0.94); background: rgba(46, 134, 255, 0.5); }
+
+/* 6) 底部抽屉（工具选项 / 数据图层 / 需求与税率）：从工具坞上方弹出 */
+body.ui-mobile #subbar,
+body.ui-mobile #dataview,
+body.ui-mobile #demand {
+  position: fixed; z-index: 38; left: 50%; right: auto; top: auto; transform: translateX(-50%);
+  bottom: calc(var(--dock-h, 130px) + var(--m-dock-bottom) + 16px);
+  width: min(calc(100vw - var(--m-pad) * 2), 560px); max-width: none;
+  max-height: 44vh; overflow-y: auto; overflow-x: hidden;
+  padding: 10px 10px 12px; border-radius: 20px;
+  background: rgba(12, 18, 27, 0.96); border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.55);
+  touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  flex-wrap: nowrap; gap: 0; justify-content: flex-start;
+}
+body.ui-mobile #subbar { display: none !important; }
+body.ui-mobile #subbar.open { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; align-items: stretch; }
+body.ui-mobile #dataview { display: none; }
+body.ui-mobile #dataview.open { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; align-items: stretch; }
+body.ui-mobile #demand { display: none; }
+body.ui-mobile #demand.open { display: block; }
+body.ui-mobile .m-sheet-head {
+  display: flex; align-items: center; justify-content: space-between;
+  grid-column: 1 / -1; padding: 0 2px 8px 4px; font-size: 13.5px; font-weight: 700; color: #dbe7f4; letter-spacing: 0.5px;
+}
+body.ui-mobile #subbar .sub-head {
+  display: flex; align-items: center; justify-content: space-between;
+  grid-column: 1 / -1; padding: 0 2px 2px 4px; font-size: 13.5px; font-weight: 700; color: #dbe7f4; letter-spacing: 0.5px;
+}
+body.ui-mobile .m-sheet-x {
+  width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%;
+  font-size: 13px; line-height: 1; background: rgba(255, 255, 255, 0.08); color: #cfdcea;
+}
+body.ui-mobile .m-sheet-x:active { background: rgba(255, 255, 255, 0.2); }
+
+/* 工具选项卡片（道路类型 / 密度 / 设施 / 地标 / 公交线路） */
+body.ui-mobile .subopt {
+  width: 100%; min-width: 0; min-height: 62px; padding: 7px 3px 6px; gap: 2px; border-radius: 13px;
+  background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.08);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+body.ui-mobile .subopt b { font-size: 20px; line-height: 1.15; }
+body.ui-mobile .subopt span { font-size: 12px; line-height: 1.25; white-space: normal; text-align: center; max-width: 100%; word-break: break-word; }
+body.ui-mobile .subopt i { font-size: 10px; line-height: 1.3; white-space: normal; text-align: center; color: #93a4b8; }
+body.ui-mobile .subopt.active { background: #2e86ff; border-color: #6ab0ff; }
+body.ui-mobile .subopt.active span, body.ui-mobile .subopt.active i { color: #fff; }
+
+/* 数据图层抽屉 */
+body.ui-mobile .dv-title { display: none; }
+body.ui-mobile .dvbtn {
+  min-height: 46px; padding: 8px 6px; font-size: 13px; text-align: center; white-space: nowrap;
+  border-radius: 13px; background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.08); color: #c9d7e7;
+  display: flex; align-items: center; justify-content: center;
+}
+body.ui-mobile .dvbtn.active { background: rgba(52, 180, 138, 0.24); border-color: rgba(82, 214, 164, 0.55); color: #d7f7ea; }
+
+/* 需求与税率抽屉：大号 − / + 按钮 */
+body.ui-mobile #demand .demand-title { display: none; }
+body.ui-mobile #demand .rci-row { margin-bottom: 11px; gap: 8px; font-size: 14px; }
+body.ui-mobile #demand .rci-name { flex: 0 0 56px; font-size: 14px; gap: 6px; }
+body.ui-mobile #demand .dot { width: 9px; height: 9px; }
+body.ui-mobile #demand .rci-row .bar { height: 10px; border-radius: 5px; }
+body.ui-mobile #demand .rci-val { width: 28px; font-size: 13.5px; }
+body.ui-mobile #demand .tax-ctl { gap: 4px; }
+body.ui-mobile #demand .taxbtn { min-width: 40px; min-height: 0; height: 40px; padding: 0 10px; font-size: 19px; line-height: 38px; border-radius: 12px; background: rgba(255, 255, 255, 0.08); }
+body.ui-mobile #demand .taxbtn:active { background: rgba(46, 134, 255, 0.5); }
+body.ui-mobile #demand .tax-ctl em { width: 42px; font-size: 14.5px; }
+body.ui-mobile #demand .demand-note { display: block; font-size: 11px; margin-top: 4px; }
+
+/* 7) 图层图例：手机界面放在工具坞上方居中 */
+body.ui-mobile #dv-legend {
+  top: auto; bottom: calc(var(--dock-h, 130px) + var(--m-dock-bottom) + 22px);
+  left: var(--m-pad); right: var(--m-pad); max-width: min(560px, calc(100vw - var(--m-pad) * 2)); margin: 0 auto;
+  transform: none; justify-content: center; white-space: normal; font-size: 10.5px; padding: 5px 10px; z-index: 37;
+  background: rgba(13, 19, 28, 0.86); border-radius: 14px;
+}
+
+/* 8) 主菜单：手机界面下改为底部抽屉，按钮加大 */
+body.ui-mobile .menu {
+  position: fixed; z-index: 50; top: auto; right: auto; left: 50%; bottom: var(--m-dock-bottom);
+  transform: translateX(-50%); width: min(calc(100vw - 16px), 520px); max-height: 80vh; overflow-y: auto; overflow-x: hidden;
+  padding: 14px 14px 16px; border-radius: 22px; background: rgba(12, 18, 27, 0.97);
+  box-shadow: 0 -12px 46px rgba(0, 0, 0, 0.62);
+  touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+}
+body.ui-mobile .menu.hidden { display: none; }
+body.ui-mobile .menu-head { font-size: 15px; }
+body.ui-mobile .menu-head button { width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; }
+body.ui-mobile .menu-sec { font-size: 12px; margin: 14px 0 7px; }
+body.ui-mobile .menu-grid { gap: 8px; }
+body.ui-mobile .menu-grid button, body.ui-mobile .menu-wide { min-height: 46px; font-size: 14px; }
+body.ui-mobile .menu #quality, body.ui-mobile .menu #fpscap { min-height: 44px; font-size: 14px; padding: 8px 10px; }
+body.ui-mobile .ui-seg button { min-height: 46px; font-size: 14px; }
+body.ui-mobile .ui-mode-note { font-size: 11.5px; }
+
+/* 9) 报表 / 存档槽弹窗：手机界面下按钮加大、贴近底部 */
+body.ui-mobile .modal { width: min(560px, calc(100vw - 16px)); max-height: 82vh; padding: 14px; border-radius: 20px; z-index: 46; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+body.ui-mobile .modal-head { font-size: 15px; }
+body.ui-mobile .modal-head button { width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; }
+body.ui-mobile .slot-row { flex-wrap: wrap; gap: 8px; padding: 10px; }
+body.ui-mobile .slot-info { flex: 1 1 100%; }
+body.ui-mobile .slot-btns { width: 100%; gap: 6px; }
+body.ui-mobile .slot-btn { flex: 1 1 auto; min-height: 42px; font-size: 13.5px; }
+body.ui-mobile .rep-table { font-size: 12px; }
+body.ui-mobile .rep-grid { gap: 8px; }
+
+/* 10) 提示气泡：手机界面居中显示，高于所有抽屉 */
+body.ui-mobile #toast {
+  top: 30%; z-index: 60; max-width: calc(100vw - 28px); width: max-content;
+  text-align: center; font-size: 13.5px; line-height: 1.5; padding: 10px 16px; border-radius: 14px;
+}
+
+/* 11) 手机界面下隐藏 PC 专用元素 */
+body.ui-mobile #hint,
+body.ui-mobile #dv-toggle { display: none !important; }
+
+/* 12) 横屏手机（高度很小）：工具坞改成一行 11 列，浮动按钮横排放在右下 */
+@media (orientation: landscape) and (max-height: 560px) {
+  body.ui-mobile { --m-pad: 8px; }
+  body.ui-mobile #toolbar { width: min(calc(100vw - var(--m-pad) * 2), 780px); grid-template-columns: repeat(11, minmax(0, 1fr)); }
+  body.ui-mobile .tool { min-height: 46px; padding: 4px 1px 3px; }
+  body.ui-mobile .tool b { font-size: 18px; }
+  body.ui-mobile .tool span { font-size: 9.5px; }
+  body.ui-mobile #m-fab { top: auto; bottom: calc(var(--dock-h, 64px) + var(--m-dock-bottom) + 22px); transform: none; flex-direction: row; gap: 6px; }
+  body.ui-mobile #m-fab button { width: 48px; height: 48px; border-radius: 15px; }
+  body.ui-mobile #m-fab button b { font-size: 18px; }
+  body.ui-mobile #topbar { max-width: 380px; }
+  body.ui-mobile #quest { max-width: 440px; }
+  body.ui-mobile #subbar.open { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  body.ui-mobile #dataview.open { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  body.ui-mobile #subbar, body.ui-mobile #dataview, body.ui-mobile #demand { max-height: 52vh; }
+  body.ui-mobile .subopt { min-height: 52px; }
+  body.ui-mobile .q-body { max-height: 52vh; }
 }
