@@ -13,6 +13,10 @@ export const QUESTS = [
   { id: 'highway', icon: '🛣', title: '直通城外', desc: '用「道路」接到城西 / 城北城际高速的任何一格，打通外部城市（地图边缘有橙色箭头指引）', reward: 3500, check: (s) => !!(s.external && s.external.connected) },
   { id: 'cargo', icon: '🚚', title: '物畅其流', desc: '让货运卡车完成 5 次工厂 → 商店送货（工业区与商业区之间要有连通道路）', reward: 3000, check: (s) => (s.cargoDelivered || 0) >= 5 },
   { id: 'tourism', icon: '🚌', title: '远方来客', desc: '人口达到 650，外部城市进入「旅游」阶段（旅游大巴与外来游客进城）', reward: 5000, check: (s) => (s.maxPop || 0) >= 650 && !!(s.external && s.external.connected) },
+  // v5.0：对外经贸进阶链（接高速 → 看边贸收入 → 开启收费站 → 升级 ETC）
+  { id: 'extinc', icon: '💱', title: '边贸第一桶金', desc: '高速打通后，等一次月度结算看到「边贸收入」入账（月报里有边贸一行）', reward: 3000, check: (s) => !!(s.budget && (s.budget.incExt || 0) > 0) || ((s.extMonthShown || 0) > 0) },
+  { id: 'toll', icon: '🎫', title: '设卡收费', desc: '在「☰ 菜单 → 政策」里开启「城际收费站」，边贸收入 +55%', reward: 4500, check: (s) => !!(s.external && s.external.connected && s.policies && s.policies.extToll) },
+  { id: 'etc', icon: '🛣', title: '不停车收费', desc: '在「☰ 菜单 → 政策 → 升级 ETC 车道」（或菜单按钮 🎫 ETC 车道）升级 ETC，缓解收费站排队', reward: 5500, check: (s) => !!(s.v5flags && s.v5flags.etc) },
 ];
 
 export function questState(s) {

@@ -6,6 +6,10 @@ import { tickEvents, floodCheck, hasEvent, seasonOfDay } from './events.js';
 import { updateQuests } from './quests.js';
 import { updateAchievements } from './achievements.js';
 import { weatherPowerFor, onDayFreight, freightSummary, freightTaxMul, extMonthlyIncome } from './freight.js';
+import {
+  applyWeather, updateWaterState, v5OnDay, demandBias, happinessDelta, v5Monthly,
+  rawFactorFor, tourismComMul, eduTaxMul, tollQueueFactor, etcIncomeMul, recoveryInfo, PATH_TYPE,
+} from './expansion.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -179,15 +183,20 @@ function onDay(s) {
     const mn = Math.floor((s.day % 360) / 30) + 1;
     s.season = seasonOfDay(s.day);
     s._seasonPowerMul = (mn === 12 || mn === 1 || mn === 2) ? 1.25 : (mn === 6 || mn === 7 || mn === 8) ? 1.12 : 1;
-    const dd = ((s.day % 15) + 15) % 15;
-    const wet = dd >= 10.0 && dd < 14.4;
-    s.weather = wet ? (s.season === 0 ? 'snow' : 'rain') : 'clear';
-    s.weatherSlow = wet ? (s.season === 0 ? 1.18 : 1.12) : 1;
-    s.weatherPower = weatherPowerFor(s.day); // v4.0：当天雨势 / 雪势强度
+    // v5.0：天气系统升级为 7 种：晴 / 雨 / 暴雨雷暴 / 小雪 / 暴雪 / 大雾 / 大风
+    applyWeather(s, weatherPowerFor);
+    updateWaterState(s);
   }
   updateWind(s);
+  // v5.0：大风天风速放大、大雾天风速减弱（污染羽流与树摆 / 云速都读 s.wind / s.windMul）
+  if (s.wx) { const wm = s.wx.windMul || 1; s.wind.x *= wm; s.wind.z *= wm; }
+  // 收费站排队系数（ETC 可大幅缓解）—— traffic.js 读 s._tollF
+  s._tollF = tollQueueFactor(s);
   const st = computeStats(s);
   s.stats = st;
+  // v5.0：灾后恢复期 — 道路限速 + 建筑减速修复
+  const rec = recoveryInfo(s);
+  if (rec.active) s.weatherSlow *= 1.06;
   {
     const wf = Math.max(0.001, (s.pop || 0) * 0.55);
     s.unemployment = (s.pop || 0) > 5 ? clamp(1 - (s.jobsFilled || 0) / wf, 0, 1) : 0;
@@ -195,6 +204,8 @@ function onDay(s) {
   }
   updateFerryRoutes(s);
   updateMetroRoutes(s);
+  // v5.0：人口结构 / 教育、原料链、真实通勤、旅游联动、货运铁路、交通事故
+  v5OnDay(s, st);
 
   // 居民与岗位逐步填充，避免数字瞬间跳变
   const workTarget = Math.min(st.jobCap, st.resCap * 0.55);
@@ -237,6 +248,19 @@ function onDay(s) {
     s.demand.c = clamp(s.demand.c + 6, 0, 100);
     s.demand.i = clamp(s.demand.i + 6, 0, 100);
     s.demand.o = clamp(s.demand.o + 4, 0, 100);
+  }
+  // v5.0：需求链延伸（R 受岗位空缺+通勤+公园；C 受游客+消费力；I 受原料链；O 受教育学位）
+  {
+    const bias = demandBias(s, st);
+    s.demand.r = clamp(s.demand.r + bias.r, 0, 100);
+    s.demand.c = clamp(s.demand.c + bias.c, 0, 100);
+    s.demand.i = clamp(s.demand.i + bias.i, 0, 100);
+    s.demand.o = clamp(s.demand.o + bias.o, 0, 100);
+    if (!s.demandWhy) s.demandWhy = {};
+    if (bias.why.r && s.demand.r < 35) s.demandWhy.r = (s.demandWhy.r ? s.demandWhy.r + '；' : '') + bias.why.r;
+    if (bias.why.c && s.demand.c < 35) s.demandWhy.c = (s.demandWhy.c ? s.demandWhy.c + '；' : '') + bias.why.c;
+    if (bias.why.i && s.demand.i < 35) s.demandWhy.i = (s.demandWhy.i ? s.demandWhy.i + '；' : '') + bias.why.i;
+    if (bias.why.o && s.demand.o < 35) s.demandWhy.o = (s.demandWhy.o ? s.demandWhy.o + '；' : '') + bias.why.o;
   }
       // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
   // v2.7：需求偏低时把原因写出来（HUD 需求面板直接显示，告诉玩家下一步该做什么）
@@ -334,6 +358,8 @@ function onDay(s) {
   if (env) {
     hap += clamp((env.land - 50) * 0.14, -7, 7) - Math.min(7, env.poll * 0.07) - Math.min(6, env.noise * 0.055);
   }
+  // v5.0：通勤时长 / 教育 / 游客 / 污水超载 / 旱季 / 恢复期 / 交通事故
+  hap += happinessDelta(s, st);
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -397,9 +423,12 @@ function growBuildings(s) {
       if (!roadServices(s, x, z)) continue;
       // 重污染地块不长住宅（工业 / 商业不受限）
       if (t === ZONE_R && s.poll && s.poll[i] > 55) continue;
-      // 密度越高，长出一栋越慢（但容量大得多）
+      // v5.0：高密度建筑只在周边地价达标（≥42）时出现
+      if (dens === 2 && s.land && s.land[i] < 42) continue;
+      // 密度越高，长出一栋越慢（但容量大得多）；灾后恢复期建筑生长明显放慢
       const densSlow = dens === 2 ? 0.55 : dens === 1 ? 0.85 : 1.05;
-      if (Math.random() < d * 0.002 * densSlow) {
+      const recSlow = recoveryInfo(s).active ? 0.5 : 1;
+      if (Math.random() < d * 0.002 * densSlow * recSlow) {
         const nb = { x, z, type: t, level: 1, dens, seed: (Math.random() * 1e9) | 0, born: s.day };
         if (t === ZONE_I) nb.spec = (s.indSpec && s.indSpec[i]) || 0; // v2.4：记住这栋工厂的产业类型
         bs.push(nb);
@@ -439,6 +468,9 @@ function levelUpBuildings(s) {
     // 地价越高升级越快（0.72× ~ 1.44×）；住宅在重污染 / 高噪音地块明显放慢
     const li = idx(b.x, b.z);
     if (s.land) p *= 0.72 + (s.land[li] / 100) * 0.72;
+    // v5.0：高等级建筑需要周边地价达标（三级楼要求地价 ≥55）；灾后恢复期修复放慢
+    if (b.level >= 2 && s.land && s.land[li] < 55) continue;
+    if (recoveryInfo(s).active) p *= 0.5;
     if (b.type === ZONE_R) {
       if (s.poll && s.poll[li] > 50) p *= 0.45;
       if (s.noise && s.noise[li] > 65) p *= 0.6;
@@ -450,35 +482,61 @@ function levelUpBuildings(s) {
   }
 }
 
-// 没有消防覆盖的楼：每天极小概率起火烧毁（每天最多一起）
+// 没有消防覆盖的楼：每天极小概率起火；v5.0：火灾改为「延迟到场」机制——消防车沿路网 A* 赶赴现场，
+// 堵车 / 事故会让到场延误一天，延误期间火势会向四邻蔓延；及时到场则扑灭、不蔓延。
 function fireRisk(s) {
-  if (!s.buildings.length) return;
-  if (Math.random() > 0.004) return; // 大多数日子直接跳过，省性能
-  for (let k = 0; k < s.buildings.length; k++) {
-    const b = s.buildings[k];
-    if (b.covFire) continue;
-    if (Math.random() < 0.03) {
-      const fx = b.x, fz = b.z;
-      const i = idx(fx, fz);
-      removeBuildingAt(s, i);
-      // 火势蔓延：四邻格无消防覆盖的建筑各有 35% 概率被波及（最多 2 栋）
-      let spread = 0;
+  if (!s.buildings.length && !(s.fires && s.fires.length)) return;
+  if (!s.fires) s.fires = [];
+  for (let i = s.fires.length - 1; i >= 0; i--) {
+    const f = s.fires[i];
+    if (s.day < f.due) continue;
+    s.fires.splice(i, 1);
+    const fi = idx(f.x, f.z);
+    if (s.bGrid[fi] < 0) continue;
+    removeBuildingAt(s, fi);
+    let spread = 0;
+    if (!f.contained) {
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         if (spread >= 2) break;
-        const nx = fx + dx, nz = fz + dz;
+        const nx = f.x + dx, nz = f.z + dz;
         if (!inBounds(nx, nz)) continue;
         const ni = idx(nx, nz);
         const bi = s.bGrid[ni];
         if (bi < 0) continue;
         const nb = s.buildings[bi];
         if (!nb || nb.covFire) continue;
-        if (Math.random() < 0.35) {
-          removeBuildingAt(s, ni);
-          spread++;
-        }
+        if (Math.random() < 0.35) { removeBuildingAt(s, ni); spread++; }
       }
-      s.lastEvent = { day: s.day, text: '🔥 一栋建筑着火了（不在消防局覆盖范围内），已被烧毁' + (spread ? `，火势蔓延又烧毁了相邻 ${spread} 栋建筑` : '') };
-      s.stats = computeStats(s);
+    }
+    s.lastEvent = {
+      day: s.day,
+      text: f.contained
+        ? '🚒 消防队及时到场，一栋起火的建筑已被扑灭（未蔓延）'
+        : `🔥 一栋建筑着火${f.delay > 1 ? '（消防车被堵在路上，延误到场）' : ''}，已被烧毁` + (spread ? `，火势蔓延又烧毁了相邻 ${spread} 栋建筑` : ''),
+    };
+    s.lastEventKind = 'warn';
+    s.stats = computeStats(s);
+  }
+  if (!s.buildings.length) return;
+  if (Math.random() > 0.004) return; // 大多数日子直接跳过，省性能
+  for (let k = 0; k < s.buildings.length; k++) {
+    const b = s.buildings[k];
+    if (b.covFire) continue;
+    if (s.fires.some((f) => f.x === b.x && f.z === b.z)) continue;
+    if (Math.random() < 0.03) {
+      // 到场时间：道路拥堵 / 有事故 → 延误 1 天；附近有消防局且道路通畅 → 当天扑灭（不蔓延）
+      const delayed = (s.congestionBase || 0) > 0.45 || (s.accidents && s.accidents.length > 0);
+      let nearFire = false;
+      for (const p of (s.plants || [])) {
+        const def = PLANT_SPECS[p.spec];
+        if (!def || def.kind !== 'fire') continue;
+        if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= (def.radius || 26) + 6) { nearFire = true; break; }
+      }
+      const delay = delayed ? 2 : 1;
+      s.fires.push({ x: b.x, z: b.z, due: s.day + delay, day: s.day, delay, contained: nearFire && !delayed });
+      s.fireDispatch = { x: b.x, z: b.z, kind: 1, day: s.day };
+      s.lastEvent = { day: s.day, text: `🚒 一栋未在消防覆盖范围内的建筑起火！${delayed ? '道路拥堵 / 事故导致消防车被堵，可能延误到场并蔓延…' : '消防车已出发赶往现场'}`, event: true };
+      s.lastEventKind = 'event';
       return;
     }
   }
@@ -536,7 +594,8 @@ function settleMonth(s, st) {
   const landMul = 1 + clamp(((s.env && s.env.land) || 50) - 50, -15, 20) / 200;
   const fSum = freightSummary(s);
   const fMul = freightTaxMul(s); // v4.0：缺货 / 堆货 / 老旧楼宇对税收的影响
-  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul * fMul.oldMul;
+  const diffTax = diffOf(s).taxMul || 1; // v5.0：自定义难度税率倍率
+  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul * fMul.oldMul * diffTax;
   // 岗位税按商业 / 办公 / 工业拆开：先统计各自实际提供的岗位数（已供电供水）
   let cCap = 0, oCap = 0, iCap = 0, iTaxCap = 0, exportVal = 0;
   for (const bl of s.buildings) {
@@ -552,16 +611,19 @@ function settleMonth(s, st) {
       // v2.8 四季：农业（id 1）冬季产出减半、夏秋丰收；其它产业不受季节影响
       let prodF = sp.prod;
       if (sp.id === 1) prodF *= (s.season === 0 ? 0.5 : s.season === 2 ? 1.15 : s.season === 3 ? 1.1 : 1.0);
-      exportVal += cap * 11 * prodF * (0.7 + Math.min(1.6, (s.pop || 0) / 2500));
+      exportVal += cap * 11 * prodF * rawFactorFor(s, bl) * (0.7 + Math.min(1.6, (s.pop || 0) / 2500));
     }
   }
   // 实际填满的岗位按各类岗位容量比例分摊到 s.jobsFilled
   const jf = s.jobsFilled || 0;
   const totCap = cCap + oCap + iCap;
   const share = (cap) => (totCap > 0 ? jf * (cap / totCap) : 0);
-  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul * fMul.comMul * fMul.oldMul;
-  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul * fMul.oldMul; // 办公按商业税率，产值更高
-  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1) * fMul.indMul * fMul.oldMul;
+  // v5.0：地标联动旅游 → 商业税加成；受教育劳动力比例 → 办公 / 工业税收上限提升
+  const tourComMul = tourismComMul(s);
+  const eduMul = eduTaxMul(s);
+  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul * fMul.comMul * fMul.oldMul * tourComMul * diffTax;
+  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul * fMul.oldMul * eduMul * diffTax; // 办公按商业税率，产值更高
+  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1) * fMul.indMul * fMul.oldMul * diffTax;
   // 地标旅游收入（v1.8）：随人口增长放大，庆典期间再 +8%
   let tour = 0;
   for (const p of (s.plants || [])) {
@@ -590,10 +652,15 @@ function settleMonth(s, st) {
   // v2.9：夜景灯光政策 → 地标 / 渡轮 / 地铁夜间客流与旅游收入 +15%
   if (pol.nightLight) tour *= 1.15;
   // v3.1：已打通外部城市 → 边贸 / 过境消费收入（随人口与岗位增长，有上限）
-  const extInc = (s.external && s.external.connected)
+  const extIncRaw = (s.external && s.external.connected)
     ? extMonthlyIncome(s, Math.min(6000, 450 + (s.pop || 0) * 0.35 + (s.jobsFilled || 0) * 0.3))
     : 0;
-  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc + extInc;
+  // v5.0：ETC 开通 → 边贸 +8%；货运铁路打通 → 边贸再 +（railBonus × 50%）
+  const extInc = Math.round(extIncRaw * etcIncomeMul(s) * (s.external && s.external.connected ? 1 + (s.railBonus || 0) * 0.5 : 1));
+  // v5.0：货运铁路月收入 + v5 月结汇总
+  const v5m = v5Monthly(s);
+  const railInc = v5m.railInc || 0;
+  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc + extInc + railInc;
   let roadUp = 0;
   // v3.1：城际高速由「省里」养护，不计入玩家每月道路维护费
   const extRoad = new Set();
@@ -624,6 +691,11 @@ function settleMonth(s, st) {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
     incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc), incBus: Math.round(busInc), incExt: extInc,
+    incRail: railInc, tourBoost: +(v5m.tourBoost || 0).toFixed(3), eduTax: +(v5m.eduTax || 1).toFixed(3),
+    railOpen: !!(s.rail && s.rail.open), railRoutes: (s.rail && s.rail.routes) ? s.rail.routes.length : 0,
+    waterLvl: +(s.waterLvl || 0).toFixed(2), drought: +(s.drought || 0).toFixed(2), sewOver: +(s.sewOver || 0).toFixed(2),
+    rawRatio: (s.raw && s.raw.ratio) || 1, eduRatio: +(s.eduRatio || 0).toFixed(2),
+    tourism: (s.tourism && s.tourism.visitors) || 0, modeShare: s.commute ? s.commute : null,
     metroTransfers: transfers, busRiders: busEco.totalRiders, budgetDelta: Math.round(budgetDelta),
     landmarks: st.landmarkCount || 0,
     incFee: congFee, expPolicy: policyUp, expLoan: interest, expBus: Math.round(busOps), loan: (s.loan && s.loan.amount) || 0,

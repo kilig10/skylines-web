@@ -12,6 +12,13 @@ import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
 import { achState } from './core/achievements.js';
 import { ensureExternal, checkExternal, EXT_VERSION } from './core/external.js'; // v3.1：对外城际高速 / 外部城市连接
 import { extStage, EXT_STAGE_NAMES, freightSummary } from './core/freight.js'; // v4.0：对外阶段 / 货运 / 老化
+// v5.0：深度模拟（天气 / 水 / 教育 / 事故 / 铁路 / 每日挑战 / 自定义难度）与 v5 UI
+import {
+  weatherForDay, WEATHER, etcOn, buyEtc, ETC_COST, dailyChallenge, todayKey, loadDailyRecord, saveDailyRecord,
+  makeShareCode, parseShareCode, normalizeCustom, CUSTOM_DEFAULT, ngPlusBonus, recoveryInfo, updateAccidents, PATH_TYPE,
+  dailySeed,
+} from './core/expansion.js';
+import { cityDataHtml, dailyHtml, customHtml, keybindHtml, shareCardHtml, toCsv, KEY_ACTIONS } from './ui/v5ui.js';
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
 // OrbitControls 的鼠标 / 触控模式常量（与 three 的 MOUSE.ROTATE / TOUCH.PAN / TOUCH.DOLLY_ROTATE 数值一致）
@@ -277,6 +284,7 @@ function exitChallenge() {
 function evalChallengeNow() {
   const c = state.challenge;
   if (!c || c.done || c.failed) return;
+  if (c.daily) return; // v5.0：每日挑战由 updateV5Frame 单独结算
   const ch = getChallenge(c.id);
   if (!ch) { state.challenge = null; return; }
   const ev = evalChallenge(state, ch);
@@ -571,6 +579,390 @@ document.addEventListener('click', (e) => {
   if (t && t.closest && t.closest('button, .q-line, .dvbtn')) audio.playClick();
 }, true);
 
+// ===========================================================================
+// v5.0：自定义键位 / 电台播报 / 电影镜头 / 小地图 / 城市数据面板 / CSV / 每日挑战 / 自定义难度
+// ===========================================================================
+const KEY_STORE = 'skylines-keybinds';
+function loadKeyBinds() { try { const o = JSON.parse(localStorage.getItem(KEY_STORE) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return {}; } }
+let keyBinds = loadKeyBinds();
+function saveKeyBinds() { writePref(KEY_STORE, JSON.stringify(keyBinds)); }
+let keyCapture = null;
+function keyActionFromCode(code) {
+  for (const [id, , def] of KEY_ACTIONS) { const b = keyBinds[id] || def; if (b === code) return id; }
+  return null;
+}
+function runKeyAction(id) {
+  switch (id) {
+    case 'road': setTool('road'); return true;
+    case 'bulldoze': setTool('bulldoze'); return true;
+    case 'zone1': setTool('zone1'); return true;
+    case 'zone2': setTool('zone2'); return true;
+    case 'zone3': setTool('zone3'); return true;
+    case 'zone4': setTool('zone4'); return true;
+    case 'landmark': setTool('landmark'); return true;
+    case 'busroute': setTool('busroute'); return true;
+    case 'terrain': setTool('terrain'); return true;
+    case 'expand': setTool('expand'); return true;
+    case 'photo': setPhotoMode(!photoMode); return true;
+    case 'pause': togglePause(); return true;
+    case 'undo': undo(); return true;
+    case 'home': homeCamera(); return true;
+    case 'cam': setCamMode((camMode + 1) % 4); return true;
+    default: return false;
+  }
+}
+
+// ---- 电台播报（Web Speech API，可开关） ----
+let radioOn = readPref('skylines-radio', '0') === '1';
+function radioSpeak(text) {
+  if (!radioOn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    const clean = String(text || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9%¥.,，。！？：、\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = 'zh-CN'; u.rate = 1.05; u.pitch = 1.0; u.volume = 0.9;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(u);
+  } catch (_) {}
+}
+function refreshRadioBtn() { const b = document.getElementById('btn-radio'); if (b) b.textContent = `📻 电台：${radioOn ? '开' : '关'}`; }
+refreshRadioBtn();
+
+// ---- 电影镜头（1 跟车 / 2 第一人称街景 / 3 自由飞行；C 切换） ----
+let camMode = 0;
+const CAM_NAMES = ['关', '跟车', '街景', '自由飞行'];
+function setCamMode(m) {
+  camMode = ((m | 0) % 4 + 4) % 4;
+  if (view) {
+    try { view.controls.enabled = camMode === 0; } catch (_) {}
+    if (camMode === 2) {
+      const t = view.controls.target;
+      view.camera.position.set(t.x + 11, 2.7, t.z + 11);
+    }
+  }
+  const b = document.getElementById('btn-cam');
+  if (b) b.textContent = `🎥 电影镜头：${CAM_NAMES[camMode]}`;
+  if (hud) hud.toast(camMode === 0 ? '🎥 电影镜头已关闭（恢复自由视角）' : `🎥 电影镜头：${CAM_NAMES[camMode]}（按 C 切换下一种，WASD 平移${camMode === 3 ? ' / QE 升降' : ''}）`, 2400);
+  return camMode;
+}
+function updateV5Camera(dt) {
+  if (!view || !camMode) return;
+  const cam = view.camera, tgt = view.controls.target;
+  if (camMode === 1) {
+    const lead = view.carLead ? view.carLead(tgt.x, tgt.z) : null;
+    const L = lead || { x: tgt.x, z: tgt.z, dx: 1, dz: 0 };
+    const tx = L.x - L.dx * 15, ty = 8.2, tz = L.z - L.dz * 15;
+    const k = Math.min(1, dt * 2.6);
+    cam.position.x += (tx - cam.position.x) * k; cam.position.y += (ty - cam.position.y) * k; cam.position.z += (tz - cam.position.z) * k;
+    tgt.x += (L.x - tgt.x) * 0.12; tgt.z += (L.z - tgt.z) * 0.12;
+    cam.lookAt(L.x + L.dx * 6, 2.4, L.z + L.dz * 6);
+  } else if (camMode === 2) {
+    const cx = tgt.x, cz = tgt.z;
+    cam.position.y += (2.7 - cam.position.y) * Math.min(1, dt * 4);
+    const dx = cam.position.x - cx, dz = cam.position.z - cz, l = Math.hypot(dx, dz) || 1;
+    // 站在街角，朝街道纵深看过去（镜头外围 → 注视点方向再延伸 30 米）
+    cam.lookAt(cx - (dx / l) * 12, 3.4, cz - (dz / l) * 12);
+  } else if (camMode === 3) {
+    const sp = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 55 : 24) * dt;
+    const e = cam.matrixWorld.elements;
+    let fx = -e[8], fz = -e[10]; const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+    const rx = -fz, rz = fx;
+    let mx = 0, mz = 0, my = 0;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+    if (keys.has('KeyE') || keys.has('Space')) my += 1;
+    if (keys.has('KeyQ')) my -= 1;
+    cam.position.x += (fx * mz + rx * mx) * sp; cam.position.z += (fz * mz + rz * mx) * sp; cam.position.y += my * sp * 0.8;
+    cam.position.y = Math.max(2, cam.position.y);
+    tgt.x = cam.position.x + fx * 22; tgt.y = cam.position.y; tgt.z = cam.position.z + fz * 22;
+  }
+}
+
+// ---- v5.0 小地图（重现 + 升级：道路 / 建筑 / 水域 / 视野框 / 问题点闪烁 / 点击跳转） ----
+const mmCanvas = document.createElement('canvas');
+mmCanvas.id = 'v5-minimap'; mmCanvas.width = 360; mmCanvas.height = 360; mmCanvas.title = '小地图：点击跳转镜头；红点=事故，橙点=火灾，黄点=未接通高速';
+document.body.appendChild(mmCanvas);
+const mmCtx = mmCanvas.getContext('2d');
+let mmAcc = 0;
+let mmIssues = [];
+function drawMiniMap(now) {
+  if (!mmCtx || !state) return;
+  const S = mmCanvas.width;
+  const k = S / N;
+  mmCtx.fillStyle = '#0e1a22'; mmCtx.fillRect(0, 0, S, S);
+  // 水域
+  try {
+    const TM = terrainMap();
+    mmCtx.fillStyle = '#1b5570';
+    for (let z = 0; z < N; z += 3) for (let x = 0; x < N; x += 3) if (TM.depth[z * N + x] > 0.08) mmCtx.fillRect(x * k, z * k, 3 * k + 0.6, 3 * k + 0.6);
+  } catch (_) {}
+  // 已解锁区域边界（暗色上叠一点亮）
+  mmCtx.fillStyle = 'rgba(255,255,255,0.04)';
+  if (state.unlocked) {
+    for (let t = 0; t < state.unlocked.length; t++) if (state.unlocked[t]) mmCtx.fillRect((t % 10) * 10 * k, Math.floor(t / 10) * 10 * k, 10 * k, 10 * k);
+  }
+  // 道路
+  const R = state.roads; const list = state._roadList;
+  mmCtx.fillStyle = '#c8d2da';
+  if (list && list.length) { for (let q = 0; q < list.length; q++) { const i = list[q]; mmCtx.fillRect((i % N) * k, ((i / N) | 0) * k, Math.max(1, k), Math.max(1, k)); } }
+  else { for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) { const t = R[z * N + x]; if (t) { mmCtx.fillStyle = t === PATH_TYPE ? '#7fbf8a' : '#c8d2da'; mmCtx.fillRect(x * k, z * k, Math.max(1, k), Math.max(1, k)); } } }
+  // 建筑
+  const bc = { 1: '#56c46a', 2: '#4aa3ff', 3: '#f0b03a', 4: '#35c9b6' };
+  for (const b of (state.buildings || [])) { mmCtx.fillStyle = bc[b.type] || '#aaa'; mmCtx.fillRect(b.x * k, b.z * k, Math.max(1.2, k * 1.2), Math.max(1.2, k * 1.2)); }
+  // 城际高速
+  if (state.external && state.external.stubs) {
+    for (const st of state.external.stubs) {
+      mmCtx.fillStyle = st.connected ? '#48d17a' : '#ffb03a';
+      for (const c of st.cells) mmCtx.fillRect(c[0] * k, c[1] * k, Math.max(1.2, k * 1.3), Math.max(1.2, k * 1.3));
+    }
+  }
+  // 问题点
+  mmIssues = [];
+  const fl = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin((now || performance.now()) / 220));
+  for (const a of (state.accidents || [])) mmIssues.push({ x: a.x, z: a.z, color: '#ff4d4d', label: '交通事故' });
+  for (const f of (state.fires || [])) mmIssues.push({ x: f.x, z: f.z, color: '#ff9a2e', label: '火灾' });
+  for (const st of ((state.external && state.external.stubs) || [])) if (!st.connected && st.end) mmIssues.push({ x: st.end[0], z: st.end[1], color: '#ffd24a', label: '未接通城际高速' });
+  for (const it of mmIssues) {
+    it.nx = (it.x + 0.5) / N; it.ny = (it.z + 0.5) / N;
+    mmCtx.globalAlpha = fl; mmCtx.fillStyle = it.color;
+    mmCtx.beginPath(); mmCtx.arc(it.nx * S, it.ny * S, 6, 0, Math.PI * 2); mmCtx.fill();
+    mmCtx.strokeStyle = '#fff'; mmCtx.lineWidth = 1.5; mmCtx.stroke();
+  }
+  mmCtx.globalAlpha = 1;
+  // 视野框
+  if (view) {
+    const t = view.controls.target;
+    const dc = view.camera.position.distanceTo(t);
+    const rad = clamp(dc * 0.55 / CELL, 6, N * 0.45);
+    const cx = clamp(((t.x + WORLD / 2) / CELL) * k, 0, S), cz = clamp(((t.z + WORLD / 2) / CELL) * k, 0, S), rr = rad * k;
+    mmCtx.strokeStyle = '#ffffff'; mmCtx.lineWidth = 2; mmCtx.globalAlpha = 0.85;
+    mmCtx.strokeRect(clamp(cx - rr, 0, S), clamp(cz - rr, 0, S), Math.min(rr * 2, S), Math.min(rr * 2, S));
+    mmCtx.globalAlpha = 1;
+  }
+  mmCtx.strokeStyle = 'rgba(255,255,255,0.25)'; mmCtx.lineWidth = 2; mmCtx.strokeRect(0, 0, S, S);
+}
+mmCanvas.addEventListener('click', (e) => {
+  if (!view) return;
+  const r = mmCanvas.getBoundingClientRect();
+  const nx = clamp((e.clientX - r.left) / r.width, 0, 1), nz = clamp((e.clientY - r.top) / r.height, 0, 1);
+  let hit = null;
+  for (const it of mmIssues) { if (Math.hypot((it.nx - nx) * r.width, (it.ny - nz) * r.height) < 12) { hit = it; break; } }
+  const tx = hit ? hit.x : Math.floor(nx * N), tz = hit ? hit.z : Math.floor(nz * N);
+  centerCameraAt((tx + 0.5) * CELL - WORLD / 2, (tz + 0.5) * CELL - WORLD / 2);
+  if (hit && hud) hud.toast(`📍 已跳转到：${hit.label}（${hit.x}, ${hit.z}）`, 2000);
+});
+
+// ---- v5.0 面板与按钮 ----
+function openCityPanel() {
+  if (!hud) return;
+  hud.hideMenu();
+  hud.showV5('📊 城市数据（v5.0）', cityDataHtml(state));
+}
+function openDailyPanel() {
+  if (!hud) return;
+  hud.hideMenu();
+  hud.showV5('📅 每日挑战 / 成绩卡', dailyHtml(state));
+}
+function openCustomPanel() {
+  if (!hud) return;
+  hud.hideMenu();
+  hud.showV5('🎛 自定义难度 / 新游戏+', customHtml(state));
+}
+function openKeybindPanel() {
+  if (!hud) return;
+  hud.hideMenu();
+  hud.showV5('⌨ 自定义快捷键', keybindHtml(keyBinds));
+}
+function downloadText(filename, text, mime = 'text/csv;charset=utf-8') {
+  try {
+    const blob = new Blob([text], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(a.href); a.remove(); } catch (_) {} }, 800);
+  } catch (_) {}
+}
+function exportCityCsv() { downloadText(`skylines-day${state.day}.csv`, toCsv(state)); if (hud) hud.toast('📑 已导出 CSV（月报 / 预算 / 城市指标）', 2400); }
+
+function startCustomGame(custom, ng = false) {
+  const c = normalizeCustom(custom);
+  pushUndo();
+  terraReset();
+  const prevAch = (state.ach || []).slice();
+  const bonus = ng ? ngPlusBonus(state) : 0;
+  const ns = createState('custom');
+  ns.difficulty = 'custom';
+  ns.custom = c;
+  ns.money = c.money + bonus;
+  if (ng) { ns.ngPlus = true; ns.ach = prevAch; ns.money = c.money + bonus; }
+  state = ns;
+  challengeCheckDay = -1;
+  resyncAll();
+  if (hud) { hud.hideMenu(); hud.hideV5 && hud.hideV5(); }
+  hud.update(state, tool);
+  hud.toast(`🎛 自定义新游戏开始：资金 ¥${Math.round(state.money).toLocaleString('zh-CN')} · 税率 ×${c.taxMul} · 灾害 ×${c.eventMul} · 需求 ×${c.demandMul}${ng ? ' · 新游戏+ 已继承成就' : ''}`, 4200);
+  audio.playSuccess();
+  return state;
+}
+function startDailyRun() {
+  const ch = dailyChallenge(todayKey());
+  pushUndo();
+  terraReset();
+  const ns = createState('normal');
+  buildChallengeStart(ns, ch);
+  ns.money = ch.money;
+  ns.challenge = { id: 'daily', daily: true, date: ch.date, seed: ch.seed, startDay: 0, deadline: ch.days, done: false, failed: false, stars: 0 };
+  state = ns;
+  challengeCheckDay = -1;
+  resyncAll();
+  if (hud) { hud.hideMenu(); hud.hideV5 && hud.hideV5(); hud.hideChallenge && hud.hideChallenge(); }
+  hideDvTip();
+  if (tool !== 'none') setTool('none');
+  homeCamera();
+  hud.update(state, tool);
+  hud.toast(`📅 每日挑战 ${ch.date} 开始：${ch.days} 天内人口达到 ${ch.goal.pop}（今日种子 ${ch.seed}）`, 4600);
+  audio.playSuccess();
+}
+function renderShareCard() {
+  const out = document.getElementById('v5-share-out');
+  if (!out) return;
+  out.innerHTML = shareCardHtml(state);
+  const code = makeShareCode({ date: todayKey(), pop: state.pop || 0, day: state.day || 0, happy: state.happiness || 0, stars: (state.challenge && state.challenge.stars) || 0 });
+  const cv = document.getElementById('v5-share-cv');
+  if (cv) {
+    const c = cv.getContext('2d');
+    const g = c.createLinearGradient(0, 0, 640, 360); g.addColorStop(0, '#0f2027'); g.addColorStop(1, '#2c5364');
+    c.fillStyle = g; c.fillRect(0, 0, 640, 360);
+    c.fillStyle = '#ffd24a'; c.font = 'bold 34px sans-serif'; c.fillText('天际线 Web · 城市成绩卡', 36, 64);
+    c.fillStyle = '#ffffff'; c.font = 'bold 54px sans-serif'; c.fillText(`人口 ${Math.round(state.pop || 0).toLocaleString('zh-CN')}`, 36, 150);
+    c.font = '24px sans-serif'; c.fillStyle = '#cfe3ef';
+    c.fillText(`第 ${Math.round(state.day || 0)} 天 · 满意度 ${state.happiness || 0}% · 资产 ¥${Math.round(state.money || 0).toLocaleString('zh-CN')}`, 36, 205);
+    c.fillText(`天气 ${(state.wx && state.wx.label) || ''} · 通勤 ${state.commuteAvgMin || 0} 分钟 · 游客 ${state.tourists || 0} 人`, 36, 245);
+    c.fillStyle = '#9fe8c5'; c.font = 'bold 26px monospace'; c.fillText(code, 36, 312);
+  }
+  const dl = out.querySelector('[data-act="share-dl"]');
+  if (dl) dl.addEventListener('click', () => {
+    const cv2 = document.getElementById('v5-share-cv');
+    if (!cv2) return;
+    try { const a = document.createElement('a'); a.href = cv2.toDataURL('image/png'); a.download = `skylines-score-${todayKey()}.png`; document.body.appendChild(a); a.click(); a.remove(); } catch (_) {}
+  });
+}
+function closeAllModals() { try { hud && hud.hideV5 && hud.hideV5(); } catch (_) {} }
+
+// 面板内事件委托（按钮 / 键位录制）
+document.addEventListener('click', (e) => {
+  const t = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+  if (!t) return;
+  const act = t.dataset.act;
+  if (act === 'etc') { const err = buyEtc(state); if (hud) hud.toast(err || '🎫 ETC 车道已开通（边贸 +8%，排队大幅缓解）', 2600); hud.update(state, tool); openCityPanel(); }
+  else if (act === 'daily-start') { startDailyRun(); }
+  else if (act === 'share-card') { renderShareCard(); }
+  else if (act === 'custom-start') {
+    const gv = (id, d) => { const el = document.getElementById(id); return el ? Number(el.value) : d; };
+    startCustomGame({ money: gv('v5-c-money', 200000), eventMul: gv('v5-c-event', 1), demandMul: gv('v5-c-demand', 1), taxMul: gv('v5-c-tax', 1), seed: gv('v5-c-seed', 0) }, false);
+  }
+  else if (act === 'ngplus') {
+    const gv = (id, d) => { const el = document.getElementById(id); return el ? Number(el.value) : d; };
+    startCustomGame({ money: gv('v5-c-money', 200000), eventMul: gv('v5-c-event', 1), demandMul: gv('v5-c-demand', 1), taxMul: gv('v5-c-tax', 1), seed: gv('v5-c-seed', 0) }, true);
+  }
+  else if (act === 'keys-reset') { keyBinds = {}; saveKeyBinds(); openKeybindPanel(); if (hud) hud.toast('↺ 快捷键已恢复默认', 1800); }
+});
+document.addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.keyId) { keyCapture = t.dataset.keyId; t.value = '按下新按键…'; }
+});
+document.addEventListener('focusout', (e) => {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.keyId) { keyCapture = null; t.value = (keyBinds[t.dataset.keyId] || t.dataset.def); }
+});
+
+// 菜单按钮绑定
+document.getElementById('btn-city')?.addEventListener('click', (e) => { openCityPanel(); e.currentTarget.blur(); });
+document.getElementById('btn-csv')?.addEventListener('click', (e) => { exportCityCsv(); e.currentTarget.blur(); });
+document.getElementById('btn-daily')?.addEventListener('click', (e) => { openDailyPanel(); e.currentTarget.blur(); });
+document.getElementById('btn-custom')?.addEventListener('click', (e) => { openCustomPanel(); e.currentTarget.blur(); });
+document.getElementById('btn-keybind')?.addEventListener('click', (e) => { openKeybindPanel(); e.currentTarget.blur(); });
+document.getElementById('btn-cam')?.addEventListener('click', (e) => { hud && hud.hideMenu(); setCamMode((camMode + 1) % 4); e.currentTarget.blur(); });
+document.getElementById('btn-radio')?.addEventListener('click', (e) => { radioOn = !radioOn; writePref('skylines-radio', radioOn ? '1' : '0'); refreshRadioBtn(); if (radioOn) radioSpeak('城市播报电台已开启'); if (hud) hud.toast(radioOn ? '📻 电台播报已开启（里程碑 / 灾害预警 / 收费站收入）' : '📻 电台播报已关闭', 2000); e.currentTarget.blur(); });
+document.getElementById('btn-etc')?.addEventListener('click', (e) => { hud && hud.hideMenu(); const err = buyEtc(state); if (hud) hud.toast(err || '🎫 ETC 车道已开通（边贸 +8%，收费站排队大幅缓解）', 2800); hud.update(state, tool); e.currentTarget.blur(); });
+
+// v5.0 每帧钩子：电影镜头 / 小地图 / 火灾与事故派车 / 除雪车 / 事故派清障 / 每日挑战结算
+let v5DispAcc = 0;
+function updateV5Frame(dt, now) {
+  if (camMode) updateV5Camera(dt);
+  // 火灾：消防车沿 A* 路网赶赴现场
+  if (state.fireDispatch && view && view.dispatchServiceAt) {
+    try { view.dispatchServiceAt(state, 1, state.fireDispatch.x, state.fireDispatch.z, 'fire'); } catch (_) {}
+    state.fireDispatch = null;
+  }
+  // 事故：清障车（警务服务车辆）赶往事故点；暴雪天环卫车沿主干道除雪作业
+  v5DispAcc += dt;
+  if (v5DispAcc > 3.5) {
+    v5DispAcc = 0;
+    try {
+      if (view && view.dispatchServiceAt) {
+        if (state.accidents && state.accidents.length) { const a = state.accidents[0]; view.dispatchServiceAt(state, 4, a.x, a.z, 'police'); }
+        const wkind = state.weatherKind || 'clear';
+        if ((wkind === 'snow' || wkind === 'blizzard') && state.plants && state.plants.some((p) => p.spec === 'garbage1' || p.spec === 'garbage2')) {
+          const rc = state._roadList || [];
+          if (rc.length) {
+            const idxR = rc[Math.floor(Math.random() * rc.length)];
+            view.dispatchServiceAt(state, 3, idxR % N, (idxR / N) | 0, 'garbage');
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  // 每日挑战结算
+  if (state.challenge && state.challenge.daily && !state.challenge.done && !state.challenge.failed) {
+    const dch = dailyChallenge(state.challenge.date || todayKey());
+    if ((state.pop || 0) >= dch.goal.pop) {
+      const c = state.challenge;
+      c.done = true; c.stars = Math.max(1, 3 - Math.floor((state.day - c.startDay) / (dch.days * 0.35)));
+      state.money += dch.reward;
+      const code = makeShareCode({ date: dch.date, pop: state.pop, day: state.day, happy: state.happiness, stars: c.stars });
+      const prev = loadDailyRecord(dch.date);
+      if (!prev || (state.day < prev.day)) saveDailyRecord({ date: dch.date, pop: Math.round(state.pop), day: state.day, happy: state.happiness, stars: c.stars, code });
+      if (hud) hud.toast(`🎉 每日挑战完成！${'⭐'.repeat(c.stars)} 奖励 ¥${dch.reward.toLocaleString('zh-CN')}，分享码 ${code}`, 5200);
+      audio.playSuccess(); radioSpeak(`每日挑战完成，人口${Math.round(state.pop)}人，分享码已生成`);
+    } else if (state.day - state.challenge.startDay >= dch.days) {
+      state.challenge.failed = true;
+      if (hud) hud.toast('⌛ 每日挑战超时未完成——可在菜单「📅 每日挑战」重新开始', 4200);
+    }
+  }
+  // 小地图 4Hz
+  mmAcc += dt;
+  if (mmAcc >= 0.25) { mmAcc = 0; try { drawMiniMap(now); } catch (_) {} }
+  // 状态自动刷新（城市数据面板开着时每 0.5 秒刷新内容）
+  if (hud && hud.isV5Open && hud.isV5Open()) {
+    v5PanelAcc += dt;
+    if (v5PanelAcc > 0.6) {
+      v5PanelAcc = 0;
+      const title = document.getElementById('v5-title');
+      const tt = title ? title.textContent : '';
+      if (tt.includes('城市数据')) hud.showV5(tt, cityDataHtml(state));
+      else if (tt.includes('自定义')) { const act = document.activeElement; if (!act || !/INPUT|TEXTAREA/.test(act.tagName)) hud.showV5(tt, customHtml(state)); }
+    }
+  }
+}
+let v5PanelAcc = 0;
+// v5.0 自检入口
+function v5Info() {
+  const w = state.wx || weatherForDay(state.day, state.season || 0);
+  return {
+    weather: w, weatherKind: state.weatherKind, weatherLabel: state.weatherLabel, weatherSlow: state.weatherSlow,
+    weatherPower: state.weatherPower, fog: state.fogLevel, windMul: state.windMul,
+    water: state.envWater || null, waterLvl: state.waterLvl, drought: state.drought, sewOver: state.sewOver,
+    society: state.society || null, eduRatio: state.eduRatio, raw: state.raw || null, tourism: state.tourism || null,
+    commute: state.commute || null, rail: state.rail || null, accidents: (state.accidents || []).length,
+    fires: (state.fires || []).length, recovery: recoveryInfo(state), etc: etcOn(state), tollF: state._tollF || 1,
+    custom: state.custom || null, ngPlus: !!state.ngPlus, pathCells: (() => { let n = 0; const R = state.roads; for (let i = 0; i < R.length; i++) if (R[i] === PATH_TYPE) n++; return n; })(),
+    view: view && view.v5stats ? view.v5stats() : null,
+  };
+}
+
 // 调试入口：控制台可用 __skylines.state 查看/修改游戏状态
 window.__skylines = {
   get state() { return state; }, get view() { return view; }, get hud() { return hud; }, audio, advanceDays: (n) => advanceDays(state, n),
@@ -633,6 +1025,23 @@ window.__skylines = {
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps, hw: view ? view.hw.gpu : '', hwLevel: view ? view.hw.level : '', autoIdx: view ? view.hw.autoIdx : 0, info: view ? view.renderInfo : null }),
   // v4.0：新界面功能自检（高速指引 / 气泡 / 性能面板 / 延时摄影 / 语言）
   get v4() { return { guide: guideInfo, bubbles: bubbles.length, perfOpen, timelapse: tlOn, lang: langCur }; },
+  // v5.0：深度扩展自检与操作入口
+  get v5() { return { ...v5Info(), camMode, camName: CAM_NAMES[camMode], radio: radioOn, keyBinds: { ...keyBinds } }; },
+  v5act: (name, a, b) => {
+    if (name === 'panel') { if (a === 'city') openCityPanel(); else if (a === 'daily') openDailyPanel(); else if (a === 'custom') openCustomPanel(); else if (a === 'keys') openKeybindPanel(); return hud && hud.isV5Open ? hud.isV5Open() : false; }
+    if (name === 'cam') return setCamMode(a === undefined ? (camMode + 1) % 4 : a);
+    if (name === 'radio') { radioOn = typeof a === 'boolean' ? a : !radioOn; writePref('skylines-radio', radioOn ? '1' : '0'); refreshRadioBtn(); return radioOn; }
+    if (name === 'csv') { exportCityCsv(); return toCsv(state).length; }
+    if (name === 'daily') { startDailyRun(); return state.challenge; }
+    if (name === 'custom') { startCustomGame(a || CUSTOM_DEFAULT, !!b); return { money: state.money, difficulty: state.difficulty, custom: state.custom, ngPlus: !!state.ngPlus, ach: (state.ach || []).length }; }
+    if (name === 'keybind') { if (a === 'reset') { keyBinds = {}; saveKeyBinds(); } else if (a && b) { const conflict = KEY_ACTIONS.find(([id, , def]) => id !== a && (keyBinds[id] || def) === b); if (conflict) return { ok: false, conflict: conflict[1] }; keyBinds[a] = b; saveKeyBinds(); } return { ok: true, keys: { ...keyBinds } }; }
+    if (name === 'share') { renderShareCard(); return true; }
+    if (name === 'etc') { return buyEtc(state) || 'ok'; }
+    if (name === 'minimap') { drawMiniMap(performance.now()); return { issues: mmIssues.length }; }
+    if (name === 'dispatch') { if (view && view.dispatchServiceAt) return view.dispatchServiceAt(state, a || 1, b ? b[0] : (view.controls.target.x + WORLD / 2) / CELL, b ? b[1] : (view.controls.target.z + WORLD / 2) / CELL, 'fire'); return false; }
+    return null;
+  },
+  v5Info,
   toggleDiag: () => { if (btnDiagEl) btnDiagEl.click(); return perfOpen; },
   setLang: (l) => { applyLang(l); return langCur; },
   timelapse: (on) => { if (on === false) stopTimelapse(true, false); else if (!tlOn) startTimelapse(); return tlOn; },
@@ -1320,12 +1729,33 @@ function handleInfoTap(cx, cy) {
   const cell = view.pickCellStack ? view.pickCellStack(cx, cy, (x, z) => !!buildInfoAt(x, z)) : (view.pickCell ? view.pickCell(cx, cy) : null);
   if (!cell) { infoSel = null; hud.hideBuildingInfo(); return; }
   const info = buildInfoAt(cell[0], cell[1]);
-  if (info) { infoSel = { x: cell[0], z: cell[1] }; hud.showBuildingInfo(info); }
+  if (info) {
+    infoSel = { x: cell[0], z: cell[1] }; hud.showBuildingInfo(info);
+    // v5.0：点开缺货商店 → 高亮最近的供货工厂并画出货车路线（10 秒自动隐藏）
+    try {
+      const bidx = state.bGrid ? state.bGrid[cell[1] * N + cell[0]] : -1;
+      const b = bidx >= 0 ? state.buildings[bidx] : null;
+      if (b && b.type === 2 && (b.stock === undefined ? 0.7 : b.stock) < 0.3 && view.showSupplyRoute) {
+        let best = null, bd = 1e9;
+        for (const f of state.buildings) {
+          if (f.type !== 3) continue;
+          if ((f.outStock || 0) < 0.35 && f.level < 2) continue;
+          const d = Math.abs(f.x - cell[0]) + Math.abs(f.z - cell[1]);
+          if (d < bd) { bd = d; best = f; }
+        }
+        if (best) {
+          view.showSupplyRoute(best.x, best.z, cell[0], cell[1]);
+          hud.toast(`🚚 该商店缺货（库存 ${Math.round((b.stock || 0) * 100)}%）→ 已高亮最近供货工厂（${best.x}, ${best.z}，距 ${bd} 格）并显示货车路线`, 4200);
+        } else hud.toast('🚚 该商店缺货，但城内暂时没有余货工厂——多划工业区并打通道路', 3200);
+      }
+    } catch (_) {}
+  }
   else { infoSel = null; hud.hideBuildingInfo(); }
 }
 
 // ---------- 鼠标 / 触屏交互 ----------
 const touchIds = new Set();
+let lpTimer = 0, lpStart = null; // v5.0：手机长按 → 框选 / 连续作业
 function bindCanvasEvents() {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1359,10 +1789,24 @@ function bindCanvasEvents() {
     lastPaintKey = cell[0] + ',' + cell[1];
     lastPaintCell = cell;
     applyToolAt(cell[0], cell[1]);
+    // v5.0 手机手势：单指按住 0.42 秒 → 进入框选（区划 / 推土机 / 道路），随后拖动框选区域松手批量应用；不松手直接拖动则保持连续铺路
+    if (e.pointerType === 'touch' && BOX_TOOLS.has(tool)) {
+      lpStart = { x: e.clientX, y: e.clientY };
+      clearTimeout(lpTimer);
+      lpTimer = setTimeout(() => {
+        lpTimer = 0;
+        if (lpStart && BOX_TOOLS.has(tool)) {
+          painting = false; boxStart = cell; boxCur = cell; lastPaintCell = null;
+          view.setHover(null, null);
+          hud.toast('▭ 框选模式：继续拖动选择区域，松手批量应用', 1800);
+        }
+      }, 420);
+    }
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (lpStart && Math.hypot(e.clientX - lpStart.x, e.clientY - lpStart.y) > 12) { clearTimeout(lpTimer); lpTimer = 0; lpStart = null; }
     if (infoDown && e.pointerId === infoDown.id && Math.hypot(e.clientX - infoDown.x, e.clientY - infoDown.y) > 7) infoDown = null; // 在拖镜头
     if (e.pointerType === 'touch' && touchIds.size > 1) return; // 双指手势中不更新笔刷预览
     const cell = view.pickCell(e.clientX, e.clientY);
@@ -1378,6 +1822,7 @@ function bindCanvasEvents() {
   });
 
   function endPaint(e) {
+    clearTimeout(lpTimer); lpTimer = 0; lpStart = null;
     if (e && e.pointerType === 'touch') {
       touchIds.delete(e.pointerId);
       // 触屏没有 hover：抬手后把笔刷预览清掉
@@ -1624,8 +2069,34 @@ for (const btn of document.querySelectorAll('.tool')) {
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    // v5.0：键位录制中（只读输入框，焦点在其上时照常处理）
+    if (keyCapture) {
+      e.preventDefault(); e.stopPropagation();
+      const code = e.code;
+      if (code === 'Escape') { const t = document.activeElement; if (t && t.blur) t.blur(); keyCapture = null; return; }
+      const conflict = KEY_ACTIONS.find(([id, , def]) => id !== keyCapture && (keyBinds[id] || def) === code);
+      const msg = document.getElementById('v5-key-msg');
+      if (conflict) {
+        if (msg) msg.textContent = `⚠ 冲突：${code} 已被「${conflict[1]}」占用，请换一个按键（或先修改那一项）`;
+        const t = document.activeElement; if (t && t.blur) t.blur(); keyCapture = null; return;
+      }
+      keyBinds[keyCapture] = code; saveKeyBinds(); keyCapture = null;
+      const t = document.activeElement; if (t && t.blur) t.blur();
+      openKeybindPanel();
+      if (hud) hud.toast('⌨ 快捷键已保存', 1600);
+      return;
+    }
+    return;
+  }
   keys.add(e.code);
+  if (keyCapture) { e.preventDefault(); return; }
+  // v5.0：自定义键位（不按 Ctrl 的纯按键先走键位映射，映射不到则落到下方旧默认键）
+  if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+    const v5act = keyActionFromCode(e.code);
+    if (v5act === 'pause' || v5act === 'home' || v5act === 'cam') e.preventDefault();
+    if (v5act && runKeyAction(v5act)) return;
+  }
   if (e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); }
   else if (e.code === 'Space') { e.preventDefault(); togglePause(); }
   else if (e.code === 'KeyR') setTool('road');
@@ -1642,7 +2113,9 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
   else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
-    if (hud.isKeysOpen && hud.isKeysOpen()) hud.hideKeys();
+    if (hud.isV5Open && hud.isV5Open()) hud.hideV5();
+    else if (camMode) setCamMode(0);
+    else if (hud.isKeysOpen && hud.isKeysOpen()) hud.hideKeys();
     else if (hud.isMsgOpen && hud.isMsgOpen()) hud.hideMsg();
     else if (hud.isChallengeOpen && hud.isChallengeOpen()) hud.hideChallenge();
     else if (hud.isSheetOpen()) hud.closeSheets();
@@ -1678,6 +2151,7 @@ window.addEventListener('blur', () => keys.clear());
 const fwd = { x: 0, y: 0, z: 0 };
 const right = { x: 0, y: 0, z: 0 };
 function updateCameraPan(dt) {
+  if (camMode) return; // v5.0：电影镜头接管时不由自由镜头平移
   let mx = 0, mz = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
   if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
@@ -1745,7 +2219,11 @@ function currentAmbience() {
   // v4.0：离城际高速越近 / 已打通且人口越多，车流底噪越明显
   const hwOn = !!(state.external && state.external.connected);
   const highway = clamp((hwOn ? 0.35 + 0.5 * popF : 0.12) * (0.6 + 0.4 * dayF), 0, 1);
-  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day), challengeLeft: chLeft, highway };
+  // v5.0：雨声分层——小雨 / 暴雨 / 雷暴（storm 层 + 更密的溅水声）
+  let storm = 0, kind = '';
+  try { const wi = view && view.weatherInfo ? view.weatherInfo() : null; kind = wi ? (wi.kind || '') : ''; } catch (_) {}
+  if (kind === 'storm') storm = 1; else if (kind === 'blizzard') storm = 0.45;
+  return { dayF, nightF: 1 - dayF, rainF, storm, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day), challengeLeft: chLeft, highway };
 }
 
 // ---------- v4.0：城际高速指引 / 市民气泡 / 性能诊断 / 延时摄影 / 界面语言 ----------
@@ -2136,12 +2614,14 @@ function frame() {
   view.updatePeds(dt, state);
   if (view.updateMetro) view.updateMetro(dt);
   updateCameraPan(dt);
-  view.controls.update();
+  if (!camMode) view.controls.update();
   try { view.renderer.info.reset(); } catch (_) {}
   view.updateEnv(state, dt);
   view.render();
   // v4.0：高速指引箭头 / 市民气泡 / 延时摄影 / 性能诊断面板
   try { updateV4Ui(dt, now); } catch (_) {}
+  // v5.0：电影镜头 / 小地图 / 消防与清障派车 / 除雪车 / 每日挑战结算 / 面板刷新
+  try { updateV5Frame(dt, now); } catch (_) {}
   // v4.0：雷暴闪电 → 远雷音效（低通噪声，不刺耳）
   if (view.consumeLightning) { try { if (view.consumeLightning() > 0) audio.playThunder(); } catch (_) {} }
 
@@ -2221,6 +2701,8 @@ function frame() {
   if (state.lastEvent && state.lastEvent.day !== lastEventShown) {
     lastEventShown = state.lastEvent.day;
     hud.toast(state.lastEvent.text, 3200);
+    // v5.0：城市播报电台（里程碑 / 灾害预警 / 任务完成 / 收费站与边贸收入）
+    if (state.lastEventKind === 'quest' || state.lastEventKind === 'ext' || state.lastEvent.event || String(state.lastEvent.text || '').includes('里程碑') || String(state.lastEvent.text || '').includes('边贸') || String(state.lastEvent.text || '').includes('收费站')) radioSpeak(state.lastEvent.text);
     // v1.8：事件 / 任务完成时给一点声音反馈
     if (state.lastEventKind === 'quest') audio.playSuccess();
     else if (state.lastEventKind === 'ext') {

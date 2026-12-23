@@ -2,6 +2,7 @@
 // 每个事件持续若干天，通过 s.powerMul / s.trafficMul 影响模拟（city.js / traffic.js 读取），
 // 满意度与财政收入影响在 sim.js 里结算。
 import { CELL, WORLD, waterDepth, diffOf } from './config.js';
+import { startRecovery, RECOVERY_DAYS } from './expansion.js';
 
 export const EVENTS = {
   heatwave: { name: '热浪', icon: '🌡️', days: 4, color: '#ff8a3d', desc: '空调负荷飙升：用电需求 +25%，居民满意度 −4', seasons: [2] },
@@ -40,7 +41,10 @@ export function tickEvents(s) {
     const def = EVENTS[ev.type] || { name: ev.type, icon: '📋' };
     const loss = Math.round(s._evLoss || 0);
     s._evLoss = 0;
-    s.lastEvent = { day: s.day, text: `📊 损失报告：「${def.name}」已结束，直接经济损失约 ¥${loss.toLocaleString('zh-CN')}${loss > 0 ? '（含损毁建筑，记得重建并考虑应急拨款 / 抗震设防）' : '（城市平稳度过）'}` };
+    // v5.0：灾害（洪涝 / 暴雪 / 地震 / 暴雨）结束后进入恢复期：道路限速、建筑减速修复、满意度临时下降
+    const dis = ev.type === 'flood' || ev.type === 'rainstorm' || ev.type === 'blizzard' || ev.type === 'quake';
+    if (dis) startRecovery(s, RECOVERY_DAYS);
+    s.lastEvent = { day: s.day, text: `📊 损失报告：「${def.name}」已结束，直接经济损失约 ¥${loss.toLocaleString('zh-CN')}${dis ? `；进入 ${RECOVERY_DAYS} 天灾后恢复期（道路限速、建筑减速修复）` : ''}${loss > 0 ? '（含损毁建筑，记得重建并考虑应急拨款 / 抗震设防）' : '（城市平稳度过）'}` };
     s.lastEventKind = 'warn';
   }
   if (s.eventCooldown > 0) s.eventCooldown--;

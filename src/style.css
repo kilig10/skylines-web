@@ -971,3 +971,43 @@ body.rmotion .ext-arrow .ext-ring { animation: none; }
   body.mobile-ui .ext-arrow { top: auto !important; bottom: 132px !important; }
   #perf-panel { top: auto; bottom: 150px; right: 10px; width: 200px; }
 }
+
+/* ================= v5.0：城市数据面板 / 小地图 / 成绩卡 ================= */
+#v5 { width: min(760px, calc(100vw - 24px)); max-height: min(84vh, 760px); overflow: auto; z-index: 260; }
+#v5 h4 { margin: 0 0 6px; font-size: 14px; }
+#v5 p { margin: 4px 0; font-size: 12.5px; line-height: 1.55; }
+#v5 small { color: #9fb3c2; font-size: 11.5px; }
+#v5 .v5-sec { padding: 10px 12px; margin-bottom: 8px; border-radius: 10px; background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.07); }
+#v5 .v5-sec.v5-inner { margin-top: 10px; background: rgba(255,210,74,0.05); }
+#v5 .v5-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+#v5 .v5-grid > div { background: rgba(0,0,0,0.2); border-radius: 8px; padding: 6px 8px; }
+#v5 .v5-grid b { display: block; font-size: 14px; }
+#v5 .v5-bar { height: 8px; border-radius: 6px; background: rgba(255,255,255,0.09); overflow: hidden; margin: 2px 0 6px; }
+#v5 .v5-bar i { display: block; height: 100%; border-radius: 6px; }
+#v5 .v5-ok { color: #7fe0a8; font-weight: 700; }
+#v5 .v5-warn { color: #ffb45e; font-weight: 600; }
+#v5 .v5-btn { margin: 6px 8px 4px 0; padding: 8px 14px; border-radius: 9px; border: 1px solid rgba(120,190,255,0.45); background: rgba(60,130,200,0.28); color: #eaf5ff; font-size: 13px; cursor: pointer; }
+#v5 .v5-btn:hover { background: rgba(70,150,230,0.42); }
+#v5 .v5-btn.v5-ghost { border-color: rgba(255,255,255,0.25); background: rgba(255,255,255,0.07); }
+#v5 .v5-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 6px 0 8px; }
+#v5 .v5-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #bcd0de; }
+#v5 .v5-form input { padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.3); color: #fff; font-size: 13px; }
+#v5 .v5-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 6px; }
+#v5 .v5-keyrow { display: flex; align-items: center; gap: 6px; font-size: 12px; background: rgba(0,0,0,0.18); padding: 5px 8px; border-radius: 8px; }
+#v5 .v5-keyrow span { flex: 1; }
+#v5 .v5-keyrow input { width: 104px; text-align: center; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(120,190,255,0.4); background: rgba(0,0,0,0.32); color: #ffe48a; font-size: 12px; cursor: pointer; }
+#v5 .v5-keyrow em { color: #7e93a3; font-size: 10.5px; font-style: normal; }
+#v5 .v5-share { margin-top: 8px; }
+#v5 .v5-share canvas { width: 100%; max-width: 640px; border-radius: 10px; display: block; }
+#v5 code { color: #9fe8c5; font-family: ui-monospace, Consolas, monospace; }
+
+#v5-minimap {
+  position: fixed; right: 14px; bottom: 14px; width: 180px; height: 180px; z-index: 40;
+  border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); cursor: pointer;
+  opacity: 0.94; transition: opacity 0.2s;
+}
+#v5-minimap:hover { opacity: 1; }
+body.hide-hud #v5-minimap { display: none; }
+body.ui-mobile #v5-minimap { width: 116px; height: 116px; right: 8px; bottom: 74px; opacity: 0.88; }
+@media (max-width: 720px) { #v5-minimap { width: 124px; height: 124px; right: 8px; bottom: 78px; } }
+@media (max-height: 560px) { #v5-minimap { width: 118px; height: 118px; } }

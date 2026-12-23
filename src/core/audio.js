@@ -14,7 +14,7 @@ export function createAudio(opts = {}) {
   let nodes = null;
   let timer = null;
   // 当前环境参数（由 setAmbience 更新，调度器读取）
-  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3, district: '', season: 1, challengeLeft: -1 };
+  const amb = { dayF: 1, nightF: 0, rainF: 0, stormF: 0, traffic: 0.3, district: '', season: 1, challengeLeft: -1 };
   let lastCk = 0;
   let nextBird = 0, nextDrop = 0, nextDrip = 0;
   const nextCrick = [0, 0];
@@ -228,6 +228,12 @@ export function createAudio(opts = {}) {
       while (nextDrop < now + 1.0) {
         scheduleDrop(nextDrop, rainF);
         nextDrop += rnd(0.05, 0.18) / Math.max(0.35, rainF);
+      }
+      // v5.0：暴雨 / 雷暴额外「积水溅水」层——更密集的低频溅落声
+      if (amb.stormF > 0.15) {
+        let t2 = now + 0.03;
+        const n = Math.round(3 + 4 * amb.stormF);
+        for (let q = 0; q < n; q++) { scheduleDrip(t2, rainF * 0.8); t2 += rnd(0.04, 0.12); }
       }
     } else nextDrop = now + 0.5;
     // v2.9：雨势较大时的「屋檐滴水」——比雨点更低沉的零星「嘀嗒」，一层一层落到石阶上
@@ -531,6 +537,7 @@ export function createAudio(opts = {}) {
     const rainF = clamp01(a.rainF || 0), traffic = clamp01(a.traffic === undefined ? 0.3 : a.traffic);
     const highwayF = clamp01(a.highway || 0);
     amb.dayF = dayF; amb.nightF = nightF; amb.rainF = rainF; amb.traffic = traffic;
+    const stormF = clamp01(a.storm || 0); amb.stormF = stormF; // v5.0：暴雨 / 雷暴 / 暴雪加层
     amb.district = a.district || '';
     if (a.season !== undefined) amb.season = a.season | 0;
     amb.challengeLeft = a.challengeLeft === undefined ? -1 : a.challengeLeft | 0;
@@ -544,10 +551,10 @@ export function createAudio(opts = {}) {
     ramp(nodes.traffic.g.gain, (0.035 + 0.12 * traffic + 0.085 * highwayF) * dTr + 0.02 * rainF);
     ramp(nodes.traffic.f.frequency, 200 + 120 * traffic + 90 * highwayF);
     ramp(nodes.trafficHi.g.gain, (0.008 + 0.032 * traffic + 0.03 * highwayF) * dHi);
-    ramp(nodes.wind.g.gain, (0.028 + 0.012 * Math.abs(Math.sin(t * 0.11))) * dWind);
-    ramp(nodes.rain.g.gain, 0.048 * rainF);
-    ramp(nodes.rain.f.frequency, 980 + 420 * rainF);
-    ramp(nodes.rainLow.g.gain, 0.032 * rainF);
+    ramp(nodes.wind.g.gain, (0.028 + 0.012 * Math.abs(Math.sin(t * 0.11))) * dWind + 0.04 * stormF * dWind);
+    ramp(nodes.rain.g.gain, 0.044 * rainF + 0.05 * stormF);
+    ramp(nodes.rain.f.frequency, 980 + 420 * rainF + 520 * stormF);
+    ramp(nodes.rainLow.g.gain, 0.03 * rainF + 0.045 * stormF);
     // v2.8：背景音乐夜间略微收一点（0.8~1.0），白天更清亮
     if (musicBus) ramp(musicBus.gain, vol.music * (0.8 + 0.2 * dayF));
     if (!muted) lastCk = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF));

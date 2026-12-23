@@ -98,6 +98,10 @@ export function serialize(s) {
     cargoDelivered: s.cargoDelivered || 0,
     extVisitorsPeak: s.extVisitorsPeak || 0,
     commuteAvgMin: s.commuteAvgMin || 0,
+    // v5.0：ETC 等升级标记 / 自定义难度参数 / 工厂原料库存
+    v5flags: { ...(s.v5flags || {}) },
+    custom: s.custom ? { ...s.custom } : null,
+    rawStock: s.rawStock || 0,
     // ---- v2.8 ----
     budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100, ...(s.budgetAdj || {}) },
     challenge: s.challenge ? { ...s.challenge } : null,
@@ -188,7 +192,7 @@ export function applyData(s, data) {
     zonesRaw = up(zonesRaw, 0);
   }
   const inOld = (x, z) => Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < oldN && z < oldN;
-  const roads = Uint8Array.from(roadsRaw, (v) => (v >= 0 && v <= 12 && ROAD_INFO[v] ? v : 0));
+  const roads = Uint8Array.from(roadsRaw, (v) => (v >= 0 && v <= 13 && ROAD_INFO[v] ? v : 0));
   // ---- v2.3 地形叠层：先恢复（后面清岸坡/水域逻辑依赖最新地貌）；旧存档没有该字段 → 归零 ----
   {
     const tr = typeof data.terra === 'string' ? rleDec(data.terra) : null;
@@ -239,8 +243,13 @@ export function applyData(s, data) {
   s.cargoDelivered = Number(data.cargoDelivered) || 0;
   s.extVisitorsPeak = Number(data.extVisitorsPeak) || 0;
   s.commuteAvgMin = Number(data.commuteAvgMin) || 0;
+  // v5.0：ETC 等升级标记 / 自定义难度参数 / 原料库存
+  s.v5flags = (data.v5flags && typeof data.v5flags === 'object') ? { etc: !!data.v5flags.etc } : { etc: false };
+  s.custom = (data.custom && typeof data.custom === 'object') ? { ...data.custom } : null;
+  s.rawStock = Number(data.rawStock) || 0;
+  s.accidents = []; s.recoveryUntil = 0; s.raw = null; s.society = null; s.tourism = null; s.commute = null; s.rail = null; s.raw = null;
   s.weatherPower = 1; s.eventWarn = null; s._evLoss = 0; s._freight = null; s._extCellSet = null;
-  s.difficulty = ['easy', 'normal', 'hard'].includes(data.difficulty) ? data.difficulty : 'normal';
+  s.difficulty = ['easy', 'normal', 'hard', 'custom'].includes(data.difficulty) ? data.difficulty : 'normal';
   s.ach = Array.isArray(data.ach) ? data.ach.slice() : [];
   // v2.8：预算拨款 / 市长挑战（旧存档给默认值）；四季与天气缓存清零，下一帧重算
   s.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 };

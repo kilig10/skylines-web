@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v4.0）</title>
+  <title>天际线 Web · 城市建造原型（v5.0）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -106,8 +106,19 @@
       <button id="btn-keys" title="查看全部键盘快捷键与鼠标 / 触屏操作（快捷键 ?）">⌨ 快捷键</button>
       <button id="btn-routes" title="公交 / 地铁线路管理：查看每条线路客流并与「加车 / 删除」面板联动（v2.9）">🚌 线路管理</button>
       <button id="btn-archive" title="城市档案：8 项统计 + 60 个月人口 / 资金 / 满意度曲线（v2.9）">📈 城市档案</button>
-      <button id="btn-diag" title="性能诊断面板：FPS、帧时间、Draw call、三角形数、车辆 / 建筑数量与当前画质档位（v4.0）">📊 性能诊断</button>
-      <button id="btn-lang" title="界面语言：中文 / English 切换（v4.0）">🌐 语言：中文</button>
+      <button id="btn-diag" title="性能诊断面板：FPS、帧时间、Draw call、三角形数、车辆 / 建筑数量与当前画质档位（v5.0）">📊 性能诊断</button>
+      <button id="btn-lang" title="界面语言：中文 / English 切换（v5.0）">🌐 语言：中文</button>
+    </div>
+    <div class="menu-sec">v5.0 城市深化</div>
+    <div class="menu-grid">
+      <button id="btn-city" title="v5.0 城市数据面板：天气 / 原料链 / 通勤分担 / 旅游联动 / 人口教育 / 水资源 / 货运铁路与 ETC">📊 城市数据</button>
+      <button id="btn-csv" title="导出月度财务、预算明细与当前城市指标为 CSV 文件（Excel 可直接打开）">📑 导出 CSV</button>
+      <button id="btn-daily" title="v5.0 每日挑战：每天一张固定种子地图，所有玩家同图比拼（含分享码与成绩卡）">📅 每日挑战</button>
+      <button id="btn-custom" title="v5.0 自定义难度（初始资金 / 税率倍率 / 灾害频率 / 需求强度 / 种子）与新游戏+">🎛 自定义难度</button>
+      <button id="btn-keybind" title="v5.0 自定义快捷键并自动检查冲突（不做手柄支持）">⌨ 自定义键位</button>
+      <button id="btn-cam" title="v5.0 电影镜头：跟随一辆车 / 第一人称街景 / 自由飞行（快捷键 C 切换）">🎥 电影镜头：关</button>
+      <button id="btn-radio" title="v5.0 城市播报电台：里程碑、灾害预警、收费站收入等语音播报（Web Speech，可随时开关）">📻 电台：关</button>
+      <button id="btn-etc" title="城际收费站 ETC 车道：需先开启「城际收费站」政策（¥26,000）">🎫 ETC 车道</button>
     </div>
     <button id="btn-share-in" class="menu-wide" title="粘贴朋友发来的城市分享码，导入这座城">📋 粘贴分享码导入</button>
     <button id="btn-new" class="menu-wide" title="重新开始一个新城市（不清除已有的存档槽）">🔄 新游戏</button>
@@ -193,6 +204,12 @@
     <button class="dvbtn" data-mode="park">🌳 公园</button>
     <button class="dvbtn" data-mode="bus">🚌 公交</button>
     <button class="dvbtn" data-mode="garbage">🗑️ 垃圾</button>
+  </div>
+
+  <!-- v5.0 通用弹窗：城市数据 / 每日挑战 / 自定义难度 / 自定义键位 -->
+  <div id="v5" class="modal hidden">
+    <div class="modal-head"><span id="v5-title">📊 城市数据</span><button id="btn-close-v5">✕</button></div>
+    <div id="v5-body"></div>
   </div>
 
   <!-- 月度财政报告弹窗 -->

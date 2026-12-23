@@ -727,7 +727,31 @@ function makeMetroStation() {
   return done(parts);
 }
 
+// v5.0：货运站——红砖仓库 + 月台 + 双股铁轨 + 龙门吊 + 集装箱堆场
+function makeRailFreight() {
+  const parts = [];
+  parts.push(rbox(5.2, 3.4, 3.4, -0.6, 1.7, -1.6, 0x9c5240));          // 红砖仓库
+  parts.push(rbox(5.5, 0.3, 3.7, -0.6, 3.5, -1.6, 0x5a4b45));           // 仓库屋顶
+  parts.push(rbox(5.4, 0.2, 1.7, 0.0, 0.1, 1.9, 0xb7b2a6));             // 装卸月台
+  parts.push(rbox(0.16, 1.3, 1.7, 2.6, 0.75, 1.9, 0x8c877c));           // 月台端墙
+  for (const zz of [1.0, 2.7]) {
+    parts.push(rbox(7.4, 0.1, 0.12, 0, 0.16, zz, 0x6a6f75));            // 钢轨
+    for (let q = -3; q <= 3; q++) parts.push(rbox(0.26, 0.1, 1.9, q * 1.0, 0.1, zz + 0.82, 0x5a4636)); // 枕木
+  }
+  parts.push(rbox(0.34, 4.2, 0.34, -3.1, 2.1, 0.2, 0xe0a023));           // 龙门吊立柱
+  parts.push(rbox(0.34, 4.2, 0.34, 3.1, 2.1, 0.2, 0xe0a023));
+  parts.push(rbox(6.9, 0.4, 0.5, 0.0, 4.2, 0.2, 0xf0b429));             // 龙门吊横梁
+  parts.push(rbox(0.9, 0.8, 0.8, -1.2, 3.6, 0.2, 0x4b555e));            // 吊具
+  parts.push(rbox(1.7, 1.1, 0.8, 1.6, 0.75, 0.2, 0x2f6f9c));            // 集装箱（蓝）
+  parts.push(rbox(1.5, 0.95, 0.8, 1.4, 0.65, -0.75, 0xb84a3a));         // 集装箱（红）
+  parts.push(rbox(1.6, 1.05, 0.85, 2.4, 0.7, 0.15, 0x3c8a5a));          // 集装箱（绿）
+  parts.push(rbox(2.6, 0.9, 1.0, -2.2, 1.2, 1.0, 0x2b3a4a));            // 调车机车
+  parts.push(rbox(0.8, 0.7, 0.9, -2.2, 1.85, 1.0, 0xc7cdd3));           // 驾驶室
+  return done(parts);
+}
+
 const BUILDERS = {
+  rail1: [makeRailFreight, 6.2],
   metro1: [makeMetroStation, 3.8],
   power1: [makeGasPlant, 9.6], power2: [makeCoalPlant, 10.8], power3: [makeNuclearPlant, 8.6],
   water1: [makeWaterSmall, 4.2], water2: [makeWaterLarge, 5.4],

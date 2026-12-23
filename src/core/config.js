@@ -68,6 +68,8 @@ export const ROAD_INFO = {
   10: { name: '高架四车道', cost: 230, upkeep: 7.0, speed: 1.8, cap: 2.4, lanes: 4, kind: 'elev', desc: '四车道高架桥，运力更大' },
   11: { name: '环岛', cost: 42, upkeep: 1.7, speed: 0.82, cap: 1.7, lanes: 2, kind: 'round', desc: '单格环形交叉口：四向自由进出，不需要红绿灯，中央带绿岛' },
   12: { name: '隧道', cost: 120, upkeep: 3.4, speed: 1.6, cap: 1.5, lanes: 2, kind: 'tunnel', desc: '河底/地下隧道，两端带混凝土洞门，可穿过河面与河岸' },
+  // v5.0：步行 / 骑行道——不走汽车，只给行人/骑行者用；建成后减少短途汽车出行（通勤分担率提升）
+  13: { name: '步行/骑行道', cost: 14, upkeep: 0.4, speed: 0.42, cap: 3.0, lanes: 1, kind: 'path', desc: '林荫步道 + 自行车道：不能通行汽车，每 20 格有效步道减少 6% 短途汽车出行（最多 −24%）' },
 };
 export const ELEVATED_Y = 4.75; // 高架桥面离地高度
 export const TUNNEL_Y = -1.75; // 隧道内路面高度
@@ -75,7 +77,8 @@ export const isOneWayType = (t) => t === 2 || t === 5 || t === 7 || t === 8;
 export const isElevType = (t) => t === 4 || t === 10;
 export const isTunnelType = (t) => t === 12;
 export const isRoundType = (t) => t === 11;
-export const isGroundType = (t) => t >= 1 && !!ROAD_INFO[t] && t !== 11 && t !== 12 && !isElevType(t);
+export const isPathType = (t) => t === 13;
+export const isGroundType = (t) => t >= 1 && !!ROAD_INFO[t] && t !== 11 && t !== 12 && t !== 13 && !isElevType(t);
 export const roadLanes = (t) => (ROAD_INFO[t] && ROAD_INFO[t].lanes) || 2;
 
 export const COST = {
@@ -129,8 +132,10 @@ export const PLANT_SPECS = {
   lm_stadium: { kind: 'landmark', name: '奥体中心', cost: 160000, cap: 0, upkeep: 700, icon: '🏟️', needRiver: false, radius: 0, minPop: 1600, unique: true, tourism: 380, satisfy: 1.5, desc: '大型体育场，椭圆看台 + 环形顶棚' },
   lm_station: { kind: 'landmark', name: '中央火车站', cost: 220000, cap: 0, upkeep: 800, icon: '🚄', needRiver: false, radius: 0, minPop: 2600, unique: true, tourism: 360, satisfy: 1.5, desc: '带钟楼与玻璃穹顶的枢纽车站' },
   lm_airport: { kind: 'landmark', name: '国际机场', cost: 320000, cap: 0, upkeep: 1200, icon: '✈️', needRiver: false, radius: 0, minPop: 4000, unique: true, tourism: 620, satisfy: 1.5, desc: '航站楼 + 塔台 + 停机坪上的客机' },
+  // ---- v5.0 货运铁路：两座货运站相距 10~140 格自动开通货运班列，打通后边贸 / 货运再上一档 ----
+  rail1: { kind: 'rail', name: '货运站', cost: 45000, cap: 0, upkeep: 320, icon: '🚂', needRiver: false, radius: 0, minPop: 800, desc: '两座货运站相距 10~140 格自动开通货运班列：每月货运收入 +¥（打通城际高速后再 +50%），并增强边贸' },
 };
-export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'ferry', 'metro', 'landmark'];
+export const PLANT_KINDS = ['power', 'water', 'sewage', 'garbage', 'fire', 'police', 'park', 'bus', 'health', 'edu', 'ferry', 'metro', 'landmark', 'rail'];
 export const MAX_METRO_ROUTES = 8;
 export const METRO_MIN_LEN = 10, METRO_MAX_LEN = 46;
 // 公交线路配色（v1.8）
@@ -405,8 +410,16 @@ export const DIFFICULTY = {
   easy: { name: '轻松', icon: '🌱', money: 1.5, demand: 1.2, event: 0.5, desc: '开局资金 ×1.5、需求 +20%、事件与灾害概率减半' },
   normal: { name: '标准', icon: '⚖', money: 1.0, demand: 1.0, event: 1.0, desc: '标准平衡参数' },
   hard: { name: '硬核', icon: '🔥', money: 0.65, demand: 0.85, event: 1.6, desc: '开局资金 ×0.65、需求 −15%、事件与灾害概率 ×1.6' },
+  // v5.0：自定义难度（金额 / 税率倍率 / 灾害频率 / 需求强度 / 地图种子保存在 s.custom）
+  custom: { name: '自定义', icon: '🎛', money: 1.0, demand: 1.0, event: 1.0, desc: '自定义初始资金、税率倍率、灾害频率、需求倍率与地图种子' },
 };
-export function diffOf(s) { return DIFFICULTY[(s && s.difficulty) || 'normal'] || DIFFICULTY.normal; }
+export function diffOf(s) {
+  if (s && s.difficulty === 'custom') {
+    const c = s.custom || {};
+    return { name: '自定义', icon: '🎛', money: 1.0, demand: Number(c.demandMul) || 1, event: Number(c.eventMul) || 1, taxMul: Number(c.taxMul) || 1, desc: '自定义难度' };
+  }
+  return DIFFICULTY[(s && s.difficulty) || 'normal'] || DIFFICULTY.normal;
+}
 // v2.9：色弱友好配色映射（红绿色弱）：绿 → 蓝青、红 → 品红、黄 → 亮黄白、蓝系与灰阶保持不变
 export function cvdRGB(r, g, b) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b);

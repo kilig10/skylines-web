@@ -1,4 +1,4 @@
-import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ROAD_INFO, clamp, isOneWayType, isGroundType, IND_SPECS } from './config.js';
+import { N, idx, inBounds, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ROAD_INFO, clamp, isOneWayType, isGroundType, isPathType, IND_SPECS } from './config.js';
 import { computeCap } from './city.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -35,7 +35,7 @@ export function rushFactor(s) {
 
 // 单行道方向：横向优先向东，否则向南（与渲染层车辆寻路一致）
 export function oneWayDirOf(s, x, z) {
-  const has = (dx, dz) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] > 0;
+  const has = (dx, dz) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] > 0 && !isPathType(s.roads[idx(x + dx, z + dz)]);
   if (has(1, 0) || has(-1, 0)) return [1, 0];
   if (has(0, 1) || has(0, -1)) return [0, 1];
   return [1, 0];
@@ -148,24 +148,24 @@ export function updateTraffic(s) {
       if (v <= 0.0001) continue;
       const i = list[k];
       const t = R[i];
-      if (!t) continue;
+      if (!t || isPathType(t)) continue;
       flow[k] += v;
       const x = i % N, z = (i / N) | 0;
       if (isOneWayType(t)) {
         const d = oneWayDirOf(s, x, z);
         const nx = x + d[0], nz = z + d[1];
-        if (inBounds(nx, nz)) { const ni = idx(nx, nz); if (R[ni] > 0) { nxt[rc[ni]] += v; any = true; } }
+        if (inBounds(nx, nz)) { const ni = idx(nx, nz); if (R[ni] > 0 && !isPathType(R[ni])) { nxt[rc[ni]] += v; any = true; } }
       } else {
         let c = 0;
         for (let q = 0; q < 4; q++) {
           const nx = x + DIRS[q][0], nz = z + DIRS[q][1];
-          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) c++;
+          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0 && !isPathType(R[idx(nx, nz)])) c++;
         }
         if (!c) continue;
         const share = v / c;
         for (let q = 0; q < 4; q++) {
           const nx = x + DIRS[q][0], nz = z + DIRS[q][1];
-          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0) { nxt[rc[idx(nx, nz)]] += share; any = true; }
+          if (inBounds(nx, nz) && R[idx(nx, nz)] > 0 && !isPathType(R[idx(nx, nz)])) { nxt[rc[idx(nx, nz)]] += share; any = true; }
         }
       }
     }
@@ -180,6 +180,8 @@ export function updateTraffic(s) {
   for (let k = 0; k < m; k++) {
     const i = list[k];
     const t = R[i];
+    // v5.0：步行 / 骑行道不走汽车，流量恒为 0
+    if (isPathType(t)) { s.traffic[i] = 0; continue; }
     let load = flow[k] * FLOW_K / capOf(t);
     // 公交覆盖 / 公交专用道：把一部分私家车出行转移到公交，路段流量打八折
     if (netBus && netBus[i]) load *= 0.78;
@@ -191,6 +193,9 @@ export function updateTraffic(s) {
     if (mul !== 1) load *= mul;
     // v2.8：雨雪天路面湿滑，车速下降、拥堵 +12% / 雪天 +18%
     if (s.weatherSlow && s.weatherSlow !== 1) load *= s.weatherSlow;
+    // v5.0：交通事故 / 抛锚车占用车道 → 该路段通行能力下降；收费站排队（ETC 可缓解）
+    if (s._accMap && s._accMap.has(i)) load *= s._accMap.get(i);
+    if (s._extCellSet && s._extCellSet.has(i) && s._tollF && s._tollF !== 1) load *= s._tollF;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
     jamSum += smooth(JAM_LO, JAM_HI, load);

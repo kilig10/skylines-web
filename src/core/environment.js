@@ -242,6 +242,8 @@ export function updateEnvironment(s, stIn) {
         if (ok) lv += COV_W[k];
       }
       lv -= poll * 0.3 + noi * 0.12;
+      // v5.0：污水超载 / 旱季缺水 → 地价下降（沿河最明显）
+      lv -= ((s.sewOver || 0) * 12 + (s.drought || 0) * 4) * (0.4 + Math.min(1, rd * 2.2) * 0.6);
       const lvf = clamp(lv, 5, 100);
       s.land[i] = Math.round(lvf);
       const bi = s.bGrid[i];

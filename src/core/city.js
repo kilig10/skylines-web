@@ -120,6 +120,11 @@ export function createState(difficulty = 'normal') {
     weatherSlow: 1,                // 雨雪天车速 / 拥堵系数
     season: 0,                     // 0 冬 1 春 2 夏 3 秋（与 events.seasonOfDay 一致）
     weather: 'clear',              // clear / rain / snow
+    // ---- v5.0 新增 ----
+    v5flags: { etc: false },       // ETC 车道等升级标记
+    accidents: [],                 // 当日交通事故 / 抛锚车 [{ i, x, z, type, until }]
+    recoveryUntil: 0,              // 灾后恢复期截止日
+    rawStock: 0,                   // 工厂原料库存
   };
   s.stats = computeStats(s);
   return s;
@@ -448,6 +453,8 @@ const use = (table, type, level) => (table[type] && table[type][level]) || 0;
 
 export function computeStats(s) {
   const caps = computeNetworks(s);
+  // v5.0 水资源动态：旱季水位下降 → 抽水站效率降低（最多 −35%）
+  if (s.envWater && s.envWater.supplyF && s.envWater.supplyF !== 1 && caps.water > 0) caps.water = Math.round(caps.water * s.envWater.supplyF);
   const net = s._net;
   const bs = s.buildings;
   let pDem = 0, wDem = 0, sDem = 0, gDem = 0;

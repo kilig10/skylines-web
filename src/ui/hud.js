@@ -1182,5 +1182,18 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo, showChallenge, hideChallenge, isChallengeOpen, renderChallenges, showMsg, hideMsg, isMsgOpen, showKeys, hideKeys, isKeysOpen, showRoutes, hideRoutes, isRoutesOpen, renderRoutes, showArchive, hideArchive, isArchiveOpen, renderArchive, setCvd: setCvdHud, msgLog: () => msgLog, msgUnread: () => msgUnread };
+  // v5.0：通用「城市数据 / 每日挑战 / 自定义难度 / 键位」弹窗（内容由 main.js 写入 #v5-body）
+  const v5El = document.getElementById('v5');
+  function showV5(title, html) {
+    if (!v5El) return;
+    const t = document.getElementById('v5-title'); if (t && title) t.textContent = title;
+    const b = document.getElementById('v5-body'); if (b) b.innerHTML = html || '';
+    v5El.classList.remove('hidden');
+  }
+  function hideV5() { if (v5El) v5El.classList.add('hidden'); }
+  function isV5Open() { return !!(v5El && !v5El.classList.contains('hidden')); }
+  const v5Close = document.getElementById('btn-close-v5');
+  if (v5Close && !v5Close._bound) { v5Close._bound = true; v5Close.addEventListener('click', hideV5); }
+
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, showV5, hideV5, isV5Open, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo, showChallenge, hideChallenge, isChallengeOpen, renderChallenges, showMsg, hideMsg, isMsgOpen, showKeys, hideKeys, isKeysOpen, showRoutes, hideRoutes, isRoutesOpen, renderRoutes, showArchive, hideArchive, isArchiveOpen, renderArchive, setCvd: setCvdHud, msgLog: () => msgLog, msgUnread: () => msgUnread };
 }
