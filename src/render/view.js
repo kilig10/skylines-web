@@ -1325,6 +1325,38 @@ export function createView(container) {
 #endif`);
   };
   treeMat.customProgramCacheKey = () => 'tree-sway-v28';
+  // v6.4：地图专属植被——椰子树（海岸/群岛）、仙人掌/灌木（峡谷）、芦苇丛（近水）
+  const palmGeo = (() => {
+    const parts = [paintGeo(new THREE.CylinderGeometry(0.16, 0.28, 5.4, 6, 3).rotateZ(0.12).translate(0, 2.7, 0), 0x8a6a48)];
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const fr = paintGeo(new THREE.ConeGeometry(0.34, 3.0, 4, 1).rotateX(Math.PI * 0.52).scale(1, 1, 0.24).translate(0, 1.35, 0), 0x4a8a45);
+      fr.rotateY(a); fr.translate(Math.sin(a) * 0.25, 5.25 - (i % 2) * 0.15, Math.cos(a) * 0.25);
+      parts.push(fr);
+    }
+    return mergeGeometries(parts, false);
+  })();
+  const cactusGeo = (() => {
+    const parts = [
+      paintGeo(new THREE.CylinderGeometry(0.26, 0.34, 2.4, 7).translate(0, 1.2, 0), 0x4f7a3f),
+      paintGeo(new THREE.CylinderGeometry(0.16, 0.2, 1.1, 6).translate(0.55, 1.55, 0), 0x4a733b),
+      paintGeo(new THREE.CylinderGeometry(0.16, 0.2, 0.9, 6).translate(-0.48, 1.1, 0.1), 0x4a733b),
+    ];
+    return mergeGeometries(parts, false);
+  })();
+  const reedGeo = (() => {
+    const parts = [];
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.05;
+      const h = 1.2 + (i % 3) * 0.35;
+      parts.push(paintGeo(new THREE.ConeGeometry(0.08, h, 4).rotateZ((i - 2.5) * 0.08).translate(Math.sin(a) * 0.35, h / 2, Math.cos(a) * 0.35), i % 2 ? 0x7d9a4a : 0x6a8a3c));
+      parts.push(paintGeo(new THREE.CylinderGeometry(0.035, 0.035, 0.32, 4).translate(Math.sin(a) * 0.35, h + 0.1, Math.cos(a) * 0.35), 0x9a7a4a));
+    }
+    return mergeGeometries(parts, false);
+  })();
+  const palmMesh = new THREE.InstancedMesh(palmGeo, treeMat, MAXTREES);
+  const cactusMesh = new THREE.InstancedMesh(cactusGeo, treeMat, MAXTREES);
+  const reedMesh = new THREE.InstancedMesh(reedGeo, treeMat, MAXTREES);
   const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, MAXTREES);
   const pineMesh = new THREE.InstancedMesh(pineGeo, treeMat, MAXTREES);
   let treeLowOn = false;
@@ -1334,7 +1366,7 @@ export function createView(container) {
     treeMesh.geometry = low ? treeLowGeo : treeGeo;
     pineMesh.geometry = low ? pineLowGeo : pineGeo;
   }
-  for (const m of [treeMesh, pineMesh]) {
+  for (const m of [treeMesh, pineMesh, palmMesh, cactusMesh, reedMesh]) {
     m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.count = 0;
     scene.add(m);
   }
@@ -3483,7 +3515,7 @@ export function createView(container) {
   function syncTrees(s) {
     dummy.rotation.set(0, 0, 0);
     treeSeeds.length = 0; pineSeeds.length = 0;
-    let nT = 0, nP = 0;
+    let nT = 0, nP = 0, nPalm = 0, nCac = 0, nReed = 0;
     // v2.2：500×500 大地图，树木改为「全图均匀抽样」放置：步长 100003 为素数且与 250000 互素，
     // (k * STRIDE) % N² 恰好遍历全部格子一次 —— 树木均匀散布在整张 4000 单位的地图上，而不是挤在最北边几行。
     const TOT = N * N, STRIDE = 100003;
@@ -3492,7 +3524,7 @@ export function createView(container) {
     const mapN = getActiveMapId();
     const densK = mapN === 'archipelago' ? 0.74 : mapN === 'canyon' ? 0.56 : mapN === 'basin' ? 1.28 : mapN === 'delta' ? 1.12 : mapN === 'coast' ? 0.92 : 1.0;
     const pineP = mapN === 'canyon' ? 0.14 : mapN === 'archipelago' ? 0.18 : mapN === 'basin' ? 0.66 : mapN === 'delta' ? 0.24 : 0.38;
-    for (let k = 0; k < TOT && nT + nP < MAXTREES; k++) {
+    for (let k = 0; k < TOT && nT + nP + nPalm + nCac + nReed < MAXTREES; k++) {
       const i = (k * STRIDE) % TOT;
       if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
       if (TM.depth[i] > 0.0) continue; // 河岸、湖岸和水中不长树
@@ -3508,16 +3540,28 @@ export function createView(container) {
       if (nearWater && !onHill) rate = Math.max(rate, 0.16 * densK);
       if (rPick > rate) continue;
       const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
+      const hSeed = hashRnd(i, 784);
       let sc = 0.72 + hashRnd(i, 780) * 0.7;
       if (mapN === 'canyon') sc *= 0.62; // 峡谷：低矮灌木为主
+      const coastal = mapN === 'coast' || mapN === 'archipelago';
+      const kindR = hashRnd(i, 785);
+      let kind = 'leaf';
+      if (coastal && hashRnd(i, 786) < (nearWater ? 0.62 : 0.22)) { kind = 'palm'; sc *= 1.12; }
+      else if (mapN === 'canyon' && kindR < 0.46) { kind = 'cactus'; sc *= 0.95; }
+      else if (nearWater && !onHill && mapN !== 'archipelago' && kindR < 0.42) { kind = 'reed'; sc *= 0.9; }
+      else if (!nearWater && hashRnd(i, 783) < pineP) kind = 'pine';
       dummy.position.set(wx + ox, terrainY(wx + ox, wz + oz), wz + oz);
       dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
       dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
       dummy.updateMatrix();
-      const isPine = !nearWater && hashRnd(i, 783) < pineP;
-      const hSeed = hashRnd(i, 784);
       const tint = TREE_TINTS[Math.floor(hSeed * TREE_TINTS.length) % TREE_TINTS.length];
-      if (isPine) {
+      if (kind === 'palm') {
+        palmMesh.setMatrixAt(nPalm++, dummy.matrix);
+      } else if (kind === 'cactus') {
+        cactusMesh.setMatrixAt(nCac++, dummy.matrix);
+      } else if (kind === 'reed') {
+        reedMesh.setMatrixAt(nReed++, dummy.matrix);
+      } else if (kind === 'pine') {
         pineMesh.setMatrixAt(nP, dummy.matrix);
         const pm = seasonMul('pine', curSeasonKey, hSeed);
         tmpColor.setHex(tint).lerp(WHITE_COL, 0.35);
@@ -3540,6 +3584,9 @@ export function createView(container) {
     if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
     pineMesh.count = nP; pineMesh.instanceMatrix.needsUpdate = true;
     if (pineMesh.instanceColor) pineMesh.instanceColor.needsUpdate = true;
+    palmMesh.count = nPalm; palmMesh.instanceMatrix.needsUpdate = true;
+    cactusMesh.count = nCac; cactusMesh.instanceMatrix.needsUpdate = true;
+    reedMesh.count = nReed; reedMesh.instanceMatrix.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
   }
 
