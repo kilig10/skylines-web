@@ -225,6 +225,12 @@ function onDay(s) {
   s.demand.c = clamp(cd * dMul, 0, 100);
   s.demand.i = clamp(id * dMul, 0, 100);
   s.demand.o = clamp(od * dMul, 0, 100);
+  // v3.1：已打通外部城市 → 外部客流 / 消费带动商业、工业、办公需求
+  if (s.external && s.external.connected) {
+    s.demand.c = clamp(s.demand.c + 6, 0, 100);
+    s.demand.i = clamp(s.demand.i + 6, 0, 100);
+    s.demand.o = clamp(s.demand.o + 4, 0, 100);
+  }
       // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
   // v2.7：需求偏低时把原因写出来（HUD 需求面板直接显示，告诉玩家下一步该做什么）
   {
@@ -572,11 +578,18 @@ function settleMonth(s, st) {
   const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
   // v2.9：夜景灯光政策 → 地标 / 渡轮 / 地铁夜间客流与旅游收入 +15%
   if (pol.nightLight) tour *= 1.15;
-  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc;
+  // v3.1：已打通外部城市 → 边贸 / 过境消费收入（随人口与岗位增长，有上限）
+  const extInc = (s.external && s.external.connected)
+    ? Math.round(Math.min(6000, 450 + (s.pop || 0) * 0.35 + (s.jobsFilled || 0) * 0.3))
+    : 0;
+  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc + extInc;
   let roadUp = 0;
+  // v3.1：城际高速由「省里」养护，不计入玩家每月道路维护费
+  const extRoad = new Set();
+  if (s.external && s.external.stubs) for (const st of s.external.stubs) for (const c of st.cells) extRoad.add(c[0] + c[1] * N);
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
-    if (t && ROAD_INFO[t]) roadUp += ROAD_INFO[t].upkeep;
+    if (t && ROAD_INFO[t] && !extRoad.has(i)) roadUp += ROAD_INFO[t].upkeep;
   }
   let plantUp = 0, plantUpBase = 0;
   for (const p of (s.plants || [])) {
@@ -599,7 +612,7 @@ function settleMonth(s, st) {
   s.budget = {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
-    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc), incBus: Math.round(busInc),
+    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc), incBus: Math.round(busInc), incExt: extInc,
     metroTransfers: transfers, busRiders: busEco.totalRiders, budgetDelta: Math.round(budgetDelta),
     landmarks: st.landmarkCount || 0,
     incFee: congFee, expPolicy: policyUp, expLoan: interest, expBus: Math.round(busOps), loan: (s.loan && s.loan.amount) || 0,

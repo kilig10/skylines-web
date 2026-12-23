@@ -44,7 +44,7 @@ try {
   await sleep(1000);
 
   // 1) 启动 / 版本 / 主题
-  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '3.0.0');
+  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '3.1.0');
   ok('boot.themes', (await c.evaluate(`window.__skylines.themes().includes('neon')`)) === true);
   ok('theme.neon', (await c.evaluate(`(() => { const k = window.__skylines; k.theme('neon'); const t = k.view.theme; k.theme('modern'); return t; })()`)) === 'neon');
 
@@ -86,17 +86,23 @@ try {
   ok('audio.ok', !out.audio.err);
   await sleep(600);
 
-  // 9.5) v3.0 人车真实出行：只修路不建楼 → 无人无车
-  out.roading = await c.evaluate(`(async () => { const k = window.__skylines; k.newGame('normal'); const s = k.state; s.money = 9000000; for (let x = 255; x <= 269; x++) k.buildRoad(x, 257, 1); k.setDataView('none'); k.advanceDays(2); await new Promise((r) => setTimeout(r, 1200)); const a = k.view.agentStats(); return { roads: s.roadCount, buildings: s.buildings.length, cars: a.cars, peds: a.peds, home: a.tripHome }; })()`);
+  // 9.5) v3.0 人车真实出行：只修路不建楼 → 本地无人生车（v3.1：城外高速的过境车不算本地出行）
+  out.roading = await c.evaluate(`(async () => { const k = window.__skylines; k.newGame('normal'); const s = k.state; s.money = 9000000; for (let x = 255; x <= 269; x++) k.buildRoad(x, 257, 1); k.setDataView('none'); k.advanceDays(2); await new Promise((r) => setTimeout(r, 1200)); const a = k.view.agentStats(); return { roads: s.roadCount, buildings: s.buildings.length, cars: a.cars - a.extCars, peds: a.peds, home: a.tripHome }; })()`);
   ok('agent.roadsOnlyNoAgents', out.roading.roads > 0 && out.roading.buildings === 0 && out.roading.cars === 0 && out.roading.peds === 0 && out.roading.home === 0);
+
+  // 9.8) v3.1 对外城际高速：新游戏自动铺两条进城高速（未接通）；在城区边缘接一条路 → 立即「已打通」+ 奖励 + 月报边贸收入字段
+  out.external = await c.evaluate(`(() => { const k = window.__skylines; k.newGame('normal'); const s = k.state; const a = k.externalInfo(); const st = a.stubs[0]; const m0 = s.money; const err = k.buildRoad(st.end[0] + 1, st.end[1], 1); const b = k.externalInfo(); return { stubs: a.stubs.length, connected0: a.connected, end: st.end, err, m0, m1: s.money, connected1: b.connected, rewarded: b.rewarded, reward: b.reward, ev: s.lastEvent && /打通外部城市/.test(s.lastEvent.text || '') }; })()`);
+  ok('external.highwayStubs', out.external.stubs === 2 && out.external.connected0 === false);
+  ok('external.connectReward', out.external.err === null && out.external.connected1 === true && out.external.rewarded === true && out.external.reward === 5000 && out.external.m1 - out.external.m0 >= 4900 && out.external.ev === true); // 扣掉接路花费后仍净增约 ¥5,000
 
   // 10) 小演示城 + 结算（确认模拟、建造、月底结算不报错）
   out.demo = await c.evaluate(`(() => { const k = window.__skylines; k.newGame('normal'); const s = k.state; s.money = 9000000; for (let x = 255; x <= 269; x++) k.buildRoad(x, 257, 1); k.buildRoad(269, 258, 1); for (let x = 258; x <= 263; x++) k.zoneAt(x, 256, 1, 0); for (let x = 262; x <= 267; x++) k.zoneAt(x, 258, 2, 0); k.placePlant(256, 256, 'power1'); k.placePlant(269, 256, 'water1'); k.advanceDays(40); return { buildings: s.buildings.length, pop: Math.round(s.pop), ledger: s.ledger.length, money: Math.round(s.money), day: s.day }; })()`);
   ok('demo.buildings', out.demo.buildings > 0);
 
   // 10.5) v3.0：有居民 / 岗位后，早高峰应按时段出现通勤人车（且 mode=toWork）
-  out.agents = await c.evaluate(`(async () => { const k = window.__skylines, s = k.state; s.day = 115; s._dayAcc = 0; s.paused = false; await new Promise((r) => setTimeout(r, 2600)); return k.view.agentStats(); })()`);
-  ok('agent.buildingDriven', out.agents.tripHome > 0 && out.agents.tripWork > 0 && out.agents.cars > 0 && out.agents.peds > 0 && out.agents.mode === 'toWork');
+  out.agents = await c.evaluate(`(async () => { const k = window.__skylines, s = k.state; s.day = 115; s._dayAcc = 0; s.paused = false; await new Promise((r) => setTimeout(r, 3200)); return k.view.agentStats(); })()`);
+  ok('agent.buildingDriven', out.agents.tripHome > 0 && out.agents.tripWork > 0 && out.agents.cars - out.agents.extCars > 0 && out.agents.peds > 0 && out.agents.mode === 'toWork');
+  ok('external.throughTraffic', out.agents.extCars > 0); // 城际高速上始终有过境车流（即便还没接路）
 
   out.errs = c.consoleErrors();
   ok('console.clean', out.errs.length === 0);

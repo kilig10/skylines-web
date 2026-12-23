@@ -3579,7 +3579,10 @@ export function createView(container) {
     const byDemand = Math.floor(baseTrips * (0.16 + 1.0 * rushCur) * mode.carShare * weatherF * transitF);
     const byRoad = Math.floor(s.roadCount * 1.15);
     const canTrip = tripHome.total > 0 || tripWork.total > 0; // 必须有真实有人住 / 有岗位的建筑才能产生出行
-    const target = !canTrip ? 0 : Math.max(0, Math.min(MAXCARS, byDemand, byRoad));
+    let extN = 0, nLocal = 0;
+    for (let k = 0; k < cars.length; k++) { const c = cars[k]; if (c.ext) extN++; else if (!c.bus) nLocal++; }
+    // v3.1：给城际高速来车预留一部分车位，本地车不会把车位占满
+    const target = !canTrip ? 0 : Math.max(0, Math.min(MAXCARS - extN, byDemand, byRoad));
     // 公交车：建了公交总站/枢纽才会出现，数量随设施增加；先算车位数再刷小汽车
     let busTarget = 0;
     for (const p of (s.plants || [])) {
@@ -3594,10 +3597,10 @@ export function createView(container) {
     for (let k = 0; k < cars.length; k++) if (cars[k].bus) nBus++;
     // 新出行缓慢出现：每帧最多补 2 辆（配合出生缩放动画，不会「一下刷满一条街」）
     let spawned = 0, guard = 0;
-    while (cars.length - nBus < carTarget && cars.length < MAXCARS && guard++ < 14 && spawned < 2) {
+    while (nLocal < carTarget && cars.length < MAXCARS && guard++ < 14 && spawned < 2) {
       const c = spawnCar(s);
       if (!c) continue;
-      cars.push(c); spawned++;
+      cars.push(c); spawned++; nLocal++;
     }
     let guard2 = 0, misses = 0, spawnedB = 0;
     while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 8 && spawnedB < 1 && misses < 6) {
@@ -3605,12 +3608,12 @@ export function createView(container) {
       if (!c) { misses++; continue; }
       cars.push(c); nBus++; spawnedB++;
     }
-    // 超员裁剪：优先裁小汽车（每帧最多裁 2 辆），不足再裁公交
-    let over = cars.length - target;
+    // 超员裁剪：优先裁小汽车（每帧最多裁 2 辆），不足再裁公交；外部来车不受本地裁剪影响
+    let over = nLocal + nBus - (carTarget + busTarget);
     if (over > 0) {
       let cut = 0;
       for (let k = cars.length - 1; k >= 0 && over > 0 && cut < 2; k--) {
-        if (!cars[k].bus) { cars.splice(k, 1); over--; cut++; }
+        if (!cars[k].bus && !cars[k].ext) { cars.splice(k, 1); over--; cut++; }
       }
       for (let k = cars.length - 1; k >= 0 && over > 0 && cut < 2; k--) {
         if (cars[k].bus) { cars.splice(k, 1); over--; nBus--; cut++; }
@@ -3622,6 +3625,93 @@ export function createView(container) {
         if (cars[k].bus) { cars.splice(k, 1); del--; }
       }
     }
+  }
+
+  // ============ v3.1：对外城际高速车流 ============
+  // 未打通：车辆从地图边界沿高速一路驶到末端后离场（纯过境车流）；
+  // 已打通：除过境车外，还会按人口 / 岗位 / 时段从高速拐进城市，驶向商业 / 办公 / 公园 / 岗位，到目的地后离场。
+  let extSpawnT = 0.7;
+  function extStats() {
+    let extCars = 0, extVisitors = 0, extThrough = 0;
+    for (let k = 0; k < cars.length; k++) { const c = cars[k]; if (!c.ext) continue; extCars++; if (c.extMode === 2) extVisitors++; else extThrough++; }
+    return { extCars, extVisitors, extThrough };
+  }
+  function spawnExternalCar(s, stub, visitor) {
+    const cells = stub.cells;
+    if (!cells || cells.length < 3) return null;
+    const entry = cells[0];
+    const ex = entry[0], ez = entry[1];
+    const oi = idx(ex, ez);
+    let goal = -1, path = null;
+    if (visitor) {
+      // 外部通勤 / 游客：早高峰去岗位；其余时间去商业 / 办公（逛街办事）、公园 / 地标
+      const h = hourOf(s);
+      let pool = null;
+      if (h >= 6.2 && h < 9.8 && tripWork.total > 0) pool = tripWork;
+      else if (tripShop.total > 0 && Math.random() < 0.62) pool = tripShop;
+      else if (tripLeisure.total > 0) pool = tripLeisure;
+      else if (tripWork.total > 0) pool = tripWork;
+      else if (tripHome.total > 0) pool = tripHome;
+      if (!pool) return null;
+      for (let att = 0; att < 3 && !path; att++) {
+        const gi = pickPool(pool);
+        if (gi < 0 || gi === oi) continue;
+        const p = aStar(s, oi, gi);
+        if (p && p.length >= 3) { path = p; goal = gi; }
+      }
+      if (!path) return null;
+    } else {
+      path = new Array(cells.length);
+      for (let k = 0; k < cells.length; k++) path[k] = idx(cells[k][0], cells[k][1]);
+    }
+    const n1 = path[1];
+    const dx = (n1 % N) - ex, dz = ((n1 / N) | 0) - ez;
+    const t0 = safeSpawnBusy(ex, ez, dx, dz, 0.02, 0.3);
+    if (t0 < 0) return null;
+    return {
+      fx: ex, fz: ez, tx: ex + dx, tz: ez + dz, t: t0,
+      v: 0.55 + Math.random() * 0.42,
+      color: CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0],
+      sx: 0.94 + Math.random() * 0.14,
+      sl: 0.9 + Math.random() * 0.34,
+      sh: 0.95 + Math.random() * 0.18,
+      path, pi: 1, goal, origin: oi, born: 0.35, trip: 'ext',
+      ext: true, extMode: goal >= 0 ? 2 : 1, extStub: stub.id,
+    };
+  }
+  function syncExternalTraffic(s, dt) {
+    const ext = s.external;
+    if (!ext || !ext.stubs || !ext.stubs.length) return;
+    extSpawnT -= Math.max(dt || 0.016, 0.016);
+    if (extSpawnT > 0) return;
+    const mode = travelMode(s); // 顺带刷新出行池
+    const rush = rushCur;
+    const h = hourOf(s);
+    const nightF = (h >= 22.5 || h < 5.5) ? 0.2 : 1;
+    // 过境车流：不管接没接通，高速上一直有车在跑（深夜变少）
+    const throughCap = Math.round((5 + 7 * rush) * nightF + 1);
+    // 外部通勤 / 游客：只有已打通 + 城市里有人住 / 有岗位 / 有去处才会来
+    const hasDest = tripShop.total > 0 || tripWork.total > 0 || tripLeisure.total > 0;
+    const visitCap = (ext.connected && hasDest)
+      ? Math.min(48, Math.floor(((s.pop || 0) * 0.045 + (s.jobsFilled || 0) * 0.06) * (0.1 + 0.9 * mode.act) * (1 + 0.2 * rainFCur)))
+      : 0;
+    let through = 0, visitors = 0;
+    for (let k = 0; k < cars.length; k++) { const c = cars[k]; if (!c.ext) continue; if (c.extMode === 2) visitors++; else through++; }
+    const connStubs = ext.stubs.filter((st) => st.connected);
+    // 优先补外部通勤 / 游客（只从已打通的高速进城）
+    if (visitors < visitCap && connStubs.length) {
+      const stub = connStubs[(Math.random() * connStubs.length) | 0];
+      const made = spawnExternalCar(s, stub, true);
+      if (made) { cars.push(made); extSpawnT = 0.7 + Math.random() * 1.1; return; }
+    }
+    if (through < throughCap && cars.length < MAXCARS) {
+      const stub = ext.stubs[(Math.random() * ext.stubs.length) | 0];
+      // 已打通时，有一部分过境车会直接拐进城（视作外部游客）
+      const turnIn = ext.connected && hasDest && visitors < visitCap && Math.random() < 0.55;
+      const made = spawnExternalCar(s, stub, turnIn);
+      if (made) { cars.push(made); extSpawnT = 0.8 + Math.random() * 1.4; return; }
+    }
+    extSpawnT = 0.8 + Math.random() * 0.9;
   }
 
   function pickNext(car, s) {
@@ -3655,6 +3745,18 @@ export function createView(container) {
         }
       }
       car.path = null; // 到达目的地 / 路径失效（道路被拆、单行改向）
+    }
+    // ---- 1.5) v3.1：外部来车（从城际高速驶入）——不接本地出行单：沿既定目的地重算路径，或到高速末端 / 路被拆就离场 ----
+    if (car.ext) {
+      if (car.goal >= 0 && s.roads[car.goal] > 0 && pathBudget > 0) {
+        pathBudget--; rerouteReq++;
+        const p = aStar(s, ti, car.goal);
+        if (p && p.length >= 2) {
+          const ni = p[1], nx = ni % N, nz = (ni / N) | 0;
+          if (canEnter(s, nx, nz, nx - tx, nz - tz)) { car.path = p; car.pi = 1; rerouteOk++; return [nx, nz]; }
+        }
+      }
+      return null;
     }
     // ---- 2) 需要新路径：在每帧寻路预算内，从当前目标格按目的地重新寻路 ----
     if (pathBudget > 0) {
@@ -3804,6 +3906,7 @@ export function createView(container) {
     }
     cars.length = write;
     syncCarPopulation(s);
+    syncExternalTraffic(s, dt); // v3.1：城际高速来车（过境 + 已打通后的外部通勤/游客）
     // 碰撞约束：把追尾 / 重叠的车压回安全车距（被挡住的计入刹车灯统计）
     slowN += Math.min(80, resolveCarCollisions());
     // v1.8：服务车辆（消防 / 救护 / 垃圾 / 警车）与线路公交
@@ -4778,6 +4881,7 @@ export function createView(container) {
     peds = []; for (const m of pedMeshes) m.count = 0;
     serves = []; rBuses = []; routeSig = '';
     serveBodyMesh.count = 0; serveDarkMesh.count = 0; serveBeaconMesh.count = 0;
+    extSpawnT = 0.7; // v3.1：对外高速车流重新计时
     // v3.0：读档 / 新游戏后强制重建出行起终点池
     tripSig = ''; tripCheckT = -1000;
     tripCells = [];
@@ -5063,14 +5167,15 @@ export function createView(container) {
     get busStopCount() { return busStopMesh.count; },
     get serviceStats() { return { ...serveStats }; },
     get routeBusCount() { return rBuses.length; },
-    // v3.0 自检：真实出行统计（车 / 公交 / 行人数量、起终点池规模、当前时段与出行模式）
+    // v3.0 自检：真实出行统计（车 / 公交 / 行人数量、起终点池规模、当前时段与出行模式）；v3.1 起含城际高速来车数
+    extStats,
     agentStats() {
       const s = lastState;
       const mode = s ? travelMode(s) : null;
-      let carN = 0, busN = 0, bornCars = 0, arrived = 0;
-      for (const c of cars) { if (c.bus) busN++; else carN++; if ((c.born || 0) < 1) bornCars++; }
+      let carN = 0, busN = 0, bornCars = 0, extCars = 0, extVisit = 0;
+      for (const c of cars) { if (c.bus) busN++; else carN++; if ((c.born || 0) < 1) bornCars++; if (c.ext) { extCars++; if (c.extMode === 2) extVisit++; } }
       return {
-        cars: carN, buses: busN, peds: peds.length, bornCars,
+        cars: carN, buses: busN, peds: peds.length, bornCars, extCars, extVisitors: extVisit,
         tripHome: +tripHome.total.toFixed(1), tripWork: +tripWork.total.toFixed(1), tripShop: +tripShop.total.toFixed(1), tripLeisure: +tripLeisure.total.toFixed(1),
         mode: mode ? mode.dir : '', hour: s ? +hourOf(s).toFixed(2) : -1,
         carShare: mode ? mode.carShare : 0,

@@ -123,6 +123,10 @@ export function serialize(s) {
     busExtra: { ...(s.busExtra || {}) },   // v2.8：各条公交线加开班次档位
     activeEvents: (s.activeEvents || []).map((e) => ({ ...e })),
     eventCooldown: s.eventCooldown || 0,
+    // v3.1：对外城际高速（路线 / 是否已打通 / 是否已发奖励）
+    external: (s.external && s.external.version === 1 && Array.isArray(s.external.stubs))
+      ? { version: 1, stubs: s.external.stubs.map((st) => ({ id: st.id, name: st.name, cells: st.cells, entry: st.entry, end: st.end, connected: !!st.connected })), connected: !!s.external.connected, rewarded: !!s.external.rewarded, connDay: s.external.connDay || null, reward: s.external.reward || 0 }
+      : null,
   };
 }
 
@@ -311,6 +315,10 @@ export function applyData(s, data) {
   s.dirtyBuildings = true;
   s.terrainReloaded = true; // 主循环据此重建地面 / 雪遮罩
   s._dayAcc = 0;
+  // v3.1：对外高速（旧存档没有 → 置空，resyncAll → ensureExternal 会按当前地貌重新铺一条）
+  if (data.external && data.external.version === 1 && Array.isArray(data.external.stubs) && data.external.stubs.length) {
+    s.external = { version: 1, stubs: data.external.stubs, connected: !!data.external.connected, connStubs: 0, rewarded: !!data.external.rewarded, connDay: data.external.connDay || null, reward: data.external.reward || 0, _sig: -1 };
+  } else s.external = null;
 }
 
 export function saveLocal(s) {

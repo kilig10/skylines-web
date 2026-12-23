@@ -10,6 +10,7 @@ import { createAudio } from './core/audio.js';
 import { questState } from './core/quests.js';
 import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
 import { achState } from './core/achievements.js';
+import { ensureExternal, checkExternal, EXT_VERSION } from './core/external.js'; // v3.1：对外城际高速 / 外部城市连接
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
 // OrbitControls 的鼠标 / 触控模式常量（与 three 的 MOUSE.ROTATE / TOUCH.PAN / TOUCH.DOLLY_ROTATE 数值一致）
@@ -309,6 +310,8 @@ function resyncAll() {
   terrainBox = null;
   if (state) state.dirtyTerrain = false;
   lastFerrySig = '';
+  // v3.1：新游戏 / 读旧档 / 导入 / 撤销后，确保城外高速已铺好（旧档没有就补铺；已有道路不覆盖）
+  try { ensureExternal(state); } catch (_) {}
   if (view) {
     view.resetCars();
     if (view.skipBuildAnim) view.skipBuildAnim();
@@ -584,6 +587,16 @@ window.__skylines = {
   get serviceStats() { return view ? view.serviceStats : null; },
   get routeBusCount() { return view ? view.routeBusCount : 0; },
   agentStats: () => view ? view.agentStats() : null, // v3.0：人车出行自检
+  // v3.1：对外高速 / 外部城市连接自检
+  externalInfo: () => {
+    const ext = checkExternal(state);
+    const cs = view && view.extStats ? view.extStats() : { extCars: 0, extVisitors: 0, extThrough: 0 };
+    return {
+      connected: !!(ext && ext.connected), connStubs: ext ? ext.connStubs : 0, rewarded: !!(ext && ext.rewarded), reward: ext ? ext.reward : 0, connDay: ext ? ext.connDay : null,
+      stubs: ((ext && ext.stubs) || []).map((st) => ({ id: st.id, name: st.name, entry: st.entry, end: st.end, len: st.cells.length, connected: !!st.connected })),
+      extCars: cs.extCars, extVisitors: cs.extVisitors, extThrough: cs.extThrough,
+    };
+  },
   get ready() { return !!view && !!window.__skylinesFrame; },
   // v2.3 测试 / 调试入口
   unlockTile: (tid) => { const e = unlockTile(state, tid); return e || null; },
@@ -633,7 +646,7 @@ window.__skylines = {
   // v2.9 调试 / 自检入口
   appVersion: () => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''),
   difficulty: (v) => { if (v) { diffPref = DIFFICULTY[v] ? v : 'normal'; writePref('skylines-difficulty', diffPref); refreshDiffSeg(); } return { pref: diffPref, current: state.difficulty || 'normal', preset: DIFFICULTY[state.difficulty || 'normal'] }; },
-  newGame: (d) => { if (d) diffPref = DIFFICULTY[d] ? d : 'normal'; terraReset(); state = createState(diffPref); resyncAll(); hud.update(state, tool); return { money: state.money, difficulty: state.difficulty }; },
+  newGame: (d) => { if (d) diffPref = DIFFICULTY[d] ? d : 'normal'; terraReset(); state = createState(diffPref); ensureExternal(state); resyncAll(); hud.update(state, tool); return { money: state.money, difficulty: state.difficulty, ext: (state.external.stubs || []).map((st) => ({ id: st.id, entry: st.entry, end: st.end, len: st.cells.length })) }; },
   cvd: (on) => { if (typeof on === 'boolean') { cvdPref = on; writePref('skylines-cvd', cvdPref ? '1' : '0'); applyA11y(); hideDvTip(); } return cvdPref; },
   reducedMotion: (v) => { if (v) { rmPref = v; writePref('skylines-rmotion', rmPref); applyA11y(); } return { pref: rmPref, active: motionReduced() }; },
   snaps: () => listSnaps(),
@@ -1488,6 +1501,12 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   hud.toast(`新的城市开始了（难度：${dInfo.icon} ${dInfo.name} · 已解锁中心 2×2 地块，用 🗺 扩地解锁更多）`, 3000);
   hud.update(state, tool);
   hud.hideMenu();
+  // v3.1：提示城外高速位置
+  setTimeout(() => {
+    if (!state || !state.external) return;
+    const st = (state.external.stubs || []).map((x) => x.name + ' 终点 (' + x.end[0] + ',' + x.end[1] + ')').join('、');
+    if (st) hud.toast(`🛣 城外高速已铺到城区边缘：${st} —— 用「道路」接到高速末端就能打通外部城市`, 6500);
+  }, 3400);
 });
 // v2.6：恢复被隐藏的新手引导任务条
 document.getElementById('btn-quest')?.addEventListener('click', (e) => {
@@ -1755,6 +1774,8 @@ function frame() {
   lastFrame = now;
 
   simStep(state, dt);
+  // v3.1：对外高速接通判定（内部按 roadCount 门控，几乎零开销）；首次打通发奖励 + toast
+  try { checkExternal(state); } catch (_) {}
   // v2.8：市长挑战每日判定（达成目标即通关，超时则失败）
   if (state.challenge && state.day !== challengeCheckDay) { challengeCheckDay = state.day; evalChallengeNow(); }
 
