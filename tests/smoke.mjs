@@ -1,4 +1,4 @@
-// 天际线 Web 冒烟测试（v2.9）：先 npm run build，再 npm run test:smoke
+// 天际线 Web 冒烟测试（v3.0）：先 npm run build，再 npm run test:smoke
 // 启动一个本地静态服务器托管 dist/，用无头 Edge / Chrome 加载并逐项验证核心功能，最后打印 JSON 与报错列表。
 import http from 'node:http';
 import fs from 'node:fs';
@@ -44,7 +44,7 @@ try {
   await sleep(1000);
 
   // 1) 启动 / 版本 / 主题
-  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '2.9.0');
+  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '3.0.0');
   ok('boot.themes', (await c.evaluate(`window.__skylines.themes().includes('neon')`)) === true);
   ok('theme.neon', (await c.evaluate(`(() => { const k = window.__skylines; k.theme('neon'); const t = k.view.theme; k.theme('modern'); return t; })()`)) === 'neon');
 
@@ -86,9 +86,17 @@ try {
   ok('audio.ok', !out.audio.err);
   await sleep(600);
 
+  // 9.5) v3.0 人车真实出行：只修路不建楼 → 无人无车
+  out.roading = await c.evaluate(`(async () => { const k = window.__skylines; k.newGame('normal'); const s = k.state; s.money = 9000000; for (let x = 255; x <= 269; x++) k.buildRoad(x, 257, 1); k.setDataView('none'); k.advanceDays(2); await new Promise((r) => setTimeout(r, 1200)); const a = k.view.agentStats(); return { roads: s.roadCount, buildings: s.buildings.length, cars: a.cars, peds: a.peds, home: a.tripHome }; })()`);
+  ok('agent.roadsOnlyNoAgents', out.roading.roads > 0 && out.roading.buildings === 0 && out.roading.cars === 0 && out.roading.peds === 0 && out.roading.home === 0);
+
   // 10) 小演示城 + 结算（确认模拟、建造、月底结算不报错）
   out.demo = await c.evaluate(`(() => { const k = window.__skylines; k.newGame('normal'); const s = k.state; s.money = 9000000; for (let x = 255; x <= 269; x++) k.buildRoad(x, 257, 1); k.buildRoad(269, 258, 1); for (let x = 258; x <= 263; x++) k.zoneAt(x, 256, 1, 0); for (let x = 262; x <= 267; x++) k.zoneAt(x, 258, 2, 0); k.placePlant(256, 256, 'power1'); k.placePlant(269, 256, 'water1'); k.advanceDays(40); return { buildings: s.buildings.length, pop: Math.round(s.pop), ledger: s.ledger.length, money: Math.round(s.money), day: s.day }; })()`);
   ok('demo.buildings', out.demo.buildings > 0);
+
+  // 10.5) v3.0：有居民 / 岗位后，早高峰应按时段出现通勤人车（且 mode=toWork）
+  out.agents = await c.evaluate(`(async () => { const k = window.__skylines, s = k.state; s.day = 115; s._dayAcc = 0; s.paused = false; await new Promise((r) => setTimeout(r, 2600)); return k.view.agentStats(); })()`);
+  ok('agent.buildingDriven', out.agents.tripHome > 0 && out.agents.tripWork > 0 && out.agents.cars > 0 && out.agents.peds > 0 && out.agents.mode === 'toWork');
 
   out.errs = c.consoleErrors();
   ok('console.clean', out.errs.length === 0);

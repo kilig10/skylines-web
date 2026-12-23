@@ -583,6 +583,7 @@ window.__skylines = {
   saveSlot: (n) => saveSlot(n, state), loadSlot: (n) => { const ok = loadSlot(n, state); if (ok) resyncAll(); return ok; },
   get serviceStats() { return view ? view.serviceStats : null; },
   get routeBusCount() { return view ? view.routeBusCount : 0; },
+  agentStats: () => view ? view.agentStats() : null, // v3.0：人车出行自检
   get ready() { return !!view && !!window.__skylinesFrame; },
   // v2.3 测试 / 调试入口
   unlockTile: (tid) => { const e = unlockTile(state, tid); return e || null; },

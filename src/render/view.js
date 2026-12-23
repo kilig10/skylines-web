@@ -8,8 +8,9 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE, cvdRGB, cvdHex } from '../core/config.js';
-import { rushFactor, jamOfLoad } from '../core/traffic.js';
+import { N, CELL, WORLD, ZONE_INFO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE, cvdRGB, cvdHex } from '../core/config.js';
+import { rushFactor, jamOfLoad, hourOf } from '../core/traffic.js';
+import { computeCap } from '../core/city.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
 import { createUtilityKit } from './utilities.js';
@@ -3110,22 +3111,148 @@ export function createView(container) {
     astarNull++;
     return null;
   }
-  // 出行吸引点：每个临（地面）道路的建筑旁边取一个道路格作为起点/终点
-  let tripCells = [];
-  function rebuildTripCells(s) {
-    tripCells = [];
+  // ============ v3.0：人车「真实出行」——只从真实有人住 / 有岗位的建筑出发 ============
+  // 住宅（按入住率加权）→ 岗位建筑（早高峰）/ 商业·办公·公园（平峰购物休闲）/ 回家（晚高峰）；
+  // 没有通电通水的空楼不产生出行；没有任何建筑时路修得再多也不会凭空出现人和车。
+  let tripCells = [];   // 所有临地面道路的建筑旁道路格（兼容旧引用）
+  let tripHome = { cells: [], acc: new Float64Array(0), total: 0 };
+  let tripWork = { cells: [], acc: new Float64Array(0), total: 0 };
+  let tripShop = { cells: [], acc: new Float64Array(0), total: 0 };   // 商业 / 办公（白天购物办事 + 公园）
+  let tripLeisure = { cells: [], acc: new Float64Array(0), total: 0 }; // 晚间休闲：商业 + 公园 + 地标
+  let tripSig = '';
+  let tripCheckT = -1000;
+  function mkPool(items) {
+    const cells = [];
+    const acc = new Float64Array(items.length);
+    let total = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].w <= 0) continue;
+      total += items[i].w;
+      cells.push(items[i].cell);
+      acc[cells.length - 1] = total;
+    }
+    return { cells, acc, total };
+  }
+  function pickPool(pool) {
+    if (!pool || pool.total <= 0 || !pool.cells.length) return -1;
+    const r = Math.random() * pool.total;
+    let lo = 0, hi = pool.cells.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (pool.acc[m] < r) lo = m + 1; else hi = m; }
+    return pool.cells[lo];
+  }
+  function tripRoadOf(s, b) {
     const R = s.roads;
-    for (const b of s.buildings) {
+    for (const [dx, dz] of DIRS4) {
+      const nx = b.x + dx, nz = b.z + dz;
+      if (inBounds(nx, nz) && isGroundType(R[idx(nx, nz)])) return idx(nx, nz);
+    }
+    return -1;
+  }
+  function rebuildTripCells(s, force) {
+    const nowT = performance.now();
+    if (!force && nowT - tripCheckT < 420) return;
+    tripCheckT = nowT;
+    const bs = s.buildings || [];
+    let sig = bs.length + ':' + s.roadCount + ':' + ((s.plants && s.plants.length) || 0);
+    for (let i = 0; i < bs.length; i++) { const b = bs[i]; sig += ',' + b.level + (b.powered && b.watered ? 1 : 0); }
+    if (!force && sig === tripSig) return;
+    tripSig = sig;
+    const st = s.stats || {};
+    const occR = st.resCap > 0 ? clamp((s.pop || 0) / st.resCap, 0.06, 1) : 0.55;
+    const occJ = st.jobCap > 0 ? clamp((s.jobsFilled || 0) / st.jobCap, 0.06, 1) : 0.55;
+    const homes = [], works = [], shops = [], leis = [];
+    tripCells = [];
+    for (let i = 0; i < bs.length; i++) {
+      const b = bs[i];
       if (!b) continue;
-      for (const [dx, dz] of DIRS4) {
-        const nx = b.x + dx, nz = b.z + dz;
-        if (inBounds(nx, nz) && isGroundType(R[idx(nx, nz)])) { tripCells.push(idx(nx, nz)); break; }
+      const cell = tripRoadOf(s, b);
+      if (cell < 0) continue;
+      tripCells.push(cell);
+      const cap = computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
+      if (cap <= 0) continue;
+      const ok = !!(b.powered && b.watered);
+      if (b.type === ZONE_R) {
+        if (ok) homes.push({ cell, w: cap * occR });
+      } else {
+        if (ok) {
+          works.push({ cell, w: cap * occJ });
+          if (b.type === ZONE_C || b.type === ZONE_O) shops.push({ cell, w: cap * (0.35 + 0.65 * occJ) });
+        }
+        if (b.type === ZONE_C || b.type === ZONE_O) leis.push({ cell, w: cap * (ok ? occJ : 0.35) });
       }
     }
+    // 公园 / 地标：傍晚与周末的散步休闲去处
+    for (const p of (s.plants || [])) {
+      const sp = PLANT_SPECS[p.spec];
+      if (!sp || (sp.kind !== 'park' && sp.kind !== 'landmark')) continue;
+      let c = -1;
+      for (const [dx, dz] of DIRS4) {
+        const nx = p.x + dx, nz = p.z + dz;
+        if (inBounds(nx, nz) && isGroundType(s.roads[idx(nx, nz)])) { c = idx(nx, nz); break; }
+      }
+      if (c < 0) continue;
+      const w = sp.kind === 'landmark' ? (sp.tourism || 60) * 2.4 : 150;
+      leis.push({ cell: c, w });
+      shops.push({ cell: c, w: w * 0.55 });
+    }
+    tripHome = mkPool(homes);
+    tripWork = mkPool(works);
+    tripShop = mkPool(shops);
+    tripLeisure = mkPool(leis);
   }
   function pickGoal(s) {
+    rebuildTripCells(s);
     if (!tripCells.length) return -1;
     return tripCells[(Math.random() * tripCells.length) | 0];
+  }
+  // 当前时段出行模式（早高峰上班 / 晚高峰回家 / 白天购物办事 / 晚间休闲 / 深夜极少）
+  function travelMode(s) {
+    rebuildTripCells(s);
+    const h = hourOf(s);
+    const hasHome = tripHome.total > 0, hasWork = tripWork.total > 0;
+    if (h >= 6.2 && h < 9.8 && hasHome) return { dir: 'toWork', act: 1.0, carShare: 1.0, h };
+    if (h >= 16.6 && h < 19.8 && hasHome) return { dir: 'toHome', act: 0.95, carShare: 1.0, h };
+    if (h >= 19.8 && h < 22.5) return { dir: 'leisure', act: 0.58, carShare: 0.5, h };
+    if (h >= 9.8 && h < 16.6) return { dir: 'day', act: 0.78, carShare: 0.78, h };
+    return { dir: 'night', act: 0.09, carShare: 0.14, h };
+  }
+  // 按当前时段挑一对「起点 → 终点」道路格；没有真实出行源就返回 null
+  function pickTripPair(s, mode, bus) {
+    let op, dp;
+    if (mode.dir === 'toWork') {
+      op = bus ? (tripHome.total ? tripHome : tripWork) : (tripHome.total ? tripHome : tripWork);
+      dp = tripWork.total ? tripWork : (tripShop.total ? tripShop : tripHome);
+    } else if (mode.dir === 'toHome') {
+      op = tripWork.total ? tripWork : tripHome;
+      dp = tripHome.total ? tripHome : tripWork;
+    } else if (mode.dir === 'leisure') {
+      op = tripHome.total ? tripHome : tripWork;
+      dp = tripLeisure.total ? tripLeisure : (tripShop.total ? tripShop : tripHome);
+    } else if (mode.dir === 'day') {
+      op = (tripWork.total && Math.random() < 0.45) ? tripWork : (tripHome.total ? tripHome : tripWork);
+      dp = tripShop.total ? tripShop : (tripLeisure.total ? tripLeisure : tripWork);
+    } else {
+      op = (tripWork.total && Math.random() < 0.5) ? tripWork : tripHome;
+      dp = tripShop.total ? tripShop : tripHome;
+    }
+    if (!op.total || !dp.total) return null;
+    let oi = pickPool(op), gi = pickPool(dp);
+    if (oi < 0 || gi < 0) return null;
+    for (let a = 0; a < 4 && gi === oi; a++) gi = pickPool(dp);
+    if (gi === oi) return null;
+    return { oi, gi };
+  }
+  function safeSpawnBusy(x, z, dx, dz, lo, hi) {
+    for (let att = 0; att < 8; att++) {
+      const t = lo + Math.random() * (hi - lo);
+      let ok = true;
+      for (let k = 0; k < cars.length; k++) {
+        const o = cars[k];
+        if (o.fx === x && o.fz === z && o.tx === x + dx && o.tz === z + dz && Math.abs(o.t - t) < 0.85) { ok = false; break; }
+      }
+      if (ok) return t;
+    }
+    return -1;
   }
 
   // 新车出生位置：避开同一车道已有车辆（避免一刷出来就叠在别的车上）
@@ -3143,43 +3270,21 @@ export function createView(container) {
   }
 
   let spawnCounter = 0;
+  // v3.0：车辆从「出发地建筑旁的道路格」驶出（刚出来时车头靠近楼门口，带出生缩放动画），
+  // 沿 A* 路径到达目的地建筑旁后进入楼内 / 路边停车消失；目的地由时段决定（上班 / 下班回家 / 购物 / 休闲）。
   function spawnCar(s, bus) {
-    if (!carCells.length) return null;
     spawnCounter++;
-    if (spawnCounter % 40 === 1 || !tripCells.length) rebuildTripCells(s);
-    // 起点：优先从建筑旁边的路段出发（多抽几个候选，取流量最大的），没有建筑时退回全路网
-    const pool = tripCells.length ? tripCells : carCells;
-    let ci = pool[(Math.random() * pool.length) | 0];
-    if (s.traffic) {
-      let best = s.traffic[ci] || 0;
-      for (let t = 0; t < 2; t++) {
-        const c2 = pool[(Math.random() * pool.length) | 0];
-        const w = s.traffic[c2] || 0;
-        if (w > best) { best = w; ci = c2; }
-      }
-    }
-    const x = ci % N, z = (ci / N) | 0;
-    // 目的地 + A* 路径（拿到路径就按路径走；拿不到再退回老的单步随机方向）
-    let goal = pickGoal(s);
-    if (goal === ci) goal = pickGoal(s);
-    let path = goal >= 0 ? aStar(s, ci, goal) : null;
+    const mode = travelMode(s);
+    const pair = pickTripPair(s, mode, bus);
+    if (!pair) return null;
+    const { oi, gi } = pair;
+    const x = oi % N, z = (oi / N) | 0;
+    const path = aStar(s, oi, gi);
     spawnCalls++; if (!(path && path.length >= 2)) spawnNull++;
-    let dx, dz;
-    if (path && path.length >= 2) {
-      const n1 = path[1];
-      dx = (n1 % N) - x; dz = ((n1 / N) | 0) - z;
-    } else {
-      path = null; goal = -1;
-      const curT = s.roads[ci];
-      let dirs = DIRS4.filter(([dx2, dz2]) => canEnter(s, x + dx2, z + dz2, dx2, dz2));
-      if (isOneWayType(curT)) {
-        const d = oneWayDir(s, x, z);
-        dirs = dirs.filter(([dx2, dz2]) => dx2 === d[0] && dz2 === d[1]);
-      }
-      if (!dirs.length) return null;
-      [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
-    }
-    const t0 = safeSpawnT(x, z, dx, dz);
+    if (!(path && path.length >= 2)) return null;
+    const n1 = path[1];
+    const dx = (n1 % N) - x, dz = ((n1 / N) | 0) - z;
+    const t0 = safeSpawnBusy(x, z, dx, dz, 0.02, 0.22);
     if (t0 < 0) return null;
     if (bus) {
       return {
@@ -3187,7 +3292,7 @@ export function createView(container) {
         v: 0.42 + Math.random() * 0.1,
         color: BUS_COLORS[(Math.random() * BUS_COLORS.length) | 0],
         sx: 1, sl: 1, sh: 1, bus: true,
-        path, pi: 1, goal,
+        path, pi: 1, goal: gi, origin: oi, born: 0, trip: mode.dir,
       };
     }
     return {
@@ -3197,7 +3302,7 @@ export function createView(container) {
       sx: 0.93 + Math.random() * 0.14,
       sl: 0.86 + Math.random() * 0.32,
       sh: 0.92 + Math.random() * 0.2,
-      path, pi: 1, goal,
+      path, pi: 1, goal: gi, origin: oi, born: 0, trip: mode.dir,
     };
   }
 
@@ -3463,11 +3568,18 @@ export function createView(container) {
   }
 
   function syncCarPopulation(s) {
-    // 车辆数随人口 + 岗位增长，并乘上高峰系数（早晚高峰车更多、深夜变少）；受道路长度上限约束
-    const people = s.pop * 0.06 + s.jobsFilled * 0.08;
-    const byDemand = Math.floor(people * (0.35 + 0.35 * rushCur));
-    const byRoad = Math.floor(s.roadCount * 1.1);
-    const target = Math.max(0, Math.min(MAXCARS, byDemand, byRoad));
+    // v3.0：车辆数 = 真实出行量（居民 + 岗位）× 时段出行强度 × 时段车辆分担 × 天气 × 公交/地铁分流
+    const mode = travelMode(s);
+    const baseTrips = (s.pop || 0) * 0.07 + (s.jobsFilled || 0) * 0.08;
+    const weatherF = 1 + 0.24 * rainFCur; // 雨天更少走路、更多人开车
+    const busRiders = (s.busStats || []).reduce((a, l) => a + (l.riders || 0), 0);
+    const busShare = Math.min(0.2, busRiders / Math.max(60, (s.pop || 0) * 18));
+    const metroShare = Math.min(0.24, ((s.metroRoutes || []).length) * 0.05);
+    const transitF = 1 - Math.min(0.36, busShare + metroShare);
+    const byDemand = Math.floor(baseTrips * (0.16 + 1.0 * rushCur) * mode.carShare * weatherF * transitF);
+    const byRoad = Math.floor(s.roadCount * 1.15);
+    const canTrip = tripHome.total > 0 || tripWork.total > 0; // 必须有真实有人住 / 有岗位的建筑才能产生出行
+    const target = !canTrip ? 0 : Math.max(0, Math.min(MAXCARS, byDemand, byRoad));
     // 公交车：建了公交总站/枢纽才会出现，数量随设施增加；先算车位数再刷小汽车
     let busTarget = 0;
     for (const p of (s.plants || [])) {
@@ -3480,26 +3592,28 @@ export function createView(container) {
     const carTarget = Math.max(0, target - busTarget);
     let nBus = 0;
     for (let k = 0; k < cars.length; k++) if (cars[k].bus) nBus++;
-    let guard = 0;
-    while (cars.length - nBus < carTarget && cars.length < MAXCARS && guard++ < 50) {
+    // 新出行缓慢出现：每帧最多补 2 辆（配合出生缩放动画，不会「一下刷满一条街」）
+    let spawned = 0, guard = 0;
+    while (cars.length - nBus < carTarget && cars.length < MAXCARS && guard++ < 14 && spawned < 2) {
       const c = spawnCar(s);
-      if (!c) continue; // 这条车道入口太挤：换下一条候选再试
-      cars.push(c);
+      if (!c) continue;
+      cars.push(c); spawned++;
     }
-    let guard2 = 0, misses = 0;
-    while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 30 && misses < 10) {
+    let guard2 = 0, misses = 0, spawnedB = 0;
+    while (nBus < busTarget && cars.length < MAXCARS && guard2++ < 8 && spawnedB < 1 && misses < 6) {
       const c = spawnCar(s, true);
       if (!c) { misses++; continue; }
-      cars.push(c); nBus++;
+      cars.push(c); nBus++; spawnedB++;
     }
-    // 超员裁剪：优先裁小汽车，不足再裁公交
+    // 超员裁剪：优先裁小汽车（每帧最多裁 2 辆），不足再裁公交
     let over = cars.length - target;
     if (over > 0) {
-      for (let k = cars.length - 1; k >= 0 && over > 0; k--) {
-        if (!cars[k].bus) { cars.splice(k, 1); over--; }
+      let cut = 0;
+      for (let k = cars.length - 1; k >= 0 && over > 0 && cut < 2; k--) {
+        if (!cars[k].bus) { cars.splice(k, 1); over--; cut++; }
       }
-      for (let k = cars.length - 1; k >= 0 && over > 0; k--) {
-        if (cars[k].bus) { cars.splice(k, 1); over--; nBus--; }
+      for (let k = cars.length - 1; k >= 0 && over > 0 && cut < 2; k--) {
+        if (cars[k].bus) { cars.splice(k, 1); over--; nBus--; cut++; }
       }
     }
     if (nBus > busTarget) {
@@ -3516,6 +3630,13 @@ export function createView(container) {
     const ti = idx(tx, tz);
     const curT = s.roads[ti];
     if (curT === 0) return null;
+    // v3.0：到达目的地格 → 小汽车驶入建筑 / 路边停车消失；公交继续接下一单乘客
+    if (car.goal >= 0 && ti === car.goal) {
+      if (!car.bus) return null;
+      const pm = pickTripPair(s, travelMode(s), true);
+      car.goal = pm ? pm.gi : pickGoal(s);
+      car.path = null;
+    }
     // ---- 1) 沿 A* 路径继续走 ----
     if (car.path) {
       let pi = car.pi;
@@ -3544,7 +3665,8 @@ export function createView(container) {
       if (!p || p.length < 2) {
         // 到达目的地或目标失效：换一个新目的地再寻路（最多试 3 个）
         for (let att = 0; att < 3 && (!p || p.length < 2); att++) {
-          const g = pickGoal(s);
+          const pp = pickTripPair(s, travelMode(s), !!car.bus);
+          const g = pp ? pp.gi : pickGoal(s);
           if (g < 0 || g === ti) continue;
           car.goal = g;
           p = aStar(s, ti, g);
@@ -3637,6 +3759,7 @@ export function createView(container) {
     }
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
+      if (c.born !== undefined && c.born < 1) c.born = Math.min(1, c.born + dt * 2.0); // v3.0：出生缩放动画进度
       if (!inBounds(c.tx, c.tz) || !inBounds(c.fx, c.fz) || s.roads[idx(c.tx, c.tz)] === 0 || s.roads[idx(c.fx, c.fz)] === 0) continue;
       const fi = idx(c.fx, c.fz);
       const ri = ROAD_INFO[s.roads[fi]];
@@ -3706,9 +3829,12 @@ export function createView(container) {
       const pxw = ax + hdx * c.t + (-hdz / hl) * lo, pzw = az + hdz * c.t + (hdx / hl) * lo, pyw = edgeY(s, c.fx, c.fz, c.tx, c.tz, c.t);
       dummy.position.set(pxw, pyw, pzw);
       dummy.rotation.set(0, Math.atan2(hdx, hdz), 0);
+      // v3.0：刚「出门」的车从小放大到满尺寸（0.5 秒），视觉上像从楼门口 / 路边开出来
+      const bf = c.born === undefined || c.born >= 1 ? 1 : c.born * c.born * (3 - 2 * c.born);
+      const bornS = 0.3 + 0.7 * bf;
       if (c.bus) {
         if (nBus < MAXBUS) {
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(bornS, bornS, bornS);
           dummy.updateMatrix();
           busMesh.setMatrixAt(nBus, dummy.matrix);
           busDarkMesh.setMatrixAt(nBus, dummy.matrix);
@@ -3717,7 +3843,7 @@ export function createView(container) {
         }
         continue;
       }
-      dummy.scale.set(c.sx, c.sh, c.sl);
+      dummy.scale.set(c.sx * bornS, c.sh * bornS, c.sl * bornS);
       dummy.updateMatrix();
       carMesh.setMatrixAt(nCar, dummy.matrix);
       carDarkMesh.setMatrixAt(nCar, dummy.matrix);
@@ -3786,18 +3912,38 @@ export function createView(container) {
   }
 
   // ---------------- 行人更新 ----------------
+  // v3.0：行人也有真实起终点——从住宅门口出发，步行去商业 / 办公 / 公园，到了进楼消失；太远的目的地改走 / 放弃
   function spawnPed(s) {
-    if (!pedCells.length) return null;
-    const ci = pedCells[(Math.random() * pedCells.length) | 0];
-    const x = ci % N, z = (ci / N) | 0;
+    rebuildTripCells(s);
+    const fromHome = !tripHome.total ? false : (!tripWork.total || Math.random() < 0.72);
+    const op = fromHome ? tripHome : tripWork;
+    const dp = tripShop.total ? tripShop : (tripLeisure.total ? tripLeisure : (fromHome ? tripWork : tripHome));
+    if (!op.total || !dp.total) return null;
+    const oi = pickPool(op);
+    if (oi < 0) return null;
+    const ox = oi % N, oz = (oi / N) | 0;
+    let gi = -1, dist = 0;
+    for (let att = 0; att < 5; att++) {
+      const g = pickPool(dp);
+      if (g < 0 || g === oi) continue;
+      const d = Math.abs((g % N) - ox) + Math.abs(((g / N) | 0) - oz);
+      if (d >= 3 && d <= 46) { gi = g; dist = d; break; } // 步行 3~46 格（≈24~370m）最合适
+      if (gi < 0 && d >= 2) { gi = g; dist = d; }
+    }
+    if (gi < 0 || gi === oi || dist > 60) return null;
+    const x = ox, z = oz;
+    const gx = gi % N, gz = (gi / N) | 0;
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => inBounds(x + dx, z + dz) && isGroundT(s.roads[idx(x + dx, z + dz)]));
     if (!dirs.length) return null;
-    const [dx, dz] = dirs[(Math.random() * dirs.length) | 0];
+    // 82% 先朝目的地走，18% 随便挑个方向（偶遇绕路，显得不那么机械）
+    dirs.sort((a, b) => (Math.abs(x + a[0] - gx) + Math.abs(z + a[1] - gz)) - (Math.abs(x + b[0] - gx) + Math.abs(z + b[1] - gz)));
+    const pick = Math.random() < 0.82 ? 0 : (Math.random() * dirs.length) | 0;
+    const [dx, dz] = dirs[pick];
     const [rx, rz] = rightOf(dx, dz);
     const bt = Math.random();
     return {
-      fx: x, fz: z, tx: x + dx, tz: z + dz, t: Math.random(),
-      rx, rz,
+      fx: x, fz: z, tx: x + dx, tz: z + dz, t: 0.04 + Math.random() * 0.16,
+      rx, rz, goal: gi, steps: 0, maxSteps: Math.max(22, Math.round(dist * 2.8) + 18), born: 0,
       v: 0.2 + Math.random() * 0.13,
       phase: Math.random() * Math.PI * 2,
       sc: 0.9 + Math.random() * 0.2,
@@ -3814,27 +3960,51 @@ export function createView(container) {
     };
   }
 
-  function syncPedPopulation(s) {
-    const people = s.pop + s.jobsFilled * 0.6;
-    const target = Math.min(MAXPEDS, pedCap, Math.floor(people * 1.5), Math.floor(s.roadCount * 2.6));
-    let guard = 0;
-    while (peds.length < target && guard++ < 40) {
+  function syncPedPopulation(s, dt = 0.016) {
+    const mode = travelMode(s);
+    const h = hourOf(s);
+    // 步行活动强度：早通勤、午休、晚高峰 / 晚饭后散步最高，深夜几乎没有行人
+    const g = (c, w) => Math.exp(-((h - c) * (h - c)) / (2 * w * w));
+    let act = 0.16 + 0.5 * g(8.2, 1.2) + 0.44 * g(12.4, 0.9) + 0.55 * g(18.2, 1.5);
+    act *= 1 - 0.55 * rainFCur;                       // 下雨少走路
+    if (curSeasonKey === 'winter') act *= 0.8;       // 冬天冷，出门的人少
+    act *= 0.7 + 0.3 * mode.carShare;                // 深夜 / 晚间的差别
+    const people = (s.pop || 0) + (s.jobsFilled || 0) * 0.45;
+    const canWalk = tripHome.total > 0 || tripWork.total > 0; // 没有真实居民 / 岗位就没有行人
+    const target = !canWalk ? 0 : Math.min(MAXPEDS, pedCap, Math.floor(people * 0.19 * act));
+    // 每帧最多生成 2 个、回收 2 个（避免瞬间刷满一条街或一下消失）
+    let guard = 0, born = 0;
+    while (peds.length < target && guard++ < 12 && born < 2) {
       const p = spawnPed(s);
       if (!p) break;
-      peds.push(p);
+      peds.push(p); born++;
     }
-    if (peds.length > target) peds.length = target;
+    if (peds.length > target) {
+      let rm = 0;
+      for (let k = peds.length - 1; k >= 0 && rm < 2; k--) {
+        if (!peds[k].dead) { peds[k].dead = true; rm++; }
+      }
+      // 注意：dead 标记会在下一帧 updatePeds 开头统一回收
+    }
   }
 
   function pedPickNext(p, s) {
     const pdx = p.tx - p.fx, pdz = p.tz - p.fz;
+    const gx = p.goal >= 0 ? p.goal % N : -1, gz = p.goal >= 0 ? (p.goal / N) | 0 : -1;
     const opts = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nx = p.tx + dx, nz = p.tz + dz;
       if (!inBounds(nx, nz)) continue;
       if (nx === p.fx && nz === p.fz) continue;
       if (!isGroundT(s.roads[idx(nx, nz)])) continue;
-      opts.push([nx, nz, dx === pdx && dz === pdz ? 5 : 1]);
+      let w = dx === pdx && dz === pdz ? 2.2 : 1;
+      if (gx >= 0) {
+        // 朝目的地走：离目标更近的方向权重更高，绕远的更低（但保留一定随机性，不会排成一条直线）
+        const dNow = Math.abs(p.tx - gx) + Math.abs(p.tz - gz);
+        const dNew = Math.abs(nx - gx) + Math.abs(nz - gz);
+        if (dNew < dNow) w *= 5.5; else if (dNew > dNow) w *= 0.26;
+      }
+      opts.push([nx, nz, w]);
     }
     if (!opts.length) return isGroundT(s.roads[idx(p.fx, p.fz)]) ? [p.fx, p.fz] : null;
     let total = 0; for (const o of opts) total += o[2];
@@ -3857,9 +4027,14 @@ export function createView(container) {
       const adv = dt * mult * p.v;
       p.t += adv;
       p.phase += adv * 34;
+      if (p.born !== undefined && p.born < 1) p.born = Math.min(1, p.born + dt * 2.4); // v3.0：出生缩放
       let hop = 0;
       while (p.t >= 1 && hop++ < 4) {
         p.t -= 1;
+        p.steps = (p.steps || 0) + 1;
+        // v3.0：走到目的地建筑门口 → 进楼消失；走太久 / 走丢也回收
+        if (p.goal >= 0 && idx(p.tx, p.tz) === p.goal) { p.dead = true; break; }
+        if (p.steps > (p.maxSteps || 999)) { p.dead = true; break; }
         const pdx = p.tx - p.fx, pdz = p.tz - p.fz;
         const r = rightOf(pdx, pdz);
         p.rx = r[0]; p.rz = r[1];
@@ -3872,7 +4047,7 @@ export function createView(container) {
       peds[write++] = p;
     }
     peds.length = write;
-    syncPedPopulation(s);
+    syncPedPopulation(s, dt);
 
     for (let k = 0; k < peds.length; k++) {
       const p = peds[k];
@@ -3896,7 +4071,9 @@ export function createView(container) {
       const bob = Math.abs(Math.sin(p.phase)) * 0.032;
       pedParent.position.set(px, py + bob, pz);
       pedParent.rotation.set(0, Math.atan2(dx, dz), 0);
-      pedParent.scale.setScalar(p.sc);
+      // v3.0：刚从楼门口出来时从小到大（0.35 秒），不再凭空出现
+      const pb = p.born === undefined || p.born >= 1 ? 1 : p.born * p.born * (3 - 2 * p.born);
+      pedParent.scale.setScalar(p.sc * (0.25 + 0.75 * pb));
       pedParent.updateMatrix();
       const P = pedParent.matrix;
       // 通用：以 P 为父，在局部 (lx,ly,lz) 处带 (rx,rz) 旋转，把结果写进 out 矩阵
@@ -4601,6 +4778,13 @@ export function createView(container) {
     peds = []; for (const m of pedMeshes) m.count = 0;
     serves = []; rBuses = []; routeSig = '';
     serveBodyMesh.count = 0; serveDarkMesh.count = 0; serveBeaconMesh.count = 0;
+    // v3.0：读档 / 新游戏后强制重建出行起终点池
+    tripSig = ''; tripCheckT = -1000;
+    tripCells = [];
+    tripHome = { cells: [], acc: new Float64Array(0), total: 0 };
+    tripWork = { cells: [], acc: new Float64Array(0), total: 0 };
+    tripShop = { cells: [], acc: new Float64Array(0), total: 0 };
+    tripLeisure = { cells: [], acc: new Float64Array(0), total: 0 };
   }
 
   function resize() {
@@ -4879,6 +5063,19 @@ export function createView(container) {
     get busStopCount() { return busStopMesh.count; },
     get serviceStats() { return { ...serveStats }; },
     get routeBusCount() { return rBuses.length; },
+    // v3.0 自检：真实出行统计（车 / 公交 / 行人数量、起终点池规模、当前时段与出行模式）
+    agentStats() {
+      const s = lastState;
+      const mode = s ? travelMode(s) : null;
+      let carN = 0, busN = 0, bornCars = 0, arrived = 0;
+      for (const c of cars) { if (c.bus) busN++; else carN++; if ((c.born || 0) < 1) bornCars++; }
+      return {
+        cars: carN, buses: busN, peds: peds.length, bornCars,
+        tripHome: +tripHome.total.toFixed(1), tripWork: +tripWork.total.toFixed(1), tripShop: +tripShop.total.toFixed(1), tripLeisure: +tripLeisure.total.toFixed(1),
+        mode: mode ? mode.dir : '', hour: s ? +hourOf(s).toFixed(2) : -1,
+        carShare: mode ? mode.carShare : 0,
+      };
+    },
     get routeDrawCount() { return routeDraw.length; },
     get manholeCount() { return manholeMesh.count; },
     get neonCount() { return neonMesh.count; },
