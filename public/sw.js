@@ -1,9 +1,10 @@
-// 天际线 Web Service Worker（v2.2）：让游戏在断网时也能打开（PWA 离线缓存）
+// 天际线 Web Service Worker（v2.7）：让游戏在断网时也能打开（PWA 离线缓存）
 // 策略：
 //   · 页面导航（index.html）→ 网络优先，超时/离线回退到缓存（这样上线新版本后能第一时间拿到新的资源哈希）
 //   · /assets/ 下的带哈希静态资源 → 缓存优先（文件名带哈希，内容不会变）
 //   · 其他同源资源（图标 / manifest 等）→ 缓存优先，未命中再走网络
-const CACHE = 'skylines-web-v2.6';
+// v2.7：首屏拆包后渲染层（含 three.js）是动态 import 的独立 chunk，install 时沿着主包里的引用把它也一起预缓存
+const CACHE = 'skylines-web-v2.7';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -20,6 +21,21 @@ self.addEventListener('install', (event) => {
       await cache.put('./index.html', new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
       const scope = self.registration.scope;
       const refs = [...html.matchAll(/(?:src|href)="(\.?\/?assets\/[^"]+)"/g)].map((m) => new URL(m[1], scope).href);
+      // v2.7：顺着主包里的静态 / 动态 import 把拆出去的 chunk（view-xxxx.js 等）也找出来预缓存
+      const extra = new Set();
+      for (const u of refs) {
+        if (!/\.js(\?|$)/.test(u)) continue;
+        try {
+          const txt = await (await fetch(u, { cache: 'no-store' })).text();
+          for (const m of txt.matchAll(/["'`]((?:\.\/)?(?:assets\/)?[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)["'`]/g)) {
+            const raw = m[1];
+            // 相对 chunk（./view-xxxx.js）相对当前 JS 文件解析；写成 assets/xxx.js 的按站点 scope 解析
+            const base = /^(\.\/)?assets\//.test(raw) ? scope : u;
+            try { extra.add(new URL(raw, base).href); } catch (_) {}
+          }
+        } catch (_) {}
+      }
+      for (const u of extra) if (!refs.includes(u)) refs.push(u);
       await Promise.all(refs.map(async (u) => {
         try { await cache.add(new Request(u, { cache: 'reload' })); } catch (_) {}
       }));

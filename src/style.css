@@ -773,3 +773,52 @@ body.ui-mobile .tool span { font-size: 9px; }
   body.ui-mobile .tool b { font-size: 17px; }
   body.ui-mobile .tool span { font-size: 8px; }
 }
+
+/* ===================== v2.7 新增样式 ===================== */
+/* 1) 需求面板「为什么」提示 */
+.demand-why { margin: 4px 0 2px; display: flex; flex-direction: column; gap: 3px; }
+.dw-row { font-size: 10.5px; line-height: 1.45; color: #c2cfdd; background: rgba(255, 255, 255, 0.05); border-left: 2px solid #ff8a5c; border-radius: 4px; padding: 3px 6px; }
+.dw-row b { font-weight: 700; margin-right: 2px; }
+.dw-row b.r { color: #6ee08a; } .dw-row b.c { color: #5fa8ff; } .dw-row b.i { color: #ffc95a; } .dw-row b.o { color: #c58cff; }
+/* 2) 里程碑目标行 */
+.goal-line { margin: 5px 0 2px; font-size: 11px; color: #cfe0f2; background: rgba(47, 182, 168, 0.10); border: 1px dashed rgba(53, 214, 198, 0.38); border-radius: 6px; padding: 4px 7px; line-height: 1.45; }
+.goal-line:empty { display: none; }
+.goal-line b { color: #7df0dd; }
+.goal-line .gl-bar { display: block; height: 4px; margin-top: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.10); overflow: hidden; }
+.goal-line .gl-bar i { display: block; height: 100%; background: linear-gradient(90deg, #2fb6a8, #6be6c8); border-radius: 2px; }
+/* 3) 建筑 / 设施详情卡 */
+#binfo { left: 14px; bottom: calc(var(--dock-h, 64px) + 96px); width: 236px; padding: 10px 12px; z-index: 22; font-size: 12px; }
+#binfo.hidden { display: none; }
+#binfo .bi-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+#binfo .bi-ico { font-size: 24px; flex: none; }
+#binfo .bi-tt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+#binfo .bi-name { font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#binfo .bi-sub { font-size: 11px; color: #93a4b8; }
+#binfo .bi-x { flex: none; width: 24px; height: 24px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12); color: #c5d2e0; font-size: 12px; cursor: pointer; padding: 0; }
+#binfo .bi-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+#binfo .bi-tag { font-size: 10.5px; padding: 2px 6px; border-radius: 6px; background: rgba(126, 224, 138, 0.14); color: #9beca8; border: 1px solid rgba(126, 224, 138, 0.30); }
+#binfo .bi-tag.bad { background: rgba(255, 120, 100, 0.14); color: #ff9f90; border-color: rgba(255, 120, 100, 0.32); }
+#binfo .bi-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+#binfo .bi-grid span { color: #8fa1b5; }
+#binfo .bi-grid em { font-style: normal; color: #e6eef7; text-align: right; }
+#binfo .bi-desc { margin-top: 6px; font-size: 11px; color: #93a4b8; line-height: 1.5; }
+body.ui-mobile #binfo { left: var(--m-pad, 8px); right: var(--m-pad, 8px); width: auto; max-width: 420px; bottom: calc(var(--dock-h, 64px) + var(--m-dock-bottom, 10px) + 10px); }
+/* 3.1) 详情卡打开时收起左下操作提示，避免两张卡片叠在一起 */
+body.binfo-open #hint { opacity: 0; pointer-events: none; visibility: hidden; }
+/* 4) 音量分轨滑杆 */
+.vol-row { display: grid; grid-template-columns: 74px 1fr 34px; align-items: center; gap: 8px; font-size: 12px; color: #c9d6e4; margin: 4px 0 6px; }
+.vol-row input[type=range] { width: 100%; accent-color: #2fb6a8; height: 18px; }
+.vol-row em { font-style: normal; text-align: right; font-size: 11px; color: #8fa1b5; font-variant-numeric: tabular-nums; }
+/* 5) 手机紧凑工具坞：默认 7 个高频工具 + 「更多」，点「更多」展开全部 */
+#toolbar #dock-more { display: none; }
+body.ui-mobile #toolbar #dock-more { display: flex; }
+body.ui-mobile #toolbar.compact { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+body.ui-mobile #toolbar:not(.compact) { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+body.ui-mobile #toolbar:not(.compact) .tool { min-height: 50px; }
+body.ui-mobile #toolbar.compact .tool.more-item { display: none; }
+body.ui-mobile #toolbar.compact .tool { min-height: 54px; }
+/* 6) 手机竖屏提示条 */
+#land-hint { display: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--dock-h, 64px) + var(--m-dock-bottom, 10px) + 8px); z-index: 45; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 999px; background: rgba(14, 22, 32, 0.86); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 11.5px; color: #d6e2ef; white-space: nowrap; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+body.ui-mobile.show-land #land-hint { display: flex; }
+body.ui-mobile.sheet-open #land-hint { display: none; }
+#land-hint button { width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); color: #c5d2e0; font-size: 11px; padding: 0; cursor: pointer; flex: none; }

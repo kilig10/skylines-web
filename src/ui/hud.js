@@ -26,7 +26,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix, onInfoClose } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -330,6 +330,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     none: '🗺 图层', power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水', traffic: '🚗 交通',
     land: '🌱 地价', poll: '🏭 污染', noise: '🔇 噪音', fire: '🚒 消防', health: '🏥 医疗',
     edu: '🏫 教育', police: '🚓 治安', park: '🌳 公园', bus: '🚌 公交', garbage: '🗑️ 垃圾',
+    grow: '🏗 可生长',
   };
   let curDvMode = 'none';
   // 图层图例（v1.6）：选中数据图层时在顶部显示颜色说明
@@ -349,6 +350,8 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     park: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
     bus: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖'], ['#2e86ff', '公交线路走线（各线不同色）'], ['#ffffff', '线路站点（白圈）']],
     garbage: [['#3cd26a', '已覆盖'], ['#eb5a5a', '未覆盖']],
+    // v2.7 可生长图层：已规划未建楼的格子按「卡在哪一步」染色
+    grow: [['#3cd76e', '水电已通，可长楼'], ['#ffa528', '缺电（建电厂 / 拉电）'], ['#3ca0ff', '缺水（建水站）'], ['#b969ff', '缺电 + 缺水'], ['#969eaa', '不临路（旁边修地面路）'], ['#e13c3c', '重污染不长住宅']],
   };
   // ---------- v1.9 手机界面：底部抽屉（图层 / 需求税率 / 工具选项）的统一开关 ----------
   let subbarHasItems = false;
@@ -535,6 +538,27 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<polyline points="${pPts}" fill="none" stroke="#7ee08a" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
       h += dotN + dotP + `</svg>`;
       h += `<div class="rep-axis"><span>${l0.year}-${String(l0.month).padStart(2, '0')}</span><span>人口 ${fmt(pMin)}–${fmt(pMax)} · 净收支 ${fmtY(nMin)}–${fmtY(nMax)}</span><span>${l1.year}-${String(l1.month).padStart(2, '0')}</span></div></div>`;
+      // v2.7：第二张趋势图——资金 / 满意度 / 交通拥堵（各自按自身范围归一化，看走势）
+      if (arr.length >= 2 && arr.some((r) => r.money !== undefined)) {
+        const h2 = 84, pT = 10, pB = 8;
+        const ser = (key, color, def) => arr.map((r) => (r[key] === undefined ? def : r[key]));
+        const line = (vals0, color) => {
+          const mn = Math.min(...vals0), mx = Math.max(...vals0);
+          const Y = (v) => pT + (h2 - pT - pB) * (1 - (mx === mn ? 0.5 : (v - mn) / (mx - mn)));
+          const pts = vals0.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+          const dots = vals0.map((v, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === vals0.length - 1 ? 3.2 : 2}" fill="${color}"/>`).join('');
+          return { pts, dots, mn, mx };
+        };
+        const moneys = ser('money', '#f2c14e', 0), happys = ser('happy', '#f472b6', 50), congs = ser('cong', '#60a5fa', 0);
+        const lm = line(moneys, '#f2c14e'), lh = line(happys, '#f472b6'), lc = line(congs, '#60a5fa');
+        h += `<div class="rep-chart"><h4>历史走势 <span class="lg" style="color:#f2c14e">● 资金</span><span class="lg" style="color:#f472b6">● 满意度</span><span class="lg" style="color:#60a5fa">● 拥堵</span></h4>`;
+        h += `<svg viewBox="0 0 ${w} ${h2}" preserveAspectRatio="none" aria-label="资金满意度拥堵趋势">`;
+        h += `<polyline points="${lm.pts}" fill="none" stroke="#f2c14e" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+        h += `<polyline points="${lh.pts}" fill="none" stroke="#f472b6" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+        h += `<polyline points="${lc.pts}" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+        h += lm.dots + lh.dots + lc.dots + `</svg>`;
+        h += `<div class="rep-axis"><span>资金 ${fmtY(lm.mn)} → ${fmtY(lm.mx)}</span><span>满意度 ${Math.round(lh.mn)}% → ${Math.round(lh.mx)}%</span><span>拥堵 ${Math.round(lc.mn * 100)}% → ${Math.round(lc.mx * 100)}%</span></div></div>`;
+      }
     }
     if (led.length) {
       h += `<table class="rep-table"><tr><th>月份</th><th>人口</th><th>收入</th><th>支出</th><th>净收支</th></tr>`;
@@ -550,6 +574,61 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   function showReport() { reportEl.classList.remove('hidden'); }
   function hideReport() { reportEl.classList.add('hidden'); }
   function isReportOpen() { return !reportEl.classList.contains('hidden'); }
+
+  // ---------- v2.7：建筑 / 设施详情卡 ----------
+  const binfoEl = $('binfo');
+  let lastInfoSig = '';
+  function showBuildingInfo(info) {
+    if (!binfoEl || !info) return;
+    const sig = JSON.stringify(info);
+    if (sig === lastInfoSig && !binfoEl.classList.contains('hidden')) return;
+    lastInfoSig = sig;
+    const tags = (info.tags || []).map((t) => `<span class="bi-tag${t.ok ? '' : ' bad'}">${t.ok ? '✓' : '✗'} ${t.label}</span>`).join('');
+    const rows = (info.rows || []).map(([k, v]) => `<span>${k}</span><em>${v}</em>`).join('');
+    binfoEl.innerHTML = `<div class="bi-head"><span class="bi-ico">${info.icon || '🏠'}</span><span class="bi-tt"><span class="bi-name">${info.title || ''}</span><span class="bi-sub">${info.sub || ''}</span></span><button class="bi-x" title="关闭">✕</button></div>` +
+      (tags ? `<div class="bi-tags">${tags}</div>` : '') +
+      `<div class="bi-grid">${rows}</div>` +
+      (info.desc ? `<div class="bi-desc">${info.desc}</div>` : '');
+    binfoEl.classList.remove('hidden');
+    document.body.classList.add('binfo-open');
+    const xb = binfoEl.querySelector('.bi-x');
+    if (xb) xb.addEventListener('click', (e) => { e.stopPropagation(); if (onInfoClose) onInfoClose(); hideBuildingInfo(); });
+  }
+  function hideBuildingInfo() { if (binfoEl) binfoEl.classList.add('hidden'); lastInfoSig = ''; document.body.classList.remove('binfo-open'); }
+
+  // ---------- v2.7：需求面板「为什么」+ 里程碑目标行（签名不变不重写 DOM） ----------
+  let lastWhySig = '', lastGoalSig = '';
+  function renderDemandWhy(s) {
+    const el = $('demand-why');
+    if (!el) return;
+    const dw = s.demandWhy || {};
+    const names = { r: '住宅', c: '商业', i: '工业', o: '办公' };
+    const keys = ['r', 'c', 'i', 'o'].filter((k) => dw[k]);
+    const sig = keys.map((k) => k + dw[k]).join('|');
+    if (sig === lastWhySig) return;
+    lastWhySig = sig;
+    if (!keys.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    el.style.display = '';
+    el.innerHTML = keys.map((k) => `<div class="dw-row"><b class="${k}">${names[k]}</b>${dw[k]}</div>`).join('');
+  }
+  function renderGoal(s) {
+    const el = $('goal-line');
+    if (!el) return;
+    const cur = s.maxPop || s.pop || 0;
+    const nm = nextMilestone(cur);
+    let sig, html;
+    if (nm) {
+      const pct = Math.max(0, Math.min(100, Math.round((cur / nm.pop) * 100)));
+      sig = `${nm.name}:${pct}:${nm.pop}`;
+      html = `🎯 下一目标「<b>${nm.name}</b>」：人口 ${fmt(cur)} / ${fmt(nm.pop)}（${pct}%）· 奖励 ${fmtY(nm.reward)}<span class="gl-bar"><i style="width:${pct}%"></i></span>`;
+    } else {
+      sig = 'max';
+      html = '🏆 已达成全部里程碑，继续建设你的大都市吧！';
+    }
+    if (sig === lastGoalSig) return;
+    lastGoalSig = sig;
+    el.innerHTML = html;
+  }
 
   // 二级选项栏：items = [{ key, icon, label, sub, active }]，点选后回调 onPick(key)
   // v1.9：手机界面下同一个 #subbar 以底部抽屉形式出现（带标题与 ✕），并同步右侧 ⚙ 按钮上的当前选项名
@@ -648,6 +727,8 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     renderEvents(s);
     renderQuests(s);
     renderGrowHint(s);
+    renderDemandWhy(s);
+    renderGoal(s);
 
     pauseBtn.textContent = s.paused ? '▶' : '⏸';
     pauseBtn.classList.toggle('active', s.paused);
@@ -655,5 +736,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo };
 }

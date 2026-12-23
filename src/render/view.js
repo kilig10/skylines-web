@@ -1151,6 +1151,8 @@ export function createView(container) {
 
   // ---------------- 季节配色（春 / 夏 / 秋 / 冬）：树冠、行道树按季节换色 ----------------
   let curSeasonKey = 'summer';
+  let snowAccum = 0;       // v2.7：冬季积雪累积度 0~1（越下越白）
+  let litFCur = 0.8;       // v2.7：夜间亮灯系数（随入住率 / 就业率变化，空楼偏暗）
   const treeSeeds = [], pineSeeds = [];
   const WHITE_COL = new THREE.Color(0xffffff);
   const SPRING_PINK = 0.3;
@@ -1431,6 +1433,17 @@ export function createView(container) {
   const puddleMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 18).rotateX(-Math.PI / 2), puddleMat, MAX_PUD);
   puddleMesh.frustumCulled = false; puddleMesh.count = 0; puddleMesh.renderOrder = 3;
   scene.add(puddleMesh);
+
+  // v2.7：雨滴落到地面的涟漪——一圈圈扩散变淡的细环（InstancedMesh，只在下雨时出现）
+  const RIP_N = 56;
+  const ripMat = new THREE.MeshBasicMaterial({ color: 0xcfe6ff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const ripMesh = new THREE.InstancedMesh(new THREE.RingGeometry(0.74, 1.0, 22).rotateX(-Math.PI / 2), ripMat, RIP_N);
+  ripMesh.frustumCulled = false; ripMesh.count = 0; ripMesh.renderOrder = 4; ripMesh.visible = false;
+  scene.add(ripMesh);
+  const ripDummy = new THREE.Object3D();
+  const ripData = [];        // {x, z, phase, dur, r0, r1}
+  for (let i = 0; i < RIP_N; i++) ripData.push({ x: 0, z: 0, phase: 1, dur: 0.8 + Math.random() * 0.7, r0: 0.35 + Math.random() * 0.5, r1: 2.2 + Math.random() * 2.4 });
+  let ripAcc = 0;
 
   const rainbow = (() => {
     // 半圆彩虹：7 条同心弧带
@@ -1728,6 +1741,32 @@ export function createView(container) {
             const code = s.zones[i];
             if (code) { const t = codeType(code); v += t === 2 ? 0.2 : t === 1 ? 0.1 : -0.15; }
             r = 60 + 190 * Math.max(0, Math.min(1, v)); g = 60 + 170 * Math.max(0, Math.min(1, v)); b = 40 + 80 * Math.max(0, Math.min(1, v)); a = 210;
+          }
+        } else if (mode === 'grow') {
+          // v2.7 可生长图层：已规划未建楼的格子按"卡在哪一步"染色（绿=可长、橙=缺电、蓝=缺水、紫=缺电也缺水、灰=不临路、红=重污染不长住宅）
+          const code = s.zones[i];
+          if (code && s.bGrid[i] < 0) {
+            let roadN = false, hp = false, hw = false;
+            const chk = (nx, nz) => {
+              if (nx < 0 || nz < 0 || nx >= N || nz >= N) return 0;
+              const ni = nz * N + nx;
+              const rt = s.roads[ni];
+              if (!rt) return 0;
+              const ground = isGroundType(rt) || (isElevType(rt) && s.under && s.under[ni] > 0);
+              if (!ground) return 0;
+              roadN = true;
+              if (net.power && net.power[ni]) hp = true;
+              if (net.water && net.water[ni]) hw = true;
+              return 1;
+            };
+            chk(x - 1, z); chk(x + 1, z); chk(x, z - 1); chk(x, z + 1);
+            if (!roadN) { r = 150; g = 158; b = 170; a = 205; }
+            else if (hp && hw) {
+              if (codeType(code) === 1 && s.poll && s.poll[i] > 55) { r = 225; g = 60; b = 60; a = 235; }
+              else { r = 60; g = 215; b = 110; a = 235; }
+            } else if (!hp && !hw) { r = 185; g = 105; b = 255; a = 235; }
+            else if (!hp) { r = 255; g = 165; b = 40; a = 235; }
+            else { r = 60; g = 160; b = 255; a = 235; }
           }
         } else if (mode === 'poll' && s.poll) {
           // 污染：绿（清洁）→ 橙 → 红褐（重污染）
@@ -2426,6 +2465,87 @@ export function createView(container) {
     }
   }
 
+  // ---------------- v2.7：长楼 / 升级弹跳 / 拆楼扬尘 ----------------
+  const bPrev = new Map();      // "x,z" -> 上次同步时的等级（用来识别新增 / 升级 / 被拆）
+  const bAnim = [];             // 正在播放生长动画的建筑
+  const animDummy = new THREE.Object3D();
+  function writeAnimTargets(a, sy) {
+    animDummy.position.set(a.px, 0, a.pz);
+    animDummy.rotation.set(0, a.rot, 0);
+    animDummy.scale.set(a.scale, a.scale * sy, a.scale);
+    animDummy.updateMatrix();
+    for (const t of a.targets) {
+      t.e.wall.setMatrixAt(t.i, animDummy.matrix);
+      t.e.trim.setMatrixAt(t.i, animDummy.matrix);
+      if (t.e.roof) t.e.roof.setMatrixAt(t.i, animDummy.matrix);
+    }
+  }
+  function updateBuildingAnims() {
+    if (!bAnim.length) return;
+    const now = performance.now();
+    for (let k = bAnim.length - 1; k >= 0; k--) {
+      const a = bAnim[k];
+      const u = (now - a.t0) / a.dur;
+      let sy;
+      if (u >= 1) sy = 1;
+      else {
+        // easeOutBack：从 from 快速长高、略微冲过头再回落，有「长出来」的弹性
+        const c1 = 1.70158, c3 = c1 + 1, x = u - 1;
+        const e = 1 + c3 * x * x * x + c1 * x * x;
+        sy = Math.max(0.02, a.from + (1 - a.from) * e);
+      }
+      writeAnimTargets(a, sy);
+      for (const t of a.targets) {
+        t.e.wall.instanceMatrix.needsUpdate = true;
+        t.e.trim.instanceMatrix.needsUpdate = true;
+        if (t.e.roof) t.e.roof.instanceMatrix.needsUpdate = true;
+      }
+      if (u >= 1) bAnim.splice(k, 1);
+    }
+  }
+  const DUST_N = 180;
+  let dustPts = null, dustPos = null, dustVel = null, dustLife = null, dustNext = 0;
+  function ensureDust() {
+    if (dustPts) return;
+    const g = new THREE.BufferGeometry();
+    const arr = new Float32Array(DUST_N * 3);
+    for (let i = 0; i < DUST_N; i++) arr[i * 3 + 1] = -999;
+    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    const m = new THREE.PointsMaterial({ color: 0xd8cdbc, size: 2.3, sizeAttenuation: true, transparent: true, opacity: 0.72, depthWrite: false });
+    dustPts = new THREE.Points(g, m);
+    dustPts.frustumCulled = false;
+    dustPts.renderOrder = 4;
+    scene.add(dustPts);
+    dustPos = arr; dustVel = new Float32Array(DUST_N * 3); dustLife = new Float32Array(DUST_N);
+  }
+  function spawnDust(cx, cz, h, n) {
+    ensureDust();
+    for (let k = 0; k < n; k++) {
+      const i = dustNext; dustNext = (dustNext + 1) % DUST_N;
+      const a = Math.random() * Math.PI * 2, r = Math.random() * 2.6;
+      dustPos[i * 3] = cx + Math.cos(a) * r; dustPos[i * 3 + 1] = 0.5 + Math.random() * Math.min(3, 0.4 + (h || 8) * 0.3); dustPos[i * 3 + 2] = cz + Math.sin(a) * r;
+      dustVel[i * 3] = Math.cos(a) * (1.4 + Math.random() * 3.6); dustVel[i * 3 + 1] = 1.6 + Math.random() * Math.min(6, 1.2 + (h || 8) * 0.35); dustVel[i * 3 + 2] = Math.sin(a) * (1.4 + Math.random() * 3.6);
+      dustLife[i] = 0.65 + Math.random() * 0.55;
+    }
+    dustPts.geometry.attributes.position.needsUpdate = true;
+  }
+  function updateDust(dt) {
+    if (!dustPts) return;
+    let any = false;
+    for (let i = 0; i < DUST_N; i++) {
+      if (dustLife[i] <= 0) continue;
+      any = true;
+      dustLife[i] -= dt;
+      if (dustLife[i] <= 0) { dustPos[i * 3 + 1] = -999; continue; }
+      dustPos[i * 3] += dustVel[i * 3] * dt;
+      dustPos[i * 3 + 1] += dustVel[i * 3 + 1] * dt;
+      dustPos[i * 3 + 2] += dustVel[i * 3 + 2] * dt;
+      dustVel[i * 3 + 1] -= 5.2 * dt;
+      dustVel[i * 3] *= 0.985; dustVel[i * 3 + 1] *= 0.985; dustVel[i * 3 + 2] *= 0.985;
+    }
+    if (any) dustPts.geometry.attributes.position.needsUpdate = true;
+  }
+
   // ---------------- 建筑 ----------------
   function syncBuildings(s) {
     dummy.rotation.set(0, 0, 0);
@@ -2433,9 +2553,18 @@ export function createView(container) {
     bTops.length = 0;
     let padN = 0, blinkN = 0, glowN = 0, neonN = 0;
     const bs = s.buildings;
+    // v2.7：对比上一次同步结果，识别新增 / 升级 / 被拆的建筑
+    const prevMap = bPrev;
+    const nextMap = new Map();
+    const animNew = [];
+    const isLoadLike = prevMap.size === 0 || bs.length > 4000;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
       bTops[k] = 10;
+      const bkey = b.x + ',' + b.z;
+      const pvLevel = prevMap.get(bkey);
+      nextMap.set(bkey, b.level);
+      const anim = (isLoadLike || pvLevel === b.level) ? null : (pvLevel === undefined ? { from: 0.04, dur: 640 } : { from: 0.74, dur: 540 });
       const grid = matrixGrid[b.type] && matrixGrid[b.type][b.level - 1];
       if (!grid) continue;
       const vi = Math.floor(hashRnd(b.seed, 51) * BUILDING_VARIANTS) % BUILDING_VARIANTS;
@@ -2450,13 +2579,17 @@ export function createView(container) {
       dummy.rotation.set(0, rot, 0);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
+      const targets = anim ? [] : null;
       for (const p of entry.parts) {
         if (p.n >= VARIANT_CAP) continue;
-        p.wall.setMatrixAt(p.n, dummy.matrix);
-        p.trim.setMatrixAt(p.n, dummy.matrix);
-        if (p.roof) p.roof.setMatrixAt(p.n, dummy.matrix);
+        const ii = p.n;
+        p.wall.setMatrixAt(ii, dummy.matrix);
+        p.trim.setMatrixAt(ii, dummy.matrix);
+        if (p.roof) p.roof.setMatrixAt(ii, dummy.matrix);
         p.n++;
+        if (targets) targets.push({ e: p, i: ii });
       }
+      if (anim) animNew.push({ bi: k, targets, px: cx + jx, pz: cz + jz, rot, scale, from: anim.from, dur: anim.dur, t0: performance.now() });
       bTops[k] = entry.h * scale + 2.2;
       // 夜景：高层楼顶红色航空障碍灯 + 商业楼底层暖光橱窗 + 屋顶霓虹广告牌
       if (b.type !== 3 && (b.level >= 3 || (dens === 3 && b.level >= 2)) && blinkN < MAX_BLINK) {
@@ -2527,6 +2660,23 @@ export function createView(container) {
     if (neonMesh.instanceColor) neonMesh.instanceColor.needsUpdate = true;
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
+    // v2.7：被拆 / 被烧毁的建筑 → 原地扬尘；新增 / 升级的建筑 → 排队播放生长弹跳
+    if (prevMap.size && !isLoadLike) {
+      let removed = 0;
+      for (const key of prevMap.keys()) if (!nextMap.has(key)) {
+        removed++;
+        if (removed <= 48) {
+          const ci = key.indexOf(',');
+          const [wx, wz] = cellToWorld(Number(key.slice(0, ci)), Number(key.slice(ci + 1)));
+          spawnDust(wx, wz, 9, 22);
+        }
+      }
+    }
+    bPrev.clear();
+    for (const [key, lv] of nextMap) bPrev.set(key, lv);
+    bAnim.length = 0;
+    for (const a of animNew) if (a.targets && a.targets.length) bAnim.push(a);
+    updateBuildingAnims();
   }
 
   // ---------------- 公共设施摆放 ----------------
@@ -3922,6 +4072,9 @@ export function createView(container) {
 
   function updateEnv(s, dt) {
     const dte = Math.min(dt || 0.016, 0.1);
+    // v2.7：建筑生长弹跳 + 拆楼扬尘粒子
+    updateBuildingAnims();
+    updateDust(dte);
     // v2.2：近裁剪面随镜头距离自适应——拉远时抬高 near，深度缓冲精度提升几十倍，
     // 否则 4000 单位宽的大地图在远景俯瞰时，地面与水面（y=-0.85）会在深度上打架出现一条条横向条纹
     {
@@ -3965,7 +4118,17 @@ export function createView(container) {
     const dd = (((s.day + (s._dayAcc || 0)) % 15) + 15) % 15;
     const precip = smoothstep(10.0, 10.8, dd) * (1 - smoothstep(13.6, 14.4, dd));
     const rainF = precip * (1 - winterF);
-    const snowF = winterF * (0.5 + 0.5 * precip); // 冬季常态小雪，降水日转大雪
+    const snowF = winterF * (0.55 + 0.45 * precip); // 冬季常态小雪，降水日转大雪（v2.7：雪量整体加强）
+    // v2.7：积雪累积——入冬后越积越厚（慢慢变白），开春随 winterF 消退
+    snowAccum += ((winterF > 0.15 ? Math.min(1, 0.45 + 0.55 * winterF) : 0) - snowAccum) * Math.min(1, dte * 0.22);
+    // v2.7：夜间亮灯系数随入住率（住宅入住 × 岗位就业）变化：新城区 / 空楼偏暗，住满后灯火通明
+    {
+      const st0 = s.stats || {};
+      const occR = st0.resCap > 0 ? Math.min(1, (s.pop || 0) / st0.resCap) : 0;
+      const occJ = st0.jobCap > 0 ? Math.min(1, (s.jobsFilled || 0) / st0.jobCap) : 0;
+      const litT = (st0.total > 0) ? (0.45 + 0.55 * Math.min(1, occR * 0.65 + occJ * 0.35 + 0.08)) : 0.45;
+      litFCur += (litT - litFCur) * Math.min(1, dte * 0.9);
+    }
     rainFCur = rainF;
     wetCur = rainF;
     rushCur = rushFactor(s);
@@ -4043,8 +4206,15 @@ export function createView(container) {
     ground.material.color.setRGB(sgR * (1 - 0.36 * wet), sgG * (1 - 0.34 * wet), sgB * (1 - 0.28 * wet));
     // 冬季积雪盖层：透明度随冬季强度淡入淡出
     if (winterF > 0.01) updateSnowMask(s);
-    snowMat.opacity = 0.93 * winterF;
+    // v2.7：积雪更厚更白——透明度随累积度升高，地面也向雪白冷色偏移
+    snowMat.opacity = (0.86 + 0.12 * snowAccum) * winterF;
     snowGround.visible = winterF > 0.01;
+    if (winterF > 0.01) {
+      const sa = snowAccum * winterF;
+      ground.material.color.r += (0.78 - ground.material.color.r) * sa * 0.22;
+      ground.material.color.g += (0.82 - ground.material.color.g) * sa * 0.22;
+      ground.material.color.b += (0.88 - ground.material.color.b) * sa * 0.22;
+    }
     asphaltMat.roughness = 0.92 - 0.6 * wet;
     asphaltMat.metalness = 0.24 * wet;
     asphaltMat.color.setRGB(1 - 0.32 * wet, 1 - 0.29 * wet, 1 - 0.22 * wet);
@@ -4124,7 +4294,8 @@ export function createView(container) {
     const glassEnv = (0.55 + 0.55 * day) * (1 + 0.6 * rainF) * (1 + 0.12 * (1 - day)) * (1 - 0.1 * winterF);
     const lightT = performance.now() / 1000;
     for (const m of wallMats) {
-      m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF);
+      // v2.7：窗灯亮度乘上「入住率系数」litFCur（空城 / 空楼暗淡，住满后灯火通明）
+      m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF) * litFCur;
       m.envMapIntensity = glassEnv;
       if (m.userData.uLightT) m.userData.uLightT.value = lightT;
     }
@@ -4152,6 +4323,36 @@ export function createView(container) {
     // 雨天水洼（随雨势出现）/ 彩虹（雨势渐小且有阳光时）
     puddleMat.opacity = Math.min(0.62, smoothstep(0.1, 0.75, rainF) * 0.62);
     puddleMesh.visible = puddleMat.opacity > 0.01;
+    // v2.7：雨滴涟漪——镜头周围地面上一圈圈扩散、变细的细环
+    {
+      const ripF = smoothstep(0.22, 0.7, rainF) * (0.35 + 0.65 * day);
+      ripMat.opacity = 0.42 * ripF;
+      ripMesh.visible = ripF > 0.02;
+      if (ripMesh.visible) {
+        const cx0 = controls.target.x, cz0 = controls.target.z;
+        ripAcc += dte;
+        for (let i = 0; i < RIP_N; i++) {
+          const r = ripData[i];
+          r.phase += dte / r.dur;
+          if (r.phase >= 1) {
+            // 每轮结束（或初始化）在镜头注视点周围重新找一个落点
+            const a = Math.random() * Math.PI * 2, rad = 6 + Math.random() * 52;
+            r.x = cx0 + Math.cos(a) * rad; r.z = cz0 + Math.sin(a) * rad;
+            r.phase = Math.min(r.phase - 1, 0.001);
+            r.dur = 0.8 + Math.random() * 0.7; r.r0 = 0.35 + Math.random() * 0.5; r.r1 = 2.2 + Math.random() * 2.4;
+          }
+          const k = Math.min(1, r.phase);
+          const rad = r.r0 + (r.r1 - r.r0) * k;
+          ripDummy.position.set(r.x, 0.12, r.z);
+          ripDummy.rotation.set(0, 0, 0);
+          // 越扩越大但环越细：宽度随 k 收缩，视觉上像淡出
+          ripDummy.scale.set(rad, 1, rad);
+          ripDummy.updateMatrix();
+          ripMesh.setMatrixAt(i, ripDummy.matrix);
+        }
+        ripMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
     const rTarget = smoothstep(0.08, 0.35, rainF) * (1 - smoothstep(0.55, 0.9, rainF)) * smoothstep(0.05, 0.28, elev) * 0.8;
     rainbowF += (rTarget - rainbowF) * Math.min(1, (dt || 0.016) * 1.6);
     rainbow.visible = rainbowF > 0.015;
@@ -4216,6 +4417,27 @@ export function createView(container) {
     const hit = raycaster.ray.intersectPlane(groundPlane, hitPoint);
     if (!hit) return null;
     return worldToCell(hit.x, hit.z);
+  }
+
+  // v2.7：三维点选——沿视线从地面向上按高度采样（y = 0, 2.2, 4.4 … 26），
+// 第一个让 test(x,z) 成立的高度对应的格子就是屏幕上点中的那栋楼（高层楼体不会因为射线落到楼后地面而点空）
+  function pickCellStack(clientX, clientY, test, maxY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera({ x: nx, y: ny }, camera);
+    const ray = raycaster.ray;
+    if (ray.direction.y >= -0.0001) return null;
+    const limY = maxY === undefined ? 26 : maxY;
+    let last = null;
+    for (let y = 0; y <= limY; y += 2.2) {
+      const t = (y - ray.origin.y) / ray.direction.y;
+      if (t <= 0) continue;
+      const cell = worldToCell(ray.origin.x + ray.direction.x * t, ray.origin.z + ray.direction.z * t);
+      last = cell;
+      if (test && test(cell[0], cell[1])) return cell;
+    }
+    return last;
   }
 
   function resetCars() {
@@ -4438,11 +4660,18 @@ export function createView(container) {
   return {
     renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, sharpPass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
-    updateEnv, setHover, pickCell, resize, setDataView, applyPerf, autoStep, autoRes, capturePhoto, warmup,
+    updateEnv, setHover, pickCell, pickCellStack, resize, setDataView, applyPerf, autoStep, autoRes, capturePhoto, warmup,
     syncBusRoutes, setBusDraft,
     refreshTerrain, syncFerries, syncMetro, updateMetro, setOneWayHighlight, syncUnlock, thumbnail,
     get perf() { return perfLevel; },
     get effPerf() { return effPreset; },
+    get dataView() { return dataViewMode; },
+    // v2.7：读档 / 导入 / 新游戏后调用：清空建筑对比表，避免整城重刷时误播长楼 / 扬尘动画
+    skipBuildAnim() { bPrev.clear(); bAnim.length = 0; },
+    // v2.7 自检入口：正在播放的生长动画数量 / 某栋楼当前 Y 缩放 / 活跃扬尘粒子数
+    _animCount: () => bAnim.length,
+    _animSample: (bi) => { const a = bAnim.find((x) => x.bi === bi); if (!a || !a.targets.length) return null; const m = a.targets[0].e.wall.instanceMatrix.array; return +m[a.targets[0].i * 16 + 5].toFixed(3); },
+    _dustAlive: () => { let n = 0; if (dustLife) for (let i = 0; i < DUST_N; i++) if (dustLife[i] > 0) n++; return n; },
     get hw() { return { gpu: hwGpuName, level: hwLevel, autoIdx }; },
     // 调试 / 自检：当前渲染质量信息（像素比 / 实际缓冲尺寸 / 各向异性 / 锐化强度）
     get renderInfo() {

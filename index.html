@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.6）</title>
+  <title>天际线 Web · 城市建造原型（v2.7）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -120,6 +120,10 @@
       <option value="90">帧率上限：90 FPS</option>
       <option value="120">帧率上限：120 FPS</option>
     </select>
+    <div class="menu-sec">音量（v2.7：音效 / 环境音 / 界面音 分开调节）</div>
+    <div class="vol-row"><span>🔨 音效</span><input type="range" id="vol-sfx" min="0" max="100" value="100" /><em id="vol-sfx-v">100</em></div>
+    <div class="vol-row"><span>🌳 环境音</span><input type="range" id="vol-amb" min="0" max="100" value="100" /><em id="vol-amb-v">100</em></div>
+    <div class="vol-row"><span>🖱 界面音</span><input type="range" id="vol-ui" min="0" max="100" value="100" /><em id="vol-ui-v">100</em></div>
     <div class="menu-sec">界面模式（PC / 手机 自由切换）</div>
     <div class="ui-seg" id="ui-seg">
       <button data-ui="auto" title="按设备自动选择：触屏设备 / 窄窗口用手机界面，电脑用 PC 界面">自动</button>
@@ -130,6 +134,7 @@
     <div class="menu-sec">其他</div>
     <div class="menu-grid">
       <button id="btn-mute" title="开关环境音效（快捷键 M）">🔊 音效</button>
+      <button id="btn-powersave" title="省电模式：帧率上限 30 + 低画质（手机会在低电量且未充电时自动开启）">🔋 省电：关</button>
       <button id="btn-photo" title="导出高清截图（P 进入照片模式，Enter 拍照）">📷 拍照</button>
       <button id="btn-home" title="镜头回到城市中心（Home）">⌂ 回城</button>
     </div>
@@ -142,6 +147,7 @@
     <div class="m-sheet-head"><span>🗺 数据图层</span><button class="m-sheet-x" data-close="all" title="关闭">✕</button></div>
     <div class="dv-title">数据图层</div>
     <button class="dvbtn active" data-mode="none">🗺 总览</button>
+    <button class="dvbtn" data-mode="grow" title="可生长图层：已规划但还没长出建筑的格子按原因染色——绿=水电已通可长楼，橙=缺电，蓝=缺水，紫=缺电也缺水，灰=不临路，红=重污染不长住宅">🏗 可生长</button>
     <button class="dvbtn" data-mode="power">⚡ 电力</button>
     <button class="dvbtn" data-mode="water">💧 供水</button>
     <button class="dvbtn" data-mode="sewage">♻️ 污水</button>
@@ -226,8 +232,13 @@
       <em id="val-o" class="rci-val">0</em>
       <span class="tax-ctl"><em id="tax-o" title="办公区按商业税率征税">9%</em></span>
     </div>
+    <div class="demand-why" id="demand-why" style="display:none"></div>
+    <div class="goal-line" id="goal-line" title="下一个城市里程碑：人口达标自动达成并发放奖励"></div>
     <div class="demand-note">左：需求 · 右：税率（办公按商业税率；加税增收入，压需求、降满意度）</div>
   </div>
+
+  <!-- 建筑 / 设施详情卡（v2.7）：视角工具下点击建筑或设施弹出 -->
+  <div id="binfo" class="panel hidden"></div>
 
   <!-- 工具二级选项栏（道路等级 / 密度 / 设施种类 / 地标 / 公交线路） -->
   <div id="subbar" class="panel"></div>
@@ -239,15 +250,17 @@
     <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
     <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
     <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
-    <button class="tool" data-tool="zone4"><b>🏢</b><span>办公 ¥8</span></button>
     <button class="tool" data-tool="power"><b>⚡</b><span>电力</span></button>
     <button class="tool" data-tool="water"><b>💧</b><span>供水</span></button>
-    <button class="tool" data-tool="service"><b>🏥</b><span>市政服务</span></button>
-    <button class="tool" data-tool="landmark"><b>🗼</b><span>地标</span></button>
-    <button class="tool" data-tool="busroute"><b>🚌</b><span>公交线路</span></button>
-    <button class="tool" data-tool="terrain"><b>⛰️</b><span>地形</span></button>
-    <button class="tool" data-tool="expand"><b>🗺️</b><span>扩地</span></button>
-    <button class="tool danger" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
+    <button class="tool more-item" data-tool="zone4"><b>🏢</b><span>办公 ¥8</span></button>
+    <button class="tool more-item" data-tool="service"><b>🏥</b><span>市政服务</span></button>
+    <button class="tool more-item" data-tool="landmark"><b>🗼</b><span>地标</span></button>
+    <button class="tool more-item" data-tool="busroute"><b>🚌</b><span>公交线路</span></button>
+    <button class="tool more-item" data-tool="terrain"><b>⛰️</b><span>地形</span></button>
+    <button class="tool more-item" data-tool="expand"><b>🗺️</b><span>扩地</span></button>
+    <button class="tool danger more-item" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
+    <!-- v2.7 手机界面「更多」：默认只显示 7 个高频工具，点它展开全部；PC 界面隐藏 -->
+    <button class="tool" id="dock-more" title="展开 / 收起更多工具（办公、市政服务、地标、公交线路、地形、扩地、推土机）"><b>⋯</b><span>更多</span></button>
   </div>
 
   <!-- v1.9 手机界面：抽屉遮罩 + 右侧浮动按钮列（PC 模式下隐藏） -->
@@ -268,6 +281,8 @@
   </div>
 
   <div id="toast"></div>
+  <!-- 手机竖屏提示（v2.7）：横屏视野更宽，可点 ✕ 关闭（记住选择） -->
+  <div id="land-hint"><span>📱 横过来玩视野更宽、工具坞不挡地图</span><button id="land-hint-x" title="不再提示">✕</button></div>
 
   <script type="module" src="/src/main.js"></script>
 </body>

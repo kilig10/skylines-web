@@ -1,6 +1,6 @@
-import * as THREE from 'three';
-import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, clamp, ROAD_INFO, DENS_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
-import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, roadServices } from './core/city.js';
+// v2.7：首屏拆包——three 与渲染层（view.js）改为在 boot() 里动态 import，主包只含玩法 / 界面逻辑，首屏更快
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
+import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, computeCap, roadServices } from './core/city.js';
 import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag } from './core/sim.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor, worstJamCell } from './core/traffic.js';
@@ -9,9 +9,10 @@ import { createAudio } from './core/audio.js';
 import { questState } from './core/quests.js';
 import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
 import { achState } from './core/achievements.js';
-import { createView } from './render/view.js';
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
+// OrbitControls 的鼠标 / 触控模式常量（与 three 的 MOUSE.ROTATE / TOUCH.PAN / TOUCH.DOLLY_ROTATE 数值一致）
+const MOUSE_ROTATE = 0, TOUCH_PAN = 1, TOUCH_DOLLY_ROTATE = 3;
 
 let state = createState();
 let tool = 'none';
@@ -31,6 +32,103 @@ let fpsCap = Number(readPref('skylines-fpscap', '0')) || 0;
 const coarsePointer = () => isMobileUI() || isCoarsePointer();
 const touchPanUI = () => isMobileUI() || isCoarsePointer();
 
+// ---------- v2.7：音量分轨（音效 / 环境音 / 界面音 各自记忆与调节） ----------
+const VOL_KEYS = { sfx: 'skylines-vol-sfx', amb: 'skylines-vol-amb', ui: 'skylines-vol-ui' };
+const volPref = { sfx: clamp(Number(readPref(VOL_KEYS.sfx, '100')) || 0, 0, 100), amb: clamp(Number(readPref(VOL_KEYS.amb, '100')) || 0, 0, 100), ui: clamp(Number(readPref(VOL_KEYS.ui, '100')) || 0, 0, 100) };
+if (readPref(VOL_KEYS.sfx, null) === null) volPref.sfx = 100;
+if (readPref(VOL_KEYS.amb, null) === null) volPref.amb = 100;
+if (readPref(VOL_KEYS.ui, null) === null) volPref.ui = 100;
+function applyVolumes(persist) {
+  audio.setVolumes({ sfx: volPref.sfx / 100, amb: volPref.amb / 100, ui: volPref.ui / 100 });
+  for (const k of ['sfx', 'amb', 'ui']) {
+    const sl = document.getElementById('vol-' + k), lb = document.getElementById('vol-' + k + '-v');
+    if (sl && String(sl.value) !== String(Math.round(volPref[k]))) sl.value = String(Math.round(volPref[k]));
+    if (lb) lb.textContent = String(Math.round(volPref[k]));
+    if (persist) writePref(VOL_KEYS[k], String(Math.round(volPref[k])));
+  }
+}
+applyVolumes(false);
+for (const k of ['sfx', 'amb', 'ui']) {
+  const sl = document.getElementById('vol-' + k);
+  if (!sl) continue;
+  sl.addEventListener('input', () => { volPref[k] = clamp(Number(sl.value) || 0, 0, 100); applyVolumes(true); });
+  sl.addEventListener('change', () => { try { sl.blur(); } catch (_) {} });
+}
+
+// ---------- v2.7：省电模式（手动开关 / 手机低电量未充电时自动开启：30 帧上限 + 低画质） ----------
+let powerSave = false, psSavedCap = 0, psAuto = false;
+function applyPowerSave(on, auto) {
+  on = !!on;
+  if (on === powerSave) return;
+  powerSave = on;
+  psAuto = on && !!auto;
+  const btn = document.getElementById('btn-powersave');
+  if (btn) btn.textContent = powerSave ? '🔋 省电：开' : '🔋 省电：关';
+  if (powerSave) {
+    psSavedCap = fpsCap;
+    fpsCap = fpsCap > 0 ? Math.min(fpsCap, 30) : 30;
+    if (view) view.applyPerf('low');
+    if (auto && hud) hud.toast('🔋 手机电量偏低且未在充电：已自动开启省电模式（30 帧 + 低画质），可在菜单关闭', 3400);
+  } else {
+    fpsCap = psSavedCap; psSavedCap = 0;
+    if (view) view.applyPerf(qualityPref);
+  }
+  lastFrame = performance.now(); nextRenderAt = 0;
+}
+function setupPowerSave() {
+  const btn = document.getElementById('btn-powersave');
+  if (btn) {
+    btn.textContent = powerSave ? '🔋 省电：开' : '🔋 省电：关';
+    btn.addEventListener('click', (e) => {
+      applyPowerSave(!powerSave, false);
+      writePref('skylines-powersave', powerSave ? '1' : '0');
+      if (hud) hud.toast(powerSave ? '🔋 已开启省电模式：30 帧上限 + 低画质' : '🔋 已关闭省电模式，画质与帧率上限已恢复', 2000);
+      e.currentTarget.blur();
+    });
+  }
+  if (readPref('skylines-powersave', '0') === '1') applyPowerSave(true, false);
+  // 低电量自动：仅手机界面且未充电且电量 ≤ 20% 时自动开（不写偏好，充电后自动恢复）
+  try {
+    if (navigator.getBattery) navigator.getBattery().then((bat) => {
+      const check = () => {
+        const low = !bat.charging && bat.level <= 0.2;
+        if (low && !powerSave && isMobileUI()) applyPowerSave(true, true);
+        else if (!low && powerSave && psAuto) { applyPowerSave(false, false); if (hud) hud.toast('🔋 已恢复充电，退出自动省电模式', 2200); }
+      };
+      check();
+      bat.addEventListener('levelchange', check);
+      bat.addEventListener('chargingchange', check);
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+// ---------- v2.7：手机竖屏横屏提示 & 紧凑工具坞 ----------
+function updateLandHint() {
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('skylines-land-hint') === '1'; } catch (_) {}
+  const portrait = window.innerHeight > window.innerWidth * 1.05;
+  document.body.classList.toggle('show-land', isMobileUI() && portrait && !dismissed);
+  const tb = document.getElementById('toolbar');
+  if (tb) {
+    const compact = isMobileUI() && readPref('skylines-dock-compact', '1') === '1';
+    tb.classList.toggle('compact', compact);
+    const dm = document.getElementById('dock-more');
+    if (dm) { dm.querySelector('b').textContent = compact ? '⋯' : '▾'; dm.querySelector('span').textContent = compact ? '更多' : '收起'; }
+  }
+}
+document.getElementById('land-hint-x')?.addEventListener('click', (e) => {
+  writePref('skylines-land-hint', '1');
+  document.body.classList.remove('show-land');
+  e.currentTarget.blur();
+});
+document.getElementById('dock-more')?.addEventListener('click', (e) => {
+  const cur = readPref('skylines-dock-compact', '1') === '1';
+  writePref('skylines-dock-compact', cur ? '0' : '1');
+  updateLandHint();
+  measureDock();
+  e.currentTarget.blur();
+});
+
 // 把所有「当前城市」视图重新同步（读档 / 导入 / 撤销 / 新游戏后调用）
 function resyncAll() {
   lastEventShown = -1;
@@ -40,6 +138,7 @@ function resyncAll() {
   lastFerrySig = '';
   if (view) {
     view.resetCars();
+    if (view.skipBuildAnim) view.skipBuildAnim();
     view.setBusDraft([]);
     view.syncBusRoutes(state);
     view.refreshTerrain();            // v2.3：读档 / 撤销 / 新游戏后重建地面（地形叠层可能变了）
@@ -62,6 +161,7 @@ hud = createHud({
   },
   onDataView: (mode) => { view.setDataView(mode); },
   onQuality: (q) => {
+    if (powerSave) applyPowerSave(false, false);
     qualityPref = q;
     writePref('skylines-perf', q);
     view.applyPerf(q);
@@ -112,9 +212,10 @@ hud = createHud({
     hud.toast('已隐藏新手引导，可在「☰ 菜单 → 🎯 恢复新手引导」重新显示', 2200);
   },
   onFpsCap: (v) => {
+    if (powerSave) applyPowerSave(false, false);
     fpsCap = Math.max(0, Number(v) || 0);
     writePref('skylines-fpscap', String(fpsCap));
-    lastFrame = performance.now();
+    lastFrame = performance.now(); nextRenderAt = 0;
     hud.toast(fpsCap > 0 ? `帧率上限：${fpsCap} FPS` : '帧率上限：不限制', 1500);
   },
   // v2.3：政策与贷款
@@ -155,6 +256,7 @@ hud = createHud({
     else if (kind === 'poll') { view.setDataView('poll'); hud.setDataViewActive('poll'); hud.toast('🏭 污染图层：重污染地块不长住宅，把住宅挪到上风向或加绿化', 3200); }
     if (d && d.first && kind !== 'poll') { const [wx, wz] = cellToWorldXZ(d.first[0], d.first[1]); centerCameraAt(wx, wz); }
   },
+  onInfoClose: () => { infoSel = null; },
 });
 
 // ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
@@ -185,7 +287,8 @@ function measureDock() {
 }
 function syncUiRuntime() {
   refreshUiSeg();
-  if (view) view.controls.touches.ONE = (tool === 'none' && touchPanUI()) ? THREE.TOUCH.PAN : null;
+  if (view) view.controls.touches.ONE = (tool === 'none' && touchPanUI()) ? TOUCH_PAN : null;
+  updateLandHint();
   measureDock();
   if (hud) hud.update(state, tool);
 }
@@ -300,6 +403,10 @@ window.__skylines = {
   skipToMonthEnd: () => { const rem = state.day % 30; advanceDays(state, rem === 0 ? 30 : 30 - rem); hud.update(state, tool); },
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps, hw: view ? view.hw.gpu : '', hwLevel: view ? view.hw.level : '', autoIdx: view ? view.hw.autoIdx : 0, info: view ? view.renderInfo : null }),
   ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
+  powerSave: (on) => { applyPowerSave(typeof on === 'boolean' ? on : !powerSave, false); return powerSave; },
+  infoAt: (x, z) => buildInfoAt(x, z),
+  infoTap: (cx, cy) => handleInfoTap(cx, cy),
+  get infoOpen() { return !!infoSel; },
 };
 
 // ---------- 撤销栈 ----------
@@ -595,6 +702,7 @@ function setTool(t) {
     if (view) view.setBusDraft([]);
   }
   tool = t;
+  infoDown = null;
   lastPaintKey = '';
   boxStart = null; boxCur = null;
   if (view) {
@@ -606,10 +714,19 @@ function setTool(t) {
   else if (t === 'expand') hud.toast(`🗺️ 扩地：点击黄色地块解锁（下一块 ${fmtMoney(tileCost(unlockedTiles(state)))}）`, 3000);
   if (view) {
     // 视角工具下允许左键拖动旋转镜头；选中建造工具时左键留给建造
-    view.controls.mouseButtons.LEFT = t === 'none' ? THREE.MOUSE.ROTATE : null;
+    view.controls.mouseButtons.LEFT = t === 'none' ? MOUSE_ROTATE : null;
     // 触屏（v1.8）：视角工具下单指拖动平移（旋转/缩放用双指），建造工具下单指拖动留给建造
-    view.controls.touches.ONE = (t === 'none' && touchPanUI()) ? THREE.TOUCH.PAN : null;
+    view.controls.touches.ONE = (t === 'none' && touchPanUI()) ? TOUCH_PAN : null;
   }
+  // v2.7：选中分区工具时自动切到「可生长」图层（已规划未建楼的格子按卡点染色），离开分区工具时自动收起
+  if (view) {
+    const isZoneTool = t === 'zone1' || t === 'zone2' || t === 'zone3' || t === 'zone4';
+    const curDv = view.dataView || 'none';
+    if (isZoneTool && curDv !== 'grow') { view.setDataView('grow'); hud.setDataViewActive('grow'); }
+    else if (!isZoneTool && curDv === 'grow') { view.setDataView('none'); hud.setDataViewActive('none'); }
+  }
+  // v2.7：切工具时收起建筑详情卡
+  if (hud && t !== 'none') { hud.hideBuildingInfo(); infoSel = null; }
   hud.update(state, tool);
   refreshSubbar();
   if (isMobileUI()) {
@@ -850,6 +967,65 @@ async function promptImportShare() {
   }
 }
 
+// ---------- v2.7：建筑 / 设施详情卡（视角工具下点击建筑或设施弹出，再点空地收起） ----------
+let infoSel = null, infoDown = null, infoRefreshAt = 0;
+function buildInfoAt(x, z) {
+  if (!state || !inBounds(x, z)) return null;
+  const i = z * N + x;
+  const bi = state.bGrid ? state.bGrid[i] : -1;
+  if (bi >= 0 && state.buildings[bi]) {
+    const b = state.buildings[bi];
+    const zi = ZONE_INFO[b.type] || ZONE_INFO[1];
+    const di = DENS_INFO[b.dens === undefined ? 1 : b.dens] || DENS_INFO[1];
+    const cap = computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
+    let icon = { 1: '🏠', 2: '🏬', 3: '🏭', 4: '🏢' }[b.type] || '🏠';
+    let title = `${zi.name} · ${di.name}`;
+    let desc = b.type === 1 ? '住宅：通电通水后才会继续长高，升级受住宅需求与满意度影响。' : b.type === 2 ? '商业：为居民提供购物与就业岗位，受人口规模和商业税率影响。' : '办公：岗位多、污染低，受地铁线路与教育覆盖率加成。';
+    if (b.type === 3) {
+      const sp = IND_SPECS[b.spec || 0] || IND_SPECS[0];
+      icon = sp.icon; title = `${zi.name} · ${sp.name}`; desc = sp.desc || '';
+    }
+    const st = state.stats || {};
+    const rows = [];
+    if (b.type === 1) {
+      const occ = st.resCap > 0 ? Math.min(1, state.pop / st.resCap) : 0;
+      rows.push(['住户（估）', `${Math.round(cap * occ)} / ${cap} 人`]);
+    } else {
+      const tot = (st.cJobs || 0) + (st.iJobs || 0) + (st.oJobs || 0);
+      const fill = tot > 0 ? Math.min(1.1, (state.jobsFilled || 0) / tot) : 0;
+      rows.push(['岗位（估）', `${Math.round(cap * fill)} / ${cap} 个`]);
+    }
+    rows.push(['等级', `Lv.${b.level} / ${di.maxLevel}${b.level < di.maxLevel ? '（通电通水后继续长大）' : '（已满级）'}`]);
+    rows.push(['建成', `第 ${Math.round(b.born || 0)} 天`]);
+    rows.push(['地价 / 污染', `${Math.round(state.land ? state.land[i] : 0)} / ${Math.round(state.poll ? state.poll[i] : 0)}`]);
+    if (state.noise) rows.push(['噪音', `${Math.round(state.noise[i])}`]);
+    const tags = [
+      ['⚡ 电', !!b.powered], ['💧 水', !!b.watered], ['🚿 污水', !!b.sewered], ['🗑 垃圾', !!b.garbage],
+      ['🎓 教育', !!b.covEdu], ['🏥 医疗', !!b.covHealth], ['🛡 治安', !!b.covPolice], ['🚒 消防', !!b.covFire], ['🌳 公园', !!b.covPark], ['🚌 公交', !!b.covBus],
+    ].map(([label, ok]) => ({ label, ok }));
+    return { icon, title, sub: `${zi.name}区 · (${x}, ${z})`, tags, rows, desc };
+  }
+  const ui = state.uGrid ? state.uGrid[i] : -1;
+  if (ui >= 0 && state.plants && state.plants[ui]) {
+    const p = state.plants[ui];
+    const def = PLANT_SPECS[p.spec];
+    if (!def) return null;
+    const capTxt = def.kind === 'power' ? `发电 ${def.cap} MW` : (def.kind === 'water' || def.kind === 'sewage') ? `处理 ${def.cap} m³` : def.kind === 'garbage' ? `处理 ${def.cap} 吨` : def.kind === 'landmark' ? `旅游 +¥${def.tourism}/月 · 满意度 +${def.satisfy}` : def.kind === 'metro' ? '两站自动成线' : `覆盖半径 ${def.radius} 格`;
+    const kindName = { power: '能源', water: '水务', sewage: '污水', garbage: '环卫', health: '医疗', edu: '教育', fire: '消防', police: '治安', park: '公园', bus: '公交', metro: '地铁', ferry: '渡轮', landmark: '地标' }[def.kind] || '市政设施';
+    return { icon: def.icon || '🏛️', title: def.name, sub: `${kindName} · (${x}, ${z})`, tags: [{ label: '✅ 运行中', ok: true }], rows: [['运行维护', `¥${def.upkeep}/月`], ['规模', capTxt]], desc: def.desc || '' };
+  }
+  return null;
+}
+function handleInfoTap(cx, cy) {
+  if (!view) return;
+  // v2.7：用三维点选（沿视线按高度采样），点在高楼的楼层/屋顶上也能准确选中；没点中建筑就落到地面格子
+  const cell = view.pickCellStack ? view.pickCellStack(cx, cy, (x, z) => !!buildInfoAt(x, z)) : (view.pickCell ? view.pickCell(cx, cy) : null);
+  if (!cell) { infoSel = null; hud.hideBuildingInfo(); return; }
+  const info = buildInfoAt(cell[0], cell[1]);
+  if (info) { infoSel = { x: cell[0], z: cell[1] }; hud.showBuildingInfo(info); }
+  else { infoSel = null; hud.hideBuildingInfo(); }
+}
+
 // ---------- 鼠标 / 触屏交互 ----------
 const touchIds = new Set();
 function bindCanvasEvents() {
@@ -859,8 +1035,10 @@ function bindCanvasEvents() {
     if (e.pointerType === 'touch') {
       touchIds.add(e.pointerId);
       // 双指：第二根手指按下说明在做捏合缩放 / 双指旋转，取消正在进行的建造拖动
-      if (touchIds.size > 1) { painting = false; boxStart = null; boxCur = null; lastPaintCell = null; return; }
+      if (touchIds.size > 1) { painting = false; boxStart = null; boxCur = null; lastPaintCell = null; infoDown = null; return; }
     }
+    // v2.7：视角工具下按下左键先记下位置，抬起时位移 < 7px 视为「点选建筑 / 设施」而不是拖动镜头
+    if (e.button === 0 && tool === 'none') { infoDown = { x: e.clientX, y: e.clientY, id: e.pointerId }; return; }
     if (e.button !== 0 || tool === 'none') return;
     const cell = view.pickCell(e.clientX, e.clientY);
     if (!cell) return;
@@ -887,6 +1065,7 @@ function bindCanvasEvents() {
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (infoDown && e.pointerId === infoDown.id && Math.hypot(e.clientX - infoDown.x, e.clientY - infoDown.y) > 7) infoDown = null; // 在拖镜头
     if (e.pointerType === 'touch' && touchIds.size > 1) return; // 双指手势中不更新笔刷预览
     const cell = view.pickCell(e.clientX, e.clientY);
     view.setHover(cell, TOOL_COLOR[tool]);
@@ -905,6 +1084,11 @@ function bindCanvasEvents() {
       touchIds.delete(e.pointerId);
       // 触屏没有 hover：抬手后把笔刷预览清掉
       if (touchIds.size === 0) view.setHover(null, null);
+    }
+    // v2.7：视角工具下「原地点击」→ 建筑 / 设施详情卡
+    if (infoDown && e && e.pointerId === infoDown.id) {
+      const d = infoDown; infoDown = null;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7) handleInfoTap(e.clientX, e.clientY);
     }
     if (boxStart && boxCur) {
       pushUndo();
@@ -931,10 +1115,15 @@ function bindCanvasEvents() {
 
 // ---------- 按钮 ----------
 for (const btn of document.querySelectorAll('.tool')) {
+  if (btn.id === 'dock-more') continue; // 「更多 / 收起」单独绑定（见 updateLandHint 附近）
   btn.addEventListener('click', () => {
     // 手机界面：再点一次当前工具 = 取消工具回到「视角」（触屏上没有 Esc 键）
     if (isMobileUI() && tool === btn.dataset.tool && tool !== 'none') setTool('none');
     else setTool(btn.dataset.tool);
+    // v2.7：在展开的「更多」里选好工具后自动收回紧凑工具坞，少挡地图
+    if (isMobileUI() && btn.classList.contains('more-item') && readPref('skylines-dock-compact', '1') !== '1') {
+      writePref('skylines-dock-compact', '1'); updateLandHint(); measureDock();
+    }
     btn.blur();
   });
 }
@@ -1170,9 +1359,9 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
-// ---------- 镜头键盘平移 ----------
-const fwd = new THREE.Vector3();
-const right = new THREE.Vector3();
+// ---------- 镜头键盘平移（v2.7：不再依赖 THREE.Vector3，手算即可） ----------
+const fwd = { x: 0, y: 0, z: 0 };
+const right = { x: 0, y: 0, z: 0 };
 function updateCameraPan(dt) {
   let mx = 0, mz = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
@@ -1181,9 +1370,10 @@ function updateCameraPan(dt) {
   if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
   if (!mx && !mz) return;
   const c = view.camera, t = view.controls.target;
-  fwd.subVectors(t, c.position);
-  fwd.y = 0; fwd.normalize();
-  right.set(-fwd.z, 0, fwd.x);
+  fwd.x = t.x - c.position.x; fwd.y = 0; fwd.z = t.z - c.position.z;
+  const fl = Math.hypot(fwd.x, fwd.z) || 1;
+  fwd.x /= fl; fwd.z /= fl;
+  right.x = -fwd.z; right.z = fwd.x;
   const sp = c.position.distanceTo(t) * 0.9 * dt;
   const dx = (fwd.x * mz + right.x * mx) * sp;
   const dz = (fwd.z * mz + right.z * mx) * sp;
@@ -1240,6 +1430,7 @@ function currentAmbience() {
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
+let nextRenderAt = 0;   // v2.7：帧率上限的「节奏时钟」（高刷屏 120/144Hz 上不再因 rAF 抖动多跳帧）
 let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false, lastFps = 0;
 // v1.7 自适应画质（仅「自动」模式）：连续两个 0.6s 窗口低于阈值 → 自动降一档；长时间高于阈值 → 自动升回
@@ -1257,10 +1448,17 @@ let hitchSeen = false, hitchWins = 0;
 
 function frame() {
   requestAnimationFrame(frame);
-  window.__skylinesFrame = (window.__skylinesFrame || 0) + 1;
   const now = performance.now();
-  // 帧率上限（v1.8）：按 rAF 刷新节奏跳过多余的帧，省电、降噪、稳帧
-  if (fpsCap > 0 && now - lastFrame < (1000 / fpsCap) - 1.5) return;
+  // 帧率上限（v2.7 重做）：用累积节奏时钟 nextRenderAt，而不是「距上一帧不足间隔就跳过」——
+  // 后者在 120/144Hz 高刷屏上 rAF 间隔天然抖动，动辄多跳一帧，设 60 上限实际只有 40 帧且节奏不匀。
+  if (fpsCap > 0) {
+    const iv = 1000 / fpsCap;
+    if (nextRenderAt === 0) nextRenderAt = now + iv;
+    if (now < nextRenderAt - 1.5) return;
+    nextRenderAt += iv;
+    if (nextRenderAt < now - iv) nextRenderAt = now + iv;  // 长卡顿后重新对齐，不追帧
+  } else nextRenderAt = 0;
+  window.__skylinesFrame = (window.__skylinesFrame || 0) + 1;
   const rawDt = Math.max(0.0005, (now - lastFrame) / 1000);
   const dt = Math.min(rawDt, 0.1);
   lastFrame = now;
@@ -1400,7 +1598,15 @@ function frame() {
   }
 
   hudAcc += dt;
-  if (hudAcc >= 0.15) { hudAcc = 0; hud.update(state, tool); }
+  if (hudAcc >= 0.15) {
+    hudAcc = 0; hud.update(state, tool);
+    // v2.7：建筑详情卡开着时顺手刷新（人口 / 覆盖 / 等级可能刚变）
+    if (infoSel && now - infoRefreshAt > 400) {
+      infoRefreshAt = now;
+      const inf = buildInfoAt(infoSel.x, infoSel.z);
+      if (inf) hud.showBuildingInfo(inf); else { infoSel = null; hud.hideBuildingInfo(); }
+    }
+  }
   ambAcc += dt;
   if (ambAcc >= 1.0) { ambAcc = 0; if (audioStarted) audio.setAmbience(currentAmbience()); }
   autoAcc += dt;
@@ -1433,6 +1639,9 @@ async function boot() {
     await nextFrame();
     loadUiPref();
     applyUiMode();
+    // v2.7：首屏拆包——渲染层（含 three.js）按需动态加载
+    setLd(0.16, '正在加载渲染引擎…');
+    const { createView } = await import('./render/view.js');
     view = createView(document.getElementById('viewport'));
     canvas = view.renderer.domElement;
 
@@ -1452,9 +1661,9 @@ async function boot() {
     setLd(0.7, '正在编译着色器（首次启动会慢几秒）…');
     await nextFrame();
     view.applyPerf(savedPerf);
-    view.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
-    view.controls.touches.ONE = touchPanUI() ? THREE.TOUCH.PAN : null;
-    view.controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+    view.controls.mouseButtons.LEFT = MOUSE_ROTATE;
+    view.controls.touches.ONE = touchPanUI() ? TOUCH_PAN : null;
+    view.controls.touches.TWO = TOUCH_DOLLY_ROTATE;
     view.warmup();
     // v2.5：识别到浏览器在用 CPU 软件渲染（未开图形加速 / 远程桌面）时明确告诉用户原因，否则极简档也会很卡却不知道为什么
     if (savedPerf === 'auto' && view.hw && view.hw.level === 'minimal') {
@@ -1469,13 +1678,17 @@ async function boot() {
     bindCanvasEvents();
     view.syncBusRoutes(state);
     syncUiRuntime();
+    applyVolumes(false);
+    setupPowerSave();
+    updateLandHint();
     try { new ResizeObserver(measureDock).observe(document.getElementById('toolbar')); } catch (_) {}
     try { new ResizeObserver(measureDock).observe(document.getElementById('right-top')); } catch (_) {}
     let rzRaf = 0;
     window.addEventListener('resize', () => {
       cancelAnimationFrame(rzRaf);
-      rzRaf = requestAnimationFrame(() => { if (uiPref() === 'auto') applyUiMode(); measureDock(); });
+      rzRaf = requestAnimationFrame(() => { if (uiPref() === 'auto') applyUiMode(); updateLandHint(); measureDock(); });
     });
+    window.addEventListener('orientationchange', () => setTimeout(() => { updateLandHint(); measureDock(); }, 250));
     registerPWA();
 
     lastFrame = performance.now();

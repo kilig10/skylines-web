@@ -7,8 +7,10 @@
 //      不会像旧版虫鸣那样把调制信号直接叠加到增益上形成持续满幅正弦；
 //   3. UI / 建造音效改为柔和的钟 / 马林巴音色（基音 + 衰减更快的泛音）+ 混响尾音，取代原来干硬的三角波嘟声。
 export function createAudio(opts = {}) {
-  let ctx = null, master = null, comp = null, sfxBus = null, ambBus = null, reverb = null;
+  let ctx = null, master = null, comp = null, sfxBus = null, ambBus = null, uiBus = null, reverb = null;
   let muted = false;
+  // v2.7：三条分轨音量（0~1），对应菜单里的「音效 / 环境音 / 界面音」滑杆
+  const vol = { sfx: 1, amb: 1, ui: 1 };
   let nodes = null;
   let timer = null;
   // 当前环境参数（由 setAmbience 更新，调度器读取）
@@ -104,6 +106,8 @@ export function createAudio(opts = {}) {
     // 音效总线：干声 + 26% 混响送音（钟琴音色带一点尾音更好听）
     sfxBus = mkBus(0.9); sfxBus.connect(master);
     if (reverb) { const s = mkBus(0.28); sfxBus.connect(s); s.connect(reverb); }
+    // v2.7：界面音总线（按钮点击等轻量反馈，单独一条轨，可独立调节 / 关掉）
+    uiBus = mkBus(1); uiBus.connect(master);
 
     const brown = makeBrown(ac, 4);
     whiteBuf = makeWhite(ac, 2);
@@ -164,7 +168,8 @@ export function createAudio(opts = {}) {
 
     nodes = { traffic, trafficHi, wind, windPan, rain, rainLow, crickPanA, crickPanB };
     ambBus.gain.value = 0;
-    try { ambBus.gain.setTargetAtTime(1, ac.currentTime, 1.2); } catch (_) { ambBus.gain.value = 1; }
+    try { ambBus.gain.setTargetAtTime(vol.amb, ac.currentTime, 1.2); } catch (_) { ambBus.gain.value = vol.amb; }
+    setVolumes();   // 若用户已在菜单调过滑杆，建轨后立即应用
     const now = ac.currentTime || 0;
     nextBird = now + rnd(0.8, 2.0);
     nextDrop = now + 0.5;
@@ -338,6 +343,21 @@ export function createAudio(opts = {}) {
       try { master.gain.setTargetAtTime(v, ctx.currentTime, 0.06); } catch (_) { master.gain.value = v; }
     }
   }
+  // v2.7：分轨音量。v 缺省表示「只应用当前 vol」；传 { sfx, amb, ui } 的子集则先更新
+  function setVolumes(v) {
+    if (v) {
+      if (v.sfx !== undefined) vol.sfx = clamp01(Number(v.sfx));
+      if (v.amb !== undefined) vol.amb = clamp01(Number(v.amb));
+      if (v.ui !== undefined) vol.ui = clamp01(Number(v.ui));
+    }
+    if (!ctx) return;
+    const t = ctx.currentTime || 0;
+    const set = (param, target) => { try { param.setTargetAtTime(target, t, 0.06); } catch (_) { param.value = target; } };
+    if (sfxBus) set(sfxBus.gain, 0.9 * vol.sfx);
+    if (uiBus) set(uiBus.gain, vol.ui);
+    if (ambBus) { try { ambBus.gain.setTargetAtTime(vol.amb, t, 0.25); } catch (_) { ambBus.gain.value = vol.amb; } }
+  }
+  function getVolumes() { return { sfx: vol.sfx, amb: vol.amb, ui: vol.ui }; }
   // 每秒调用一次，平滑更新各层音量；a = { dayF, nightF, rainF, traffic }
   function setAmbience(a) {
     if (!ctx || !nodes) return;
@@ -405,7 +425,7 @@ export function createAudio(opts = {}) {
       g.gain.setValueAtTime(0.0001, t);
       g.gain.linearRampToValueAtTime(0.085, t + 0.003);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
-      o.connect(g); g.connect(sfxBus);
+      o.connect(g); g.connect(uiBus || sfxBus);
       o.start(t); o.stop(t + 0.07);
     } catch (_) {}
   }
@@ -461,7 +481,7 @@ export function createAudio(opts = {}) {
   }
 
   return {
-    resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, build,
+    resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, build, setVolumes, getVolumes,
     get muted() { return muted; },
     get ready() { return !!ctx; },
     // 调试 / 自检：返回当前各层增益（离线渲染测试用）

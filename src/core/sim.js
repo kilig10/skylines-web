@@ -165,6 +165,42 @@ function onDay(s) {
   s.demand.i = clamp(id, 0, 100);
   s.demand.o = clamp(od, 0, 100);
       // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
+  // v2.7：需求偏低时把原因写出来（HUD 需求面板直接显示，告诉玩家下一步该做什么）
+  {
+    const why = {};
+    const gapR = st.jobCap - workforce;
+    if (s.demand.r < 28) {
+      const p = [];
+      if (vacancy > 0.22) p.push(`空房偏多（空置 ${Math.round(vacancy * 100)}%）`);
+      if (gapR < 5 || st.jobCap < 20) p.push(`岗位不足（岗位 ${Math.round(st.jobCap)} / 劳动力 ${Math.round(workforce)}）`);
+      if (tx.r - ECO.baseTax > 1) p.push(`住宅税 ${tx.r}% 偏高`);
+      why.r = p.length ? p.join('、') + ' → 多划商业 / 工业区创造岗位，或适当降低住宅税' : '需求偏低 → 先多划商业 / 工业区创造岗位，人口才会继续增长';
+    }
+    if (s.demand.c < 28) {
+      const p = [];
+      if (s.pop < 120) p.push(`人口太少（${Math.round(s.pop)} 人），购买力不足`);
+      else if (st.cJobs > s.pop * 0.28 + 2) p.push(`商业岗位已饱和（${Math.round(st.cJobs)} 个岗位）`);
+      if (tx.c - ECO.baseTax > 1) p.push(`商业税 ${tx.c}% 偏高`);
+      why.c = p.length ? p.join('、') + ' → 多划住宅区增加居民，或降低商业税' : '需求偏低 → 增加人口 / 适当降低商业税';
+    }
+    if (s.demand.i < 28) {
+      const p = [];
+      if (s.pop < 100) p.push(`人口太少（${Math.round(s.pop)} 人），缺少劳动力`);
+      else if (st.iJobs > s.pop * 0.26 + 2) p.push(`工业岗位已饱和（${Math.round(st.iJobs)} 个岗位）`);
+      if (tx.i - ECO.baseTax > 1) p.push(`工业税 ${tx.i}% 偏高`);
+      if (pol.indLimit) p.push('已开启「重污染工业限制」政策（−16）');
+      why.i = p.length ? p.join('、') + ' → 多划住宅 / 降低工业税' : '需求偏低 → 增加人口 / 降低工业税';
+    }
+    if (s.demand.o < 28) {
+      const p = [];
+      if (eduF < 0.35) p.push(`教育覆盖低（${Math.round(eduF * 100)}%），建学校可提升办公需求`);
+      if (s.pop < 200) p.push(`人口偏少（${Math.round(s.pop)} 人）`);
+      else if ((st.oJobs || 0) > s.pop * 0.24 + 2) p.push(`办公岗位已饱和（${Math.round(st.oJobs || 0)} 个岗位）`);
+      if (tx.c - ECO.baseTax > 1) p.push(`商业税（办公同税）${tx.c}% 偏高`);
+      why.o = p.length ? p.join('、') : '需求偏低 → 建学校 / 地铁提升办公需求';
+    }
+    s.demandWhy = why;
+  }
   growBuildings(s);
   levelUpBuildings(s);
   fireRisk(s);
@@ -488,8 +524,12 @@ function settleMonth(s, st) {
     land: (s.env && s.env.land) || 50, poll: (s.env && s.env.poll) || 0, noise: (s.env && s.env.noise) || 0,
   };
   if (!s.ledger) s.ledger = [];
-  s.ledger.push({ day: s.day, income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop) });
-  if (s.ledger.length > 12) s.ledger.shift();
+  // v2.7：历史趋势同时记录资金 / 满意度 / 交通拥堵（月报折线图用）
+  s.ledger.push({
+    day: s.day, income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
+    money: Math.round(s.money), happy: s.happiness, cong: +Math.min(1, (s.congestionBase || 0) * rushFactor(s)).toFixed(3),
+  });
+  if (s.ledger.length > 24) s.ledger.shift();
 }
 
 export function getDate(s) {
