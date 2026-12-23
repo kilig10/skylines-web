@@ -6,12 +6,12 @@ import { DISTRICT_POLICIES, ORDINANCES, ORDINANCE_BY_ID, ordinanceNeedText, SIGN
 
 const $ = (v) => (v === undefined || v === null ? '—' : Number(v).toLocaleString('zh-CN'));
 const pct = (v) => `${Math.round((v || 0) * 100)}%`;
-export const V6_PANEL_KEYS = ['maps', 'district', 'ordinance', 'traffic', 'transit', 'finance', 'supply', 'insurance', 'advisor', 'rating', 'snaps', 'settings', 'stats'];
+export const V6_PANEL_KEYS = ['maps', 'district', 'ordinance', 'traffic', 'transit', 'finance', 'supply', 'insurance', 'advisor', 'rating', 'snaps', 'settings', 'pulse', 'stats'];
 export const V6_TITLES = {
   maps: '🗺 地图选择（CS2 风格地形预设）', district: '🏘 街区规划（10×10 地块政策）', ordinance: '📜 政策树与法令中心',
   traffic: '🚦 交通管理', transit: '🚌 公交地铁经营 2.0', finance: '💰 财政中心', supply: '📦 供应链与出口订单',
   insurance: '🛡 灾害链与保险', advisor: '🧠 市长顾问', rating: '🏅 城市评级报告卡', snaps: '⏪ 自动存档回滚（最近 5 份）',
-  settings: '📱 界面与无障碍设置', stats: '🧪 v6 系统状态',
+  settings: '📱 界面与无障碍设置', pulse: '🌆 城市脉动（v6.5）', stats: '🧪 v6 系统状态',
 };
 
 // ---------- 地图选择 ----------
@@ -338,6 +338,53 @@ export function settingsHtml(st) {
   <div class="v6-card"><div class="v6-card-h">👁 镜头与触感</div>
     <div class="v6-row"><span>双击 / 双指快速点两下空地回正镜头</span><span>✅ 已启用（双击空地 → 镜头回到城市中心）</span></div>
     <div class="v6-row"><span>按钮触感反馈（navigator.vibrate）</span><span>${haptic} <button class="v6-btn" data-act="v6-haptic">${st.haptic ? '关闭' : '开启'}</button></span></div></div>`;
+}
+
+// ---------- v6.5 城市脉动：市民一日生活 / 环岛通行 / 应急避难 / 分享明信片 ----------
+export function pulseHtml(s) {
+  const v = ensureV6(s);
+  const hour = ((((s.day + (s._dayAcc || 0)) / 120) + 0.375) % 1 + 1) % 1 * 24;
+  const hh = Math.floor(hour), mm = Math.floor((hour - hh) * 60);
+  let phase = '深夜休息', phaseDesc = '街道安静，只有少量夜班与应急车辆', act = 0.08, phaseColor = '#5b6f9a';
+  if (hour >= 5.5 && hour < 7) { phase = '清晨苏醒'; phaseDesc = '环卫、通勤早班与晨练居民陆续出门'; act = 0.35; phaseColor = '#8fbf6a'; }
+  else if (hour >= 7 && hour < 9) { phase = '早高峰'; phaseDesc = '居民赶往岗位与学校，主干道车流最密集'; act = 1; phaseColor = '#f2a33c'; }
+  else if (hour >= 9 && hour < 12) { phase = '上午工作'; phaseDesc = '通勤回落，商业街与办公楼进入营业状态'; act = 0.72; phaseColor = '#45b6d8'; }
+  else if (hour >= 12 && hour < 14) { phase = '午间休闲'; phaseDesc = '公园、餐馆与商业街迎来午间客流'; act = 0.6; phaseColor = '#61c9a8'; }
+  else if (hour >= 14 && hour < 17) { phase = '下午工作'; phaseDesc = '工业与办公满负荷，货运卡车往返城际高速'; act = 0.7; phaseColor = '#45b6d8'; }
+  else if (hour >= 17 && hour < 20) { phase = '晚高峰'; phaseDesc = '下班回家 + 购物休闲，环岛与商圈车流叠加'; act = 0.95; phaseColor = '#ef7b52'; }
+  else if (hour >= 20 && hour < 23) { phase = '夜间休闲'; phaseDesc = '夜生活、公园与地标亮灯，车流逐渐减少'; act = 0.48; phaseColor = '#9a7bd1'; }
+  const blocks = [
+    ['夜间休息 22–06', 33.3, '#46587f'],
+    ['清晨 05–07', 8.3, '#8fbf6a'],
+    ['早高峰 07–09', 8.3, '#f2a33c'],
+    ['日间工作/购物 09–17', 33.3, '#45b6d8'],
+    ['晚高峰+休闲 17–22', 20.8, '#ef7b52'],
+  ];
+  const pop = s.pop || 0, jobs = s.jobsFilled || 0;
+  const factories = (s.buildings || []).filter((b) => b.type === 3 && b.powered).length;
+  const shops = (s.buildings || []).filter((b) => b.type === 2 && b.powered).length;
+  const homes = (s.buildings || []).filter((b) => b.type === 1 && b.powered).length;
+  const weatherNames = { clear: '晴朗', rain: '降雨', storm: '暴雨', snow: '降雪', blizzard: '暴风雪', fog: '大雾' };
+  const wk = s.weather || (s.env && s.env.weather) || 'clear';
+  const evt = s.lastEvent && s.lastEvent.text ? s.lastEvent.text : '';
+  const timelineHtml = blocks.map((b) => '<i title="' + b[0] + '" style="flex:' + b[1] + ';background:' + b[2] + '"></i>').join('');
+  return '<div class="v6-card"><div class="v6-card-h">🕐 市民一日生活节律（第 ' + (s.day || 0) + ' 天 · ' + String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') + ' · ' + phase + '）</div>'
+    + '<div class="v65-timeline">' + timelineHtml + '<b class="v65-now" style="left:' + Math.max(0, Math.min(99, hour / 24 * 100)) + '%"></b></div>'
+    + '<div class="v6-row"><span>当前活动强度</span><span style="color:' + phaseColor + '">' + Math.round(act * 100) + '%</span></div>'
+    + '<div class="v6-bar"><i style="width:' + Math.round(act * 100) + '%;background:' + phaseColor + '"></i></div>'
+    + '<div class="v6-note">' + phaseDesc + '。居民 ' + $(pop) + ' 人 · 在岗 ' + $(jobs) + ' 个 · 住宅 ' + homes + ' 栋 / 商店 ' + shops + ' 家 / 工厂 ' + factories + ' 家。</div></div>'
+    + '<div class="v6-card"><div class="v6-card-h">🔄 环岛与交通秩序（v6.5 CS2 风格）</div>'
+    + '<div class="v6-row"><span>环岛通行规则</span><span>环外让行环内 · 环内 80% 限速 · 顺时针导流</span></div>'
+    + '<div class="v6-row"><span>进口隔离岛 / 让行齿线 / 中央景观树</span><span>✅ 已启用（按接入道路自动生成）</span></div>'
+    + '<div class="v6-row"><span>信号灯路口</span><span>' + (v.stats.signal || v.signal || '自动配时') + '（v6 管理面板可调）</span></div>'
+    + '<div class="v6-row"><span>公交 / 地铁客流</span><span>覆盖率 ' + pct(v.stats.transitCover ?? 1) + ' · 盲区 ' + (v.stats.blindCells || 0) + ' 格</span></div></div>'
+    + '<div class="v6-card"><div class="v6-card-h">🌦 天气与应急避难</div>'
+    + '<div class="v6-row"><span>当前天气</span><span>' + (weatherNames[wk] || wk) + ' · 季节 ' + ['冬', '春', '夏', '秋'][Math.floor((((((s.day || 0) % 120) + 120) % 120)) / 30) % 4] + '</span></div>'
+    + '<div class="v6-row"><span>灾害预警广播</span><span>' + (evt || '当前无预警，市政广播待命中') + '</span></div>'
+    + '<div class="v6-row"><span>应急避难指引</span><span>收到暴雨 / 暴雪 / 地震预警时自动向低洼与主干道居民广播；公园与地标作为就近避难集结点</span></div></div>'
+    + '<div class="v6-card"><div class="v6-card-h">📮 明信片与城市分享</div>'
+    + '<div class="v6-note small">把当前城市制作成带数据的明信片，或复制分享码给朋友导入同一座城市。</div>'
+    + '<div class="v6-inline"><button class="v6-btn pri" data-act="v6-pulse-share">📤 复制城市分享码</button><button class="v6-btn" data-act="v6-pulse-photo">📷 进入拍照模式</button></div></div>';
 }
 
 // ---------- v6 系统状态（调试 / 自检用，也是完整信息面板） ----------

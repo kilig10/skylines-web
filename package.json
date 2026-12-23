@@ -1,1 +1,1 @@
-{"name":"skylines-web","private":true,"version":"6.4.0","type":"module","scripts":{"dev":"vite --host","build":"vite build","preview":"vite preview --host","test:smoke":"node tests/smoke.mjs"},"dependencies":{"three":"^0.188.0"},"devDependencies":{"vite":"^8.4.5"}}
+{"name":"skylines-web","private":true,"version":"6.5.0","type":"module","scripts":{"dev":"vite --host","build":"vite build","preview":"vite preview --host","test:smoke":"node tests/smoke.mjs"},"dependencies":{"three":"^0.188.0"},"devDependencies":{"vite":"^8.4.5"}}

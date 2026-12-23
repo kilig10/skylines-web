@@ -1052,6 +1052,9 @@ body.ui-mobile #dv-tip { display: none !important; }
 .v6-req { font-size: 11px; color: #9db0c3; }
 
 /* 进度条 / 拥挤热力 */
+.v65-timeline { position: relative; display: flex; height: 12px; border-radius: 999px; overflow: hidden; margin: 4px 0 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
+.v65-timeline i { display: block; height: 100%; }
+.v65-now { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; box-shadow: 0 0 6px #fff; transform: translateX(-1px); }
 .v6-bar, .v6-crowd { position: relative; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin: 3px 0 5px; }
 .v6-bar i, .v6-crowd i { display: block; height: 100%; border-radius: 999px; transition: width .3s; }
 .v6-crowd em { position: absolute; right: 4px; top: -13px; font-style: normal; font-size: 10px; color: #a9bccf; }

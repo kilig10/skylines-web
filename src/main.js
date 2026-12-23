@@ -28,7 +28,7 @@ import {
 import { MAP_LIST, getMapDef, getMapTrait } from './core/maps.js';
 import {
   mapsHtml, districtHtml, ordinanceHtml, trafficHtml, transitHtml, financeHtml, supplyHtml, insuranceHtml, advisorHtml, ratingHtml,
-  snapsHtml, settingsHtml, v6StatsHtml, makeRatingPoster, setCurTile, getCurTile, V6_TITLES,
+  snapsHtml, settingsHtml, v6StatsHtml, pulseHtml, makeRatingPoster, setCurTile, getCurTile, V6_TITLES,
 } from './ui/v6ui.js';
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
@@ -766,6 +766,7 @@ function openV6Panel(kind) {
   else if (kind === 'rating') html = ratingHtml(state);
   else if (kind === 'snaps') html = snapsHtml(listSnaps());
   else if (kind === 'settings') html = settingsHtml({ haptic: hapticOn(), uiScale: uiScalePref() });
+  else if (kind === 'pulse') html = pulseHtml(state);
   else if (kind === 'stats') html = v6StatsHtml(state);
   hud.showV5(V6_TITLES[kind] || 'v6.0', html);
 }
@@ -1027,6 +1028,8 @@ document.addEventListener('click', (e) => {
   else if (act === 'v6-snap') { const i = Number(t.dataset.i); if (window.confirm(`回滚到自动快照 #${i + 1}？当前进度会丢失（可先保存到存档槽）。`)) restoreFromSnapshot(i); }
   else if (act === 'v6-tb-reset') { writePref('skylines-toolbar-order', '[]'); location.reload(); }
   else if (act === 'v6-uiscale') { const v = clamp(Number(t.dataset.v) || 1, 0.85, 1.15); writePref('skylines-uiscale', String(v)); applyUiScale(v); if (hud) hud.toast(`🔍 UI 缩放：${v === 0.9 ? '小 90%' : v === 1.1 ? '大 110%' : '中 100%'}`, 1600); openV6Panel('settings'); }
+  else if (act === 'v6-pulse-share') { copyShareCode(); }
+  else if (act === 'v6-pulse-photo') { if (hud) hud.hideV5(); setPhotoMode(true); }
   else if (act === 'v6-haptic') { const on = !hapticOn(); writePref('skylines-haptic', on ? '1' : '0'); if (on) haptic(20); if (hud) hud.toast(on ? '📳 按钮触感反馈已开启' : '📳 按钮触感反馈已关闭', 1600); openV6Panel('settings'); }
 });
 const DISTRICT_POL_NAMES = { noHeavy: '禁重工业', lowRise: '限高', green: '绿化要求', biz: '鼓励商业' };
@@ -1061,7 +1064,7 @@ document.getElementById('btn-cam')?.addEventListener('click', (e) => { hud && hu
 document.getElementById('btn-radio')?.addEventListener('click', (e) => { radioOn = !radioOn; writePref('skylines-radio', radioOn ? '1' : '0'); refreshRadioBtn(); if (radioOn) radioSpeak('城市播报电台已开启'); if (hud) hud.toast(radioOn ? '📻 电台播报已开启（里程碑 / 灾害预警 / 收费站收入）' : '📻 电台播报已关闭', 2000); e.currentTarget.blur(); });
 document.getElementById('btn-etc')?.addEventListener('click', (e) => { hud && hud.hideMenu(); const err = buyEtc(state); if (hud) hud.toast(err || '🎫 ETC 车道已开通（边贸 +8%，收费站排队大幅缓解）', 2800); hud.update(state, tool); e.currentTarget.blur(); });
 // v6.0 菜单按钮
-for (const [id, kind] of [['btn-maps', 'maps'], ['btn-v6-district', 'district'], ['btn-v6-ordinance', 'ordinance'], ['btn-v6-traffic', 'traffic'], ['btn-v6-transit', 'transit'], ['btn-v6-finance', 'finance'], ['btn-v6-supply', 'supply'], ['btn-v6-insurance', 'insurance'], ['btn-v6-advisor', 'advisor'], ['btn-v6-rating', 'rating'], ['btn-v6-snaps', 'snaps'], ['btn-v6-toolbar', 'settings'], ['btn-v6-stats', 'stats']]) {
+for (const [id, kind] of [['btn-maps', 'maps'], ['btn-v6-district', 'district'], ['btn-v6-ordinance', 'ordinance'], ['btn-v6-traffic', 'traffic'], ['btn-v6-transit', 'transit'], ['btn-v6-finance', 'finance'], ['btn-v6-supply', 'supply'], ['btn-v6-insurance', 'insurance'], ['btn-v6-advisor', 'advisor'], ['btn-v6-rating', 'rating'], ['btn-v6-snaps', 'snaps'], ['btn-v6-toolbar', 'settings'], ['btn-v6-pulse', 'pulse'], ['btn-v6-stats', 'stats']]) {
   document.getElementById(id)?.addEventListener('click', (e) => { openV6Panel(kind); e.currentTarget.blur(); });
 }
 document.getElementById('btn-v6-cover')?.addEventListener('click', (e) => {

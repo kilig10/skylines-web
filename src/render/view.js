@@ -964,6 +964,38 @@ export function createView(container) {
     ROUND_CAP
   );
   roundBushMesh.castShadow = true; roundBushMesh.frustumCulled = false; roundBushMesh.count = 0; scene.add(roundBushMesh);
+  // v6.5：CS2 风格环岛——花带、中央景观树、进口隔离岛、环形边缘白线
+  const roundFlowerMesh = new THREE.InstancedMesh(
+    new THREE.TorusGeometry(1.66, 0.17, 6, 26).rotateX(Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0xd06b86, roughness: 0.86, metalness: 0.0 }),
+    ROUND_CAP
+  );
+  roundFlowerMesh.receiveShadow = true; roundFlowerMesh.frustumCulled = false; roundFlowerMesh.count = 0; scene.add(roundFlowerMesh);
+  const roundTreeMesh = new THREE.InstancedMesh(
+    mergeGeometries([
+      paintGeo(new THREE.CylinderGeometry(0.12, 0.17, 1.55, 6).translate(0, 0.78, 0), 0x6b4a30),
+      paintGeo(new THREE.IcosahedronGeometry(0.86, 1).scale(1, 0.9, 1).translate(0, 2.05, 0), 0x3c7c3f),
+      paintGeo(new THREE.IcosahedronGeometry(0.6, 1).scale(1, 0.86, 1).translate(0.32, 2.62, 0.18), 0x4d9046),
+    ]),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0, flatShading: true }),
+    ROUND_CAP
+  );
+  roundTreeMesh.castShadow = true; roundTreeMesh.frustumCulled = false; roundTreeMesh.count = 0; scene.add(roundTreeMesh);
+  const roundSplitMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.66, 0.24, 1.75),
+    new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd8d4c8, roughness: 0.88, metalness: 0.0 }),
+    ROUND_CAP * 4
+  );
+  roundSplitMesh.castShadow = true; roundSplitMesh.receiveShadow = true; roundSplitMesh.frustumCulled = false; roundSplitMesh.count = 0; scene.add(roundSplitMesh);
+  const roundBandMesh = new THREE.InstancedMesh(
+    mergeGeometries([
+      new THREE.RingGeometry(3.72, 3.94, 34).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(2.38, 2.52, 34).rotateX(-Math.PI / 2),
+    ]),
+    paintMat,
+    ROUND_CAP
+  );
+  roundBandMesh.frustumCulled = false; roundBandMesh.count = 0; scene.add(roundBandMesh);
 
   // ---------------- 隧道洞门（v1.6）：混凝土洞门 + 棚洞侧墙/顶板 + 洞内暗部 ----------------
   const tunPortalGeo = mergeGeometries([
@@ -2581,7 +2613,7 @@ export function createView(container) {
     let nRoad = 0, wn = 0, mn = 0, yn = 0, zn = 0, an = 0, ln = 0;
     let dn = 0, rn = 0, pn = 0, sn = 0;
     let pdn = 0, stn = 0, pkn = 0;
-    let rdn = 0, rcn = 0, rgn = 0, rbn = 0, tpn = 0, mhn = 0, pthN = 0, patchN = 0;
+    let rdn = 0, rcn = 0, rgn = 0, rbn = 0, rfn = 0, rtn = 0, rsn = 0, rbn2 = 0, tpn = 0, mhn = 0, pthN = 0, patchN = 0;
     roadCellsOrder.length = 0; roadBase.length = 0;
     deckCellsOrder.length = 0; deckBase.length = 0;
     sigList.length = 0; sigGrid.fill(-1);
@@ -2890,21 +2922,72 @@ export function createView(container) {
       roundCurbMesh.setMatrixAt(rcn++, dummy.matrix);
       dummy.position.set(wx, 0.84, wz); dummy.updateMatrix();
       roundGrassMesh.setMatrixAt(rgn++, dummy.matrix);
-      const sc = 0.72 + hashRnd(x * 53 + z, 23) * 0.35;
-      dummy.position.set(wx, 1.55, wz); dummy.scale.set(sc, sc, sc); dummy.updateMatrix();
+      const sc = 0.56 + hashRnd(x * 53 + z, 23) * 0.3;
+      dummy.position.set(wx, 1.30, wz); dummy.scale.set(sc * 1.15, sc * 0.82, sc * 1.15); dummy.updateMatrix();
       roundBushMesh.setMatrixAt(rbn++, dummy.matrix);
       dummy.scale.set(1, 1, 1);
+      // 花带
+      dummy.position.set(wx, 0.98, wz); dummy.updateMatrix();
+      roundFlowerMesh.setMatrixAt(rfn++, dummy.matrix);
+      // 中央景观树
+      const ts = 0.8 + hashRnd(x * 31 + z, 7) * 0.22;
+      dummy.position.set(wx, 0.9, wz); dummy.scale.set(ts, ts, ts);
+      dummy.rotation.set(0, hashRnd(x * 17 + z, 41) * Math.PI * 2, 0); dummy.updateMatrix();
+      roundTreeMesh.setMatrixAt(rtn++, dummy.matrix);
+      dummy.scale.set(1, 1, 1); dummy.rotation.set(0, 0, 0);
+      // 环形边缘白线（内外两圈）
+      dummy.position.set(wx, 0.328, wz); dummy.updateMatrix();
+      roundBandMesh.setMatrixAt(rbn2++, dummy.matrix);
       // 环道中心虚线圆（8 段切线方向短白线）
       for (let k = 0; k < 8; k++) {
         if (mn >= MAX_MARKS) break;
         const ang = (k / 8) * Math.PI * 2 + 0.2;
-        dummy.position.set(wx + Math.cos(ang) * 3.17, 0.325, wz + Math.sin(ang) * 3.17);
+        dummy.position.set(wx + Math.cos(ang) * 3.17, 0.335, wz + Math.sin(ang) * 3.17);
         dummy.rotation.set(0, -(ang + Math.PI / 2), 0);
         dummy.scale.set(0.9, 1, 0.1);
         dummy.updateMatrix();
         markMesh.setMatrixAt(mn++, dummy.matrix);
       }
+      // 顺时针导流箭头（4 组 V 形白箭头）
+      for (let k = 0; k < 4 && mn + 2 <= MAX_MARKS; k++) {
+        const ang = (k / 4) * Math.PI * 2;
+        const tx0 = -Math.sin(ang), tz0 = Math.cos(ang); // 顺时针切线（屏幕坐标）
+        const px0 = Math.cos(ang), pz0 = Math.sin(ang);
+        const tipX = wx + px0 * 3.17, tipZ = wz + pz0 * 3.17;
+        for (const side of [-1, 1]) {
+          const bx = tipX - tx0 * 0.26 + px0 * side * 0.16;
+          const bz = tipZ - tz0 * 0.26 + pz0 * side * 0.16;
+          const dxB = tx0 - px0 * side * 0.62, dzB = tz0 - pz0 * side * 0.62;
+          dummy.position.set(bx, 0.336, bz);
+          dummy.rotation.set(0, -Math.atan2(dzB, dxB), 0);
+          dummy.scale.set(0.44, 1, 0.11); dummy.updateMatrix();
+          markMesh.setMatrixAt(mn++, dummy.matrix);
+        }
+      }
       dummy.rotation.set(0, 0, 0);
+      // 进口隔离岛 + 让行线（仅接入道路的方向）
+      for (const [dx, dz] of DIRS4) {
+        const nx = x + dx, nz = z + dz;
+        if (!inBounds(nx, nz) || !R[idx(nx, nz)]) continue;
+        if (rsn < ROUND_CAP * 4) {
+          dummy.position.set(wx + dx * 5.05, 0.40, wz + dz * 5.05);
+          dummy.rotation.set(0, dx !== 0 ? Math.PI / 2 : 0, 0);
+          dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+          roundSplitMesh.setMatrixAt(rsn++, dummy.matrix);
+          dummy.rotation.set(0, 0, 0);
+        }
+        // 入口双道让行齿线（位于驶入车道的右半幅）
+        const rx = dz, rz = -dx; // 驶入方向 (-dx,-dz) 的右侧
+        for (const off of [0.72, 1.5]) {
+          if (mn >= MAX_MARKS) break;
+          dummy.position.set(wx + dx * 4.62 + rx * off, 0.335, wz + dz * 4.62 + rz * off);
+          const perpX = dz, perpZ = -dx;
+          dummy.rotation.set(0, -Math.atan2(perpZ, perpX), 0);
+          dummy.scale.set(0.62, 1, 0.15); dummy.updateMatrix();
+          markMesh.setMatrixAt(mn++, dummy.matrix);
+        }
+        dummy.rotation.set(0, 0, 0);
+      }
     }
 
     // ---- 隧道洞门：每个朝向「相邻道路」的边界放一个洞门（开口朝外，棚洞向隧道内侧延伸遮住地下段） ----
@@ -3084,6 +3167,10 @@ export function createView(container) {
     roundCurbMesh.count = rcn; roundCurbMesh.instanceMatrix.needsUpdate = true;
     roundGrassMesh.count = rgn; roundGrassMesh.instanceMatrix.needsUpdate = true;
     roundBushMesh.count = rbn; roundBushMesh.instanceMatrix.needsUpdate = true;
+    roundFlowerMesh.count = rfn; roundFlowerMesh.instanceMatrix.needsUpdate = true;
+    roundTreeMesh.count = rtn; roundTreeMesh.instanceMatrix.needsUpdate = true;
+    roundSplitMesh.count = rsn; roundSplitMesh.instanceMatrix.needsUpdate = true;
+    roundBandMesh.count = rbn2; roundBandMesh.instanceMatrix.needsUpdate = true;
     tunPortalMesh.count = tpn; tunPortalMesh.instanceMatrix.needsUpdate = true;
     manholeMesh.count = mhn; manholeMesh.instanceMatrix.needsUpdate = true;
     pathMesh.count = pthN; pathMesh.instanceMatrix.needsUpdate = true;
@@ -4559,11 +4646,18 @@ export function createView(container) {
     let slowN = 0;
     // 每条有向车道 (fx,fz)→(tx,tz) 上最靠前的车位（t 最小），用于判断「下一格入口是否还有空位」
     const edgeFirst = new Map();
+    // v6.5：环岛占用表（正从环岛格驶出的车辆中最小 t，t 越小表示越靠近出口、仍占着环道）
+    const roundBusy = new Map();
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
-      const key = idx(c.fx, c.fz) * (N * N) + idx(c.tx, c.tz);
+      const fi0 = idx(c.fx, c.fz), ti0 = idx(c.tx, c.tz);
+      const key = fi0 * (N * N) + ti0;
       const cur = edgeFirst.get(key);
       if (cur === undefined || c.t < cur) edgeFirst.set(key, c.t);
+      if (isRoundType(s.roads[fi0])) {
+        const rb = roundBusy.get(fi0);
+        if (rb === undefined || c.t < rb) roundBusy.set(fi0, c.t);
+      }
     }
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k];
@@ -4577,6 +4671,18 @@ export function createView(container) {
       const baseAdv = adv;
       // 红绿灯：下一格是信号灯路口且本方向是红灯 → 在路口前停住等绿灯
       const ti = idx(c.tx, c.tz);
+      // v6.5：CS2 式环岛通行——环外车辆让行环内车辆，禁止抢行堵死环岛；环内限速平稳通过
+      const curRound = isRoundType(s.roads[fi]);
+      const nxtRound = isRoundType(s.roads[ti]);
+      if (nxtRound && !curRound) {
+        const busy = roundBusy.get(ti);
+        if (busy !== undefined && busy < 0.78) {
+          const stopT = 0.86;
+          adv = c.t < stopT ? Math.min(adv, stopT - c.t) : 0;
+        }
+      } else if (curRound && nxtRound) {
+        adv *= 0.8;
+      }
       const sg = sigGrid[ti];
       if (sg >= 0) {
         const st = sigPhaseState(sigList[sg], sigClock);
@@ -5076,6 +5182,12 @@ export function createView(container) {
   const ferryMesh = new THREE.InstancedMesh(ferryGeo, ferryMat, FERRY_CAP);
   ferryMesh.count = 0; ferryMesh.frustumCulled = false; ferryMesh.castShadow = true;
   scene.add(ferryMesh);
+  // v6.5：船只航迹——船尾渐宽的白色水花尾流
+  const WAKE_PER = 4;
+  const wakeMat = new THREE.MeshBasicMaterial({ color: 0xf2fbff, transparent: true, opacity: 0.34, depthWrite: false });
+  const wakeMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), wakeMat, FERRY_CAP * WAKE_PER);
+  wakeMesh.count = 0; wakeMesh.frustumCulled = false; wakeMesh.renderOrder = 3;
+  scene.add(wakeMesh);
   let ferryData = [];
   function syncFerries(s) {
     ferryData = [];
@@ -5092,7 +5204,7 @@ export function createView(container) {
     ferryMesh.count = ferryData.length;
   }
   function updateFerries(dt) {
-    if (!ferryData.length) return;
+    if (!ferryData.length) { if (wakeMesh.count) { wakeMesh.count = 0; wakeMesh.instanceMatrix.needsUpdate = true; } return; }
     const tt = performance.now() / 1000;
     const d = Math.min(dt || 0.016, 0.1);
     for (let i = 0; i < ferryData.length; i++) {
@@ -5106,9 +5218,23 @@ export function createView(container) {
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       ferryMesh.setMatrixAt(i, dummy.matrix);
+      // 尾流：沿船尾方向布置 4 段由窄到宽、由亮到淡的泡沫带
+      const hx = (f.bx - f.ax) / f.len * f.dir, hz = (f.bz - f.az) / f.len * f.dir;
+      for (let w = 0; w < WAKE_PER; w++) {
+        const back = 3.4 + w * 2.25;
+        const wd = 1.25 + w * 0.62;
+        dummy.position.set(x - hx * back + Math.sin(tt * 2.1 + i + w) * 0.08, -0.46, z - hz * back);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(wd, 1, 3.0 + w * 0.5);
+        dummy.updateMatrix();
+        wakeMesh.setMatrixAt(i * WAKE_PER + w, dummy.matrix);
+      }
     }
     dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
     ferryMesh.instanceMatrix.needsUpdate = true;
+    wakeMesh.count = ferryData.length * WAKE_PER;
+    wakeMesh.instanceMatrix.needsUpdate = true;
   }
 
   // ---------------- 地铁（v2.4）：地面青色线路光带 + 站台圈 + 行驶列车的车厢 ----------------
