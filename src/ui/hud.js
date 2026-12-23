@@ -1,10 +1,11 @@
 import { getDate } from '../core/sim.js';
 import { rushFactor, hourOf } from '../core/traffic.js';
-import { MILESTONES } from '../core/config.js';
+import { MILESTONES, N } from '../core/config.js';
 import { QUESTS, questState } from '../core/quests.js';
 import { EVENTS, activeEvents } from '../core/events.js';
 import { ACHIEVEMENTS, achState } from '../core/achievements.js';
 import { SLOTS, listSlots } from '../core/save.js';
+import { CHALLENGES, getChallenge, loadChallengeRecords, evalChallenge } from '../core/challenge.js';
 import { isMobileUI } from './uimode.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,7 +27,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix, onInfoClose } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix, onInfoClose, onBudget, onChallengeStart, onChallengeExit, onIssue, onTheme, onMsgGoto } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -232,10 +233,18 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     { key: 'ecoZone', name: '🌿 环保限行', desc: '每月支出 ¥800：道路尾气 ×0.55、道路噪音 ×0.8，满意度 +2' },
     { key: 'quakeProof', name: '🏗 抗震设防', desc: '每月支出 ¥700：地震对交通影响大幅减轻（+6% 而非 +20%）、震后满意度损失减半，洪涝损毁概率减半' },
   ];
+  const BUDGET_DEFS = [
+    { key: 'health', name: '🏥 医疗', unit: '医院 / 医疗中心' },
+    { key: 'edu', name: '🏫 教育', unit: '小学 / 大学' },
+    { key: 'fire', name: '🚒 消防', unit: '消防局' },
+    { key: 'police', name: '🚓 治安', unit: '派出所 / 警察总局' },
+    { key: 'park', name: '🌳 公园', unit: '公园 / 植物园 / 地价加成' },
+  ];
   function renderPolicy(s) {
     if (!policyBody) return;
     const loan = (s.loan && s.loan.amount) || 0;
     const pol = s.policies || {};
+    const adj = (s && s.budgetAdj) || {};
     const fmt1 = (n) => Math.round(n).toLocaleString('zh-CN');
     let h = `<div class="rep-note">银行贷款：月息 1.5%（每月结算自动扣息），总额度 ¥200,000</div>`;
     h += `<div class="policy-loan"><div><b>当前贷款：¥${fmt1(loan)}</b><span class="slot-meta">${loan > 0 ? `每月利息约 ¥${fmt1(loan * 0.015)}` : '无贷款'}</span></div>
@@ -255,7 +264,24 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="policy-loan"><div><b>应急拨款</b><span class="slot-meta">${used ? '本次事件已领取' : '每次突发事件可领取一次：¥12,000 + 人口 × ¥4（最高 ¥30,000）'}</span></div>
         <div class="slot-btns"><button class="slot-btn primary" data-act="relief" ${used ? 'disabled' : ''}>${used ? '已领取' : '🚨 申请拨款'}</button></div></div>`;
     }
+    // v2.8：预算拨款滑杆（医疗 / 教育 / 消防 / 治安 / 公园 维护费 50%~150%，同时按比例缩放覆盖半径 ×0.8~×1.2）
+    h += `<div class="menu-sec">💵 预算拨款（v2.8：影响对应设施维护费与覆盖半径）</div>`;
+    h += `<div class="rep-note">100% = 标准拨款；调到 150% 覆盖半径 ×1.2、维护费 ×1.5；调到 50% 覆盖半径 ×0.8、维护费 ×0.5。调整立即生效，月报里「设施维护」会跟着变化。</div>`;
+    for (const bd of BUDGET_DEFS) {
+      const v = adj[bd.key] === undefined ? 100 : Math.max(50, Math.min(150, Number(adj[bd.key]) || 100));
+      h += `<div class="budget-row" title="${bd.unit}：维护费与覆盖半径随拨款比例变化"><span class="bd-name">${bd.name}</span><input class="bd-range" type="range" min="50" max="150" step="5" value="${v}" data-bk="${bd.key}" /><em class="bd-val" id="bd-${bd.key}-v">${v}%</em></div>`;
+    }
     policyBody.innerHTML = h;
+    for (const sl of policyBody.querySelectorAll('.bd-range')) {
+      const bk = sl.dataset.bk;
+      sl.addEventListener('input', () => {
+        const v = Math.max(50, Math.min(150, Number(sl.value) || 100));
+        const lb = $('bd-' + bk + '-v');
+        if (lb) lb.textContent = v + '%';
+        if (onBudget) onBudget(bk, v);
+      });
+      sl.addEventListener('change', () => { try { sl.blur(); } catch (_) {} });
+    }
   }
   if (policyBody) policyBody.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]');
@@ -296,17 +322,188 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   $('btn-oneway')?.addEventListener('click', (e) => { if (onOneWay) onOneWay(); e.currentTarget.blur(); });
   $('btn-share')?.addEventListener('click', (e) => { hideMenu(); if (onShare) onShare(); e.currentTarget.blur(); });
   $('btn-share-in')?.addEventListener('click', (e) => { hideMenu(); if (onShareImport) onShareImport(); e.currentTarget.blur(); });
+  // ---------------- v2.8：市长挑战关卡弹窗 + 左上进度条 ----------------
+  const chEl = $('challenge'), chBody = $('challenge-body');
+  const chBar = $('challenge-bar');
+  function starStr(n) { return '⭐'.repeat(Math.max(0, n)) + '☆'.repeat(Math.max(0, 3 - n)); }
+  function renderChallenges(s) {
+    if (!chBody) return;
+    const rec = loadChallengeRecords();
+    const cur = s && s.challenge;
+    let h = `<div class="rep-note">4 张固定种子的挑战地图，限时达成目标即可通关，用时越短星级越高（≤60% 期限 ⭐⭐⭐ / ≤85% ⭐⭐）。开始挑战会替换当前城市（可用 Ctrl+Z 撤销回去）。</div>`;
+    for (const ch of CHALLENGES) {
+      const r = rec[ch.id];
+      const active = cur && cur.id === ch.id && !cur.done && !cur.failed;
+      h += `<div class="ch-row${r ? ' done' : ''}${active ? ' active' : ''}">` +
+        `<div class="ch-head"><span class="ch-ico">${ch.icon}</span><b>${ch.name}</b>` +
+        `<span class="ch-stars" title="最佳成绩">${r ? starStr(r.stars) : '——'}</span>` +
+        `${active ? '<em class="pol-on">进行中</em>' : r ? `<em class="pol-on">已通关（用时 ${r.day} 天）</em>` : ''}</div>` +
+        `<div class="ch-desc">${ch.desc}</div>` +
+        `<div class="ch-meta">⏱ ${ch.days} 天 · 启动资金 ${fmtY(ch.money)} · 通关奖励 ${fmtY(ch.reward)}${ch.noLoan ? ' · 禁止贷款' : ''}</div>` +
+        `<div class="ch-hint">💡 ${ch.hint}</div>` +
+        `<div class="ch-btns"><button class="slot-btn primary" data-ch="${ch.id}">${active ? '🔄 重新开始' : '▶ 开始挑战'}</button>` +
+        `${active && onChallengeExit ? '<button class="slot-btn danger" data-chx="1">退出挑战</button>' : ''}</div>` +
+        `</div>`;
+    }
+    chBody.innerHTML = h;
+  }
+  if (chBody) {
+    chBody.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.ch && onChallengeStart) { hideChallenge(); onChallengeStart(b.dataset.ch); }
+      else if (b.dataset.chx && onChallengeExit) { hideChallenge(); onChallengeExit(); }
+      b.blur();
+    });
+  }
+  function showChallenge() { if (!chEl) return; renderChallenges(lastState); chEl.classList.remove('hidden'); }
+  function hideChallenge() { if (chEl) chEl.classList.add('hidden'); }
+  function isChallengeOpen() { return !!chEl && !chEl.classList.contains('hidden'); }
+  $('btn-close-challenge')?.addEventListener('click', (e) => { hideChallenge(); e.currentTarget.blur(); });
+  if (chEl) chEl.addEventListener('pointerdown', (e) => { if (e.target === chEl) hideChallenge(); });
+  $('btn-challenge')?.addEventListener('click', (e) => { hideMenu(); showChallenge(); e.currentTarget.blur(); });
+  let lastChSig = '';
+  function renderChallengeBar(s) {
+    if (!chBar) return;
+    const c = s && s.challenge;
+    if (!c) { if (chBar._shown) { chBar.classList.add('hidden'); chBar._shown = false; lastChSig = ''; } return; }
+    const ch = getChallenge(c.id);
+    if (!ch) return;
+    const ev = evalChallenge(s, ch);
+    // v2.8.1：定位放在签名判断之前——新手引导条出现/消失后下一帧自动重新贴到它下方，避免遮挡标题行
+    const tb = $('topbar');
+    let top = tb ? tb.getBoundingClientRect().bottom + 6 : 120;
+    const q = $('quest');
+    const qr = q ? q.getBoundingClientRect() : null;
+    if (qr && qr.height > 0) top = Math.max(top, qr.bottom + 6);
+    const gh = document.getElementById('grow-hint');
+    const gr = gh && gh.offsetParent !== null ? gh.getBoundingClientRect() : null;
+    if (gr && gr.height > 0 && gr.top < 260) top = Math.max(top, gr.bottom + 6);
+    const topPx = Math.round(top) + 'px';
+    if (chBar.style.top !== topPx) chBar.style.top = topPx;
+    const sig = `${c.id}:${c.done}:${c.failed}:${ev.daysLeft}:${ev.items.map((i) => i.label + i.ok).join(',')}`;
+    if (sig === lastChSig && chBar._shown) return;
+    lastChSig = sig;
+    chBar._shown = true;
+    chBar.classList.remove('hidden');
+    if (c.done) {
+      chBar.innerHTML = `<div class="cb-head"><span>🎯 ${ch.icon} ${ch.name}</span><em class="pol-on">已完成 ${starStr(c.stars || 1)}</em></div><div class="cb-note">挑战完成！奖励 ${fmtY(ch.reward)} 已入账（点左上能选择其他挑战）</div>`;
+      return;
+    }
+    if (c.failed) {
+      chBar.innerHTML = `<div class="cb-head"><span>🎯 ${ch.icon} ${ch.name}</span><em class="cb-fail">超时未完成</em></div><div class="cb-note">打开菜单 → 🎯 市长挑战可重新开始</div>`;
+      return;
+    }
+    chBar.innerHTML = `<div class="cb-head"><span>🎯 ${ch.icon} ${ch.name}</span><em class="cb-left">剩余 ${ev.daysLeft} 天</em><button class="cb-x" title="退出当前挑战">✕</button></div>` +
+      `<div class="cb-goals">${ev.items.map((i) => `<span class="cb-goal${i.ok ? ' ok' : ''}">${i.ok ? '✓' : '○'} ${i.label}</span>`).join('')}</div>`;
+    const xb = chBar.querySelector('.cb-x');
+    if (xb) xb.addEventListener('click', (e) => { e.stopPropagation(); if (onChallengeExit) onChallengeExit(); });
+  }
+
+  // ---------------- v2.8：快捷键帮助弹窗 ----------------
+  const keysEl = $('keys'), keysBody = $('keys-body');
+  const KEYS_ROWS = [
+    ['🖱 / 视角', '左键拖动旋转 · 右键拖动旋转 · 中键拖动平移 · 滚轮缩放 · WASD / 方向键移动镜头'],
+    ['R', '道路工具'], ['1 / 2 / 3 / 4', '住宅 / 商业 / 工业 / 办公区'], ['L', '地标'],
+    ['U', '公交线路'], ['G', '地形改造'], ['Y', '扩地'], ['B / X', '推土机'],
+    ['Shift + 拖动', '框选批量规划 / 拆除'], ['Ctrl + Z', '撤销上一步（顶部撤销按钮可长按连续撤销）'],
+    ['空格', '暂停 / 继续'], ['T', '时间快进 4 小时（看昼夜效果）'], ['M', '静音 / 恢复全部音效'],
+    ['Home', '镜头回到城市中心'], ['P', '进入 / 退出照片模式'], ['Enter', '照片模式下导出高清 PNG'],
+    ['?', '打开本快捷键帮助'], ['Tab', '隐藏 / 显示全部界面（纯净截图）'], ['Esc', '关闭弹窗 / 取消当前工具'],
+    ['触屏', '视角工具下单指拖动平移、双指捏合缩放旋转；长按工具按钮看用法提示'],
+  ];
+  function showKeys() {
+    if (!keysEl) return;
+    if (keysBody && !keysBody.innerHTML) {
+      keysBody.innerHTML = `<div class="keys-grid">` + KEYS_ROWS.map(([k, v]) => `<span class="key-cap">${k}</span><span class="key-desc">${v}</span>`).join('') + `</div><div class="rep-note">提示：主菜单 → ☰ 里可以切换 PC / 手机界面、画质、帧率上限、音量分轨和建筑风格。</div>`;
+    }
+    keysEl.classList.remove('hidden');
+  }
+  function hideKeys() { if (keysEl) keysEl.classList.add('hidden'); }
+  function isKeysOpen() { return !!keysEl && !keysEl.classList.contains('hidden'); }
+  $('btn-close-keys')?.addEventListener('click', (e) => { hideKeys(); e.currentTarget.blur(); });
+  if (keysEl) keysEl.addEventListener('pointerdown', (e) => { if (e.target === keysEl) hideKeys(); });
+  $('btn-keys')?.addEventListener('click', (e) => { hideMenu(); showKeys(); e.currentTarget.blur(); });
+
   const fpsSel = $('fpscap');
   if (fpsSel) fpsSel.addEventListener('change', () => { if (onFpsCap) onFpsCap(Number(fpsSel.value) || 0); fpsSel.blur(); });
 
-  function toast(msg, ms = 1600) {
+  // v2.8 消息中心：toast 文本存档（最多 80 条），分类 + 未读数
+  const msgLog = [];
+  let msgUnread = 0, msgFilter = 'all';
+  function msgKindOf(text) {
+    const t = String(text || '');
+    if (/⚠️|❌|失败|不足|超时|偏低|损失|没有|不能|无法/.test(t)) return 'warn';
+    if (/🏆|🎉|成就|里程碑|完成|达成|✅|已解锁/.test(t)) return 'ok';
+    if (/🔥|🌊|🏭|🚓|🗑️|🚽|🔊|🌬️|突发事件|暴雨|热浪|寒潮|地震|暴雪|失窃|着火了|疫情|流感/.test(t)) return 'event';
+    return 'info';
+  }
+  function toast(msg, ms = 1600, pos = null, silentLog = false) {
     const now = performance.now();
-    if (msg === lastToast && now - lastToastAt < 900) return;
-    lastToast = msg; lastToastAt = now;
-    toastEl.textContent = msg;
+    const text = String(msg);
+    if (!silentLog && !(text === lastToast && now - lastToastAt < 900)) {
+      const d = lastState ? getDate(lastState) : null;
+      msgLog.push({ text, kind: msgKindOf(text), day: lastState ? lastState.day : 0, time: Date.now(), stamp: d ? `${d.month}月${d.day}日` : '', pos: pos || null });
+      if (msgLog.length > 80) msgLog.shift();
+      msgUnread++;
+    }
+    if (text === lastToast && now - lastToastAt < 900) return;
+    lastToast = text; lastToastAt = now;
+    toastEl.textContent = text;
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+  }
+  // 消息中心弹窗
+  const msgEl = $('msgbox'), msgBody = $('msg-body');
+  const MSG_KIND_NAME = { all: '全部', event: '事件', warn: '警告', ok: '成就', info: '提示' };
+  function renderMsg() {
+    if (!msgBody) return;
+    const list = msgLog.filter((m) => msgFilter === 'all' || m.kind === msgFilter).slice().reverse();
+    let h = `<div class="msg-chips">`;
+    for (const k of ['all', 'event', 'warn', 'ok', 'info']) {
+      const n = k === 'all' ? msgLog.length : msgLog.filter((m) => m.kind === k).length;
+      h += `<button class="msg-chip${msgFilter === k ? ' active' : ''}" data-mf="${k}">${MSG_KIND_NAME[k]} ${n}</button>`;
+    }
+    h += `</div>`;
+    if (!list.length) h += `<div class="rep-note">暂时没有消息。游戏里的提示、事件、成就和警告都会记录到这里，可随时回看。</div>`;
+    else {
+      h += `<div class="msg-list">`;
+      list.forEach((m) => {
+        const ico = m.kind === 'warn' ? '⚠️' : m.kind === 'ok' ? '🏆' : m.kind === 'event' ? '📣' : '💬';
+        h += `<div class="msg-row k-${m.kind}${m.pos ? ' can-jump' : ''}" data-mi="${msgLog.indexOf(m)}"><span class="msg-ico">${ico}</span><span class="msg-txt">${m.text}</span><span class="msg-stamp">${m.stamp || ''}</span>${m.pos ? '<span class="msg-go">定位</span>' : ''}</div>`;
+      });
+      h += `</div>`;
+    }
+    msgBody.innerHTML = h;
+  }
+  function showMsg() {
+    if (!msgEl) return;
+    msgUnread = 0;
+    renderMsg();
+    msgEl.classList.remove('hidden');
+  }
+  function hideMsg() { if (msgEl) msgEl.classList.add('hidden'); }
+  function isMsgOpen() { return !!msgEl && !msgEl.classList.contains('hidden'); }
+  if (msgBody) {
+    msgBody.addEventListener('click', (e) => {
+      const ch = e.target.closest('[data-mf]');
+      if (ch) { msgFilter = ch.dataset.mf; renderMsg(); ch.blur(); return; }
+      const row = e.target.closest('[data-mi]');
+      if (!row) return;
+      const m = msgLog[Number(row.dataset.mi)];
+      if (!m) return;
+      if (m.pos && onMsgGoto) { onMsgGoto(m.pos); }
+      row.blur && row.blur();
+    });
+  }
+  $('btn-close-msg')?.addEventListener('click', (e) => { hideMsg(); e.currentTarget.blur(); });
+  if (msgEl) msgEl.addEventListener('pointerdown', (e) => { if (e.target === msgEl) hideMsg(); });
+  $('btn-msg')?.addEventListener('click', (e) => { hideMenu(); showMsg(); e.currentTarget.blur(); });
+  function updateMsgBadge() {
+    const b = $('btn-msg');
+    if (!b) return;
+    b.textContent = msgUnread > 0 ? `🔔 消息中心 (${msgUnread > 99 ? '99+' : msgUnread})` : '🔔 消息中心';
   }
 
   const fmt = (n) => Math.round(n).toLocaleString('zh-CN');
@@ -498,14 +695,16 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       if (b.incOffice) h += `<div class="rep-line pos"><span>办公税</span><span>${fmtY(b.incOffice)}</span></div>`;
       if (b.incExport) h += `<div class="rep-line pos"><span>产业出口（农业 / 林业 / 矿业 / 石油）</span><span>${fmtY(b.incExport)}</span></div>`;
       if (b.incTour) h += `<div class="rep-line pos"><span>地标 / 渡轮旅游${b.landmarks ? `（${b.landmarks} 座地标）` : ''}</span><span>${fmtY(b.incTour)}</span></div>`;
-      if (b.incMetro) h += `<div class="rep-line pos"><span>地铁票款</span><span>${fmtY(b.incMetro)}</span></div>`;
+      if (b.incMetro) h += `<div class="rep-line pos"><span>地铁票款${b.metroTransfers ? `（含 ${b.metroTransfers} 处换乘加成）` : ''}</span><span>${fmtY(b.incMetro)}</span></div>`;
+      if (b.incBus) h += `<div class="rep-line pos"><span>公交票款${b.busRiders ? `（客流 ${fmt(b.busRiders)} 人次）` : ''}</span><span>${fmtY(b.incBus)}</span></div>`;
       if (b.incFee) h += `<div class="rep-line pos"><span>拥堵费</span><span>${fmtY(b.incFee)}</span></div>`;
       h += `<div class="rep-line pos rep-total"><span>合计</span><span>${fmtY(b.income)}</span></div></div>`;
       h += `<div class="rep-box"><h4>支出</h4>`;
       h += `<div class="rep-line neg"><span>道路维护</span><span>${fmtY(b.expRoad)}</span></div>`;
-      h += `<div class="rep-line neg"><span>设施维护</span><span>${fmtY(b.expPlant)}</span></div>`;
+      h += `<div class="rep-line neg"><span>设施维护${b.budgetDelta ? `（含预算调整 ${b.budgetDelta > 0 ? '+' : ''}${fmtY(b.budgetDelta)}）` : ''}</span><span>${fmtY(b.expPlant)}</span></div>`;
       h += `<div class="rep-line neg"><span>建筑维护</span><span>${fmtY(b.expBuild)}</span></div>`;
       if (b.expPolicy) h += `<div class="rep-line neg"><span>政策补贴</span><span>${fmtY(b.expPolicy)}</span></div>`;
+      if (b.expBus) h += `<div class="rep-line neg"><span>公交加开班次运营费</span><span>${fmtY(b.expBus)}</span></div>`;
       if (b.expLoan) h += `<div class="rep-line neg"><span>贷款利息</span><span>${fmtY(b.expLoan)}</span></div>`;
       h += `<div class="rep-line neg rep-total"><span>合计</span><span>${fmtY(b.expense)}</span></div></div>`;
       h += `</div>`;
@@ -595,6 +794,56 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     if (xb) xb.addEventListener('click', (e) => { e.stopPropagation(); if (onInfoClose) onInfoClose(); hideBuildingInfo(); });
   }
   function hideBuildingInfo() { if (binfoEl) binfoEl.classList.add('hidden'); lastInfoSig = ''; document.body.classList.remove('binfo-open'); }
+
+  // ---------- v2.8：城市问题清单（缺电 / 缺水 / 未接污水 / 未接垃圾 / 重污染住宅） ----------
+  const issueEl = $('issues');
+  let lastIssueSig = '';
+  const ISSUE_DEFS = [
+    { key: 'power', label: '缺电', icon: '⚡', bad: (b) => !b.powered },
+    { key: 'water', label: '缺水', icon: '💧', bad: (b) => !b.watered },
+    { key: 'sewage', label: '未接污水', icon: '🚽', bad: (b) => !b.sewered },
+    { key: 'garbage', label: '未接垃圾清运', icon: '🗑️', bad: (b) => !b.garbage },
+    { key: 'poll', label: '重污染住宅', icon: '🏭', bad: (b, s) => b.type === 1 && s.poll && s.poll[b.z * N + b.x] > 55 },
+  ];
+  let lastIssueFirst = {};
+  function renderIssues(s) {
+    if (!issueEl) return;
+    if (!s.buildings || !s.buildings.length) {
+      if (lastIssueSig !== 'empty') { lastIssueSig = 'empty'; issueEl.innerHTML = ''; issueEl.style.display = 'none'; }
+      return;
+    }
+    const counts = [];
+    lastIssueFirst = {};
+    for (const d of ISSUE_DEFS) {
+      let n = 0, first = null;
+      for (const b of s.buildings) {
+        if (!d.bad(b, s)) continue;
+        n++;
+        if (!first) first = [b.x, b.z];
+      }
+      counts.push({ key: d.key, label: d.label, icon: d.icon, n });
+      if (first) lastIssueFirst[d.key] = first;
+    }
+    const sig = counts.map((c) => c.key + c.n).join('|');
+    if (sig === lastIssueSig) return;
+    lastIssueSig = sig;
+    const bad = counts.filter((c) => c.n > 0);
+    issueEl.style.display = '';
+    if (!bad.length) {
+      issueEl.innerHTML = `<div class="issue-ok">✅ 水电 / 污水 / 垃圾 / 居住环境全部正常</div>`;
+      return;
+    }
+    issueEl.innerHTML = `<div class="issue-title">🩺 城市问题（点击定位）</div><div class="issue-grid">` +
+      bad.map((c) => `<button class="issue-row" data-issue="${c.key}" title="点击跳到第一处问题建筑并查看详情"><span>${c.icon} ${c.label}</span><b>${c.n}</b></button>`).join('') + `</div>`;
+  }
+  if (issueEl) issueEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-issue]');
+    if (!b) return;
+    const k = b.dataset.issue;
+    const f = lastIssueFirst[k];
+    if (f && onIssue) onIssue(k, f[0], f[1]);
+    b.blur();
+  });
 
   // ---------- v2.7：需求面板「为什么」+ 里程碑目标行（签名不变不重写 DOM） ----------
   let lastWhySig = '', lastGoalSig = '';
@@ -729,6 +978,9 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     renderGrowHint(s);
     renderDemandWhy(s);
     renderGoal(s);
+    renderIssues(s);
+    renderChallengeBar(s);
+    updateMsgBadge();
 
     pauseBtn.textContent = s.paused ? '▶' : '⏸';
     pauseBtn.classList.toggle('active', s.paused);
@@ -736,5 +988,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo, showChallenge, hideChallenge, isChallengeOpen, renderChallenges, showMsg, hideMsg, isMsgOpen, showKeys, hideKeys, isKeysOpen, msgLog: () => msgLog, msgUnread: () => msgUnread };
 }

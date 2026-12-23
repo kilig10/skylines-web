@@ -2,7 +2,7 @@ import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_
 import { computeStats, computeCap, adjacentToRoad, hasRoad, hasGroundRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
-import { tickEvents, floodCheck, hasEvent } from './events.js';
+import { tickEvents, floodCheck, hasEvent, seasonOfDay } from './events.js';
 import { updateQuests } from './quests.js';
 import { updateAchievements } from './achievements.js';
 
@@ -105,6 +105,55 @@ function updateMetroRoutes(s) {
 }
 export { updateMetroRoutes };
 
+// v2.8 公交经营化：每条公交线统计沿线（站点曼哈顿 6 格内）住宅人口 → 月度客流 / 满载率 / 票款
+// 满载率 ≥ 0.95 判为拥挤（满意度扣分，提示加站）；票款 ¥2/人次（开了「公交补贴」政策打 7 折）
+export function computeBusEconomy(s) {
+  const routes = s.busRoutes || [];
+  const lines = [];
+  let totalInc = 0, crowded = 0, totalRiders = 0, opsCost = 0;
+  for (let r = 0; r < routes.length; r++) {
+    const stops = (routes[r] && routes[r].stops) || [];
+    if (stops.length < 2) { lines.push({ stops: stops.length, served: 0, riders: 0, cap: 0, crowd: 0, inc: 0, crowded: false, extra: 0 }); continue; }
+    const extra = Math.min(3, Math.max(0, (s.busExtra && s.busExtra[r]) | 0));
+    opsCost += extra * 220; // 每加开 1 档班次（+35% 运力）每月运营费 ¥220
+    let served = 0;
+    for (const b of s.buildings) {
+      if (b.type !== ZONE_R || !b.powered || !b.watered) continue;
+      for (let k = 0; k < stops.length; k++) {
+        if (Math.abs(stops[k][0] - b.x) + Math.abs(stops[k][1] - b.z) <= 6) {
+          served += computeCap(b.type, b.level, b.dens === undefined ? 1 : b.dens);
+          break;
+        }
+      }
+    }
+    const cap = Math.round(stops.length * 140 * (1 + 0.35 * extra));
+    const riders = Math.min(cap, Math.round(served * 0.5 + stops.length * 14));
+    const crowd = cap ? riders / cap : 0;
+    const fare = (s.policies && s.policies.busSub) ? 0.7 : 1;
+    const inc = Math.round(riders * 2 * fare);
+    const isCrowded = crowd >= 0.95;
+    if (isCrowded) crowded++;
+    totalInc += inc; totalRiders += riders;
+    lines.push({ stops: stops.length, served, riders, cap, crowd: +crowd.toFixed(2), inc, crowded: isCrowded, extra });
+  }
+  return { lines, totalInc, crowded, totalRiders, opsCost };
+}
+
+// v2.8 地铁换乘加成：两条不同地铁线共用同一座车站（端点相距 ≤ 4 格）→ 计 1 处换乘
+export function countMetroTransfers(routes) {
+  const mr = routes || [];
+  let n = 0;
+  for (let i = 0; i < mr.length; i++) {
+    for (let j = i + 1; j < mr.length; j++) {
+      const ends = [[mr[i].a, mr[j].a], [mr[i].a, mr[j].b], [mr[i].b, mr[j].a], [mr[i].b, mr[j].b]];
+      for (const [p, q] of ends) {
+        if (p && q && Math.hypot(p.x - q.x, p.z - q.z) <= 4) { n++; break; }
+      }
+    }
+  }
+  return n;
+}
+
 export function takeLoan(s, amt = 50000) {
   if (!s.loan) s.loan = { amount: 0 };
   if (s.loan.amount + amt > 200000) return '贷款总额不能超过 ¥200,000';
@@ -124,6 +173,16 @@ export function repayLoan(s) {
 function onDay(s) {
   // v1.8：先处理随机事件（过期 / 触发 / 全局倍率），再算城市统计，这样热浪的用电倍率当天就生效
   tickEvents(s);
+  // v2.8 四季与天气：季节（0 冬 1 春 2 夏 3 秋）影响用电 / 农业 / 满意度；降水日（与渲染层同一节奏：每 15 天 10.0~14.4 天下雨，冬天变雪）影响车速拥堵
+  {
+    const mn = Math.floor((s.day % 360) / 30) + 1;
+    s.season = seasonOfDay(s.day);
+    s._seasonPowerMul = (mn === 12 || mn === 1 || mn === 2) ? 1.25 : (mn === 6 || mn === 7 || mn === 8) ? 1.12 : 1;
+    const dd = ((s.day % 15) + 15) % 15;
+    const wet = dd >= 10.0 && dd < 14.4;
+    s.weather = wet ? (s.season === 0 ? 'snow' : 'rain') : 'clear';
+    s.weatherSlow = wet ? (s.season === 0 ? 1.18 : 1.12) : 1;
+  }
   updateWind(s);
   const st = computeStats(s);
   s.stats = st;
@@ -245,7 +304,10 @@ function onDay(s) {
     + Math.min(8, (st.landmarkCount || 0) * 1.5) // 地标提升城市自豪感
     + (pol.busSub ? 3 : 0) + (pol.ecoZone ? 2 : 0) - (pol.congFee ? 4 : 0) // v2.3 政策
     + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2)           // 渡轮航线
-    + Math.min(6, (s.metroRoutes ? s.metroRoutes.length : 0) * 1.5);       // v2.4 地铁线
+    + Math.min(6, (s.metroRoutes ? s.metroRoutes.length : 0) * 1.5)       // v2.4 地铁线
+    + Math.min(3, (s.metroTransfers || 0) * 1.5)                         // v2.8 地铁换乘加成
+    - Math.min(4, (s.busCrowded || 0) * 2)                               // v2.8 公交线路拥挤（满载率 ≥95% 扣分）
+    - (s.weather === 'rain' ? 0.8 : s.weather === 'snow' ? 1.6 : 0);     // v2.8 雨雪天出行不便
   // 垃圾 / 污水处理厂持续满载：居民不满（额外 −4 满意度各）
   if (st.garbageCap > 0 && st.garbageUsed >= st.garbageCap - 0.5) hap -= 4;
   if (st.sewageCap > 0 && st.sewageUsed >= st.sewageCap - 0.5) hap -= 4;
@@ -467,7 +529,10 @@ function settleMonth(s, st) {
       iCap += cap;
       iTaxCap += cap * sp.tax;
       // 产业分工（v2.4）：工业品出口——不同产业产出系数不同，随城市人口（外部市场）放大
-      exportVal += cap * 11 * sp.prod * (0.7 + Math.min(1.6, (s.pop || 0) / 2500));
+      // v2.8 四季：农业（id 1）冬季产出减半、夏秋丰收；其它产业不受季节影响
+      let prodF = sp.prod;
+      if (sp.id === 1) prodF *= (s.season === 0 ? 0.5 : s.season === 2 ? 1.15 : s.season === 3 ? 1.1 : 1.0);
+      exportVal += cap * 11 * prodF * (0.7 + Math.min(1.6, (s.pop || 0) / 2500));
     }
   }
   // 实际填满的岗位按各类岗位容量比例分摊到 s.jobsFilled
@@ -486,38 +551,53 @@ function settleMonth(s, st) {
   // v2.3：渡轮旅游收入（每条活跃航线） + 拥堵费
   updateFerryRoutes(s);
   tour += ((s.ferryRoutes && s.ferryRoutes.length) || 0) * 260 * (0.6 + Math.min(2.4, s.pop / 3000));
-  // v2.4：地铁月票收入（每条线）
+  // v2.4：地铁月票收入（每条线） + v2.8 换乘加成（每处共用车站 +¥320 × 客流系数）
   updateMetroRoutes(s);
-  const metroInc = ((s.metroRoutes && s.metroRoutes.length) || 0) * 620 * (0.6 + Math.min(2, s.pop / 2500));
+  const transfers = countMetroTransfers(s.metroRoutes);
+  s.metroTransfers = transfers;
+  const metroBase = ((s.metroRoutes && s.metroRoutes.length) || 0) * 620 * (0.6 + Math.min(2, s.pop / 2500));
+  const metroInc = metroBase + transfers * 320 * (0.6 + Math.min(2, s.pop / 2500));
+  // v2.8 公交经营化：沿线客流票款
+  const busEco = computeBusEconomy(s);
+  s.busStats = busEco.lines;
+  s.busCrowded = busEco.crowded;
+  const busInc = busEco.totalInc;
+  const busOps = busEco.opsCost || 0;
   exportVal *= (s._eventIncomeMul || 1);
   tour *= (s._eventIncomeMul || 1);
   const pol = s.policies || {};
   const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
-  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee;
+  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
     const t = s.roads[i];
     if (t && ROAD_INFO[t]) roadUp += ROAD_INFO[t].upkeep;
   }
-  let plantUp = 0;
+  let plantUp = 0, plantUpBase = 0;
   for (const p of (s.plants || [])) {
     const def = PLANT_SPECS[p.spec];
-    if (def) plantUp += def.upkeep;
+    if (!def) continue;
+    plantUpBase += def.upkeep;
+    // v2.8 预算拨款：医疗 / 教育 / 消防 / 治安 / 公园的维护费按 50%~150% 拨付
+    const adj = s.budgetAdj && s.budgetAdj[def.kind] !== undefined ? clamp(Number(s.budgetAdj[def.kind]) || 100, 50, 150) : 100;
+    plantUp += def.upkeep * adj / 100;
   }
+  const budgetDelta = plantUp - plantUpBase;
   const buildUp = s.buildings.length * ECO.buildingUpkeep;
   // v2.3：政策月度成本 + 贷款月息（1.5%）
   const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0);
   const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
-  const expense = roadUp + buildUp + plantUp + policyUp + interest;
+  const expense = roadUp + buildUp + plantUp + policyUp + interest + busOps;
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;
   s.budget = {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
-    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc),
+    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc), incBus: Math.round(busInc),
+    metroTransfers: transfers, busRiders: busEco.totalRiders, budgetDelta: Math.round(budgetDelta),
     landmarks: st.landmarkCount || 0,
-    incFee: congFee, expPolicy: policyUp, expLoan: interest, loan: (s.loan && s.loan.amount) || 0,
+    incFee: congFee, expPolicy: policyUp, expLoan: interest, expBus: Math.round(busOps), loan: (s.loan && s.loan.amount) || 0,
     expRoad: Math.round(roadUp), expPlant: Math.round(plantUp), expBuild: Math.round(buildUp),
     income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
     landMul: +landMul.toFixed(3),

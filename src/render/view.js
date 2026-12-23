@@ -1134,6 +1134,21 @@ export function createView(container) {
     return mergeGeometries(parts, false);
   })();
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 });
+  // v2.8：树随风轻摆——顶点着色器按实例位置给树冠加一点位移动画（uTime 由 updateEnv 每帧更新，风天摆幅更大）
+  const treeSwayT = { value: 0 };
+  treeMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = treeSwayT;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  float swPh = uTime * 1.35 + instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.29;
+  float swY = max(0.0, position.y - 1.2);
+  transformed.x += sin(swPh) * swY * 0.045;
+  transformed.z += cos(swPh * 0.83 + 1.1) * swY * 0.032;
+#endif`);
+  };
+  treeMat.customProgramCacheKey = () => 'tree-sway-v28';
   const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, MAXTREES);
   const pineMesh = new THREE.InstancedMesh(pineGeo, treeMat, MAXTREES);
   let treeLowOn = false;
@@ -1614,6 +1629,44 @@ export function createView(container) {
   const dvMesh = new THREE.Mesh(new THREE.PlaneGeometry(WORLD, WORLD).rotateX(-Math.PI / 2), dvMat);
   dvMesh.position.y = 0.72; dvMesh.visible = false; dvMesh.renderOrder = 3; dvMesh.frustumCulled = false;
   scene.add(dvMesh);
+  // v2.8：云影——一大片缓慢随风飘移的半透明噪声云，白天在平坦地面投下柔和的明暗块（建筑 / 山体会自然遮挡它）
+  const cloudTex = (() => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    const cx2 = cv.getContext('2d');
+    let sd = 987654321;
+    const rr = () => { sd = (sd * 1664525 + 1013904223) >>> 0; return sd / 4294967296; };
+    for (let i = 0; i < 26; i++) {
+      const x = rr() * 256, y = rr() * 256, r = 26 + rr() * 46;
+      for (const [ox, oy] of [[0, 0], [256, 0], [-256, 0], [0, 256], [0, -256]]) {
+        const g = cx2.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+        g.addColorStop(0, 'rgba(255,255,255,0.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+        cx2.fillStyle = g; cx2.beginPath(); cx2.arc(x + ox, y + oy, r, 0, Math.PI * 2); cx2.fill();
+      }
+    }
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2.2, 2.2);
+    return t;
+  })();
+  const cloudMat = new THREE.MeshBasicMaterial({ map: cloudTex, color: 0x0a1220, transparent: true, opacity: 0, depthWrite: false, fog: false });
+  const cloudMesh = new THREE.Mesh(new THREE.PlaneGeometry(WORLD * 1.5, WORLD * 1.5).rotateX(-Math.PI / 2), cloudMat);
+  cloudMesh.position.y = 1.05; cloudMesh.renderOrder = 2; cloudMesh.frustumCulled = false; cloudMesh.visible = false;
+  scene.add(cloudMesh);
+  // v2.8：建筑外观主题——只调材质色调与反光强弱（几何体沿用现有变体，共 3 套配色）
+  const THEME_TINTS = {
+    modern: { wall: 0xffffff, roof: 0xffffff, trim: 0xffffff, pad: 0xc4c0b5, env: 1.08 },
+    europe: { wall: 0xffe2bd, roof: 0xffa678, trim: 0xf2e2c6, pad: 0xcbb99e, env: 0.82 },
+    industrial: { wall: 0xe3cdbd, roof: 0x9c8f84, trim: 0xc7beb0, pad: 0x9d968a, env: 0.66 },
+  };
+  let themeName = 'modern';
+  function setTheme(name) {
+    themeName = THEME_TINTS[name] ? name : 'modern';
+    const T = THEME_TINTS[themeName];
+    for (const m of wallMats) m.color.setHex(T.wall);
+    roofMat.color.setHex(T.roof);
+    trimMat.color.setHex(T.trim);
+    if (padMesh.material && padMesh.material.color) padMesh.material.color.setHex(T.pad);
+    return themeName;
+  }
   let dataViewMode = 'none';
   let dvAcc = 0;
   // 管网 / 设施图层打开时，把建筑变成"半透明幽灵"，露出地面上的彩色管线与建筑供电/供水状态色块（CS2 风格示意图）
@@ -1629,6 +1682,73 @@ export function createView(container) {
     dvMesh.visible = dataViewMode !== 'none';
     dvAcc = 1;
     setGhostBuildings(dataViewMode === 'power' || dataViewMode === 'water' || dataViewMode === 'sewage');
+    if (cloudMesh) cloudMesh.visible = false;
+  }
+  // v2.8：数据图层悬停读数——返回当前图层在某格的精确数值 / 状态
+  function dvReadout(x, z, s) {
+    if (dataViewMode === 'none' || !s || !inBounds(x, z)) return null;
+    const i = z * N + x;
+    const m = dataViewMode;
+    const pct = (v) => Math.round(v) + '%';
+    const nearNet = () => {
+      const arr = s._net && s._net[m];
+      if (!arr) return false;
+      if (arr[i]) return true;
+      if (x > 0 && arr[i - 1]) return true;
+      if (x < N - 1 && arr[i + 1]) return true;
+      if (z > 0 && arr[i - N]) return true;
+      if (z < N - 1 && arr[i + N]) return true;
+      return false;
+    };
+    const bi = s.bGrid ? s.bGrid[i] : -1;
+    const b = bi >= 0 ? s.buildings[bi] : null;
+    if (m === 'traffic') {
+      const road = s.roads[i] || 0;
+      const load = (s.traffic && s.traffic[i]) || 0;
+      if (!road) return { label: '🚗 交通', color: '#8a94a3', val: '这里没有道路' };
+      const jam = jamOfLoad(load, rushFactor(s));
+      const col = jam < 0.22 ? '#28d23c' : jam < 0.45 ? '#ffc828' : '#e63c28';
+      const nm = ROAD_INFO[road] ? ROAD_INFO[road].name : '道路';
+      return { label: '🚗 交通 · ' + nm, color: col, val: `流量 ${pct(load * 100)} · 高峰拥堵 ${pct(jam * 100)}` };
+    }
+    if (m === 'poll') { const v = (s.poll && s.poll[i]) || 0; return { label: '🏭 污染', color: v < 20 ? '#32af37' : v < 55 ? '#ff8a37' : '#b42828', val: `${v} / 100（${v < 20 ? '清洁' : v < 55 ? '轻度污染' : '重污染'}）` }; }
+    if (m === 'noise') { const v = (s.noise && s.noise[i]) || 0; return { label: '🔇 噪音', color: v < 35 ? '#375fe1' : v < 60 ? '#b064c8' : '#e84b3c', val: `${v} / 100（${v < 35 ? '安静' : v < 60 ? '一般' : '嘈杂'}）` }; }
+    if (m === 'land') { const v = (s.land && s.land[i]) || 0; return { label: '🌱 地价', color: v < 40 ? '#e1463e' : v < 65 ? '#ffd23c' : '#3cdc50', val: `${v} / 100（${v < 40 ? '偏低' : v < 65 ? '中等' : '偏高'}）` }; }
+    const COV_LABEL = { fire: '🚒 消防覆盖', health: '🏥 医疗覆盖', edu: '🏫 教育覆盖', police: '🚓 治安覆盖', park: '🌳 公园覆盖', bus: '🚌 公交覆盖', garbage: '🗑️ 垃圾清运' };
+    if (COV_LABEL[m]) {
+      const ok = nearNet();
+      return { label: COV_LABEL[m], color: ok ? '#3cd26a' : '#eb5a5a', val: ok ? '在覆盖范围内' : '未覆盖（建对应设施 / 调高预算拨款）' };
+    }
+    if (m === 'power' || m === 'water' || m === 'sewage') {
+      const NAME = { power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水管网' };
+      const ok = nearNet();
+      let extra = '';
+      if (b) extra = ` · 建筑：${{ power: b.powered, water: b.watered, sewage: b.sewered }[m] ? '已接入' : '未接入'}`;
+      return { label: NAME[m], color: ok ? '#40c868' : '#ee3434', val: (ok ? '已接入管网' : '未接入管网') + extra };
+    }
+    if (m === 'grow') {
+      const code = s.zones[i];
+      if (b) return { label: '🏗 可生长', color: '#5ecbff', val: '已建成建筑（点建筑可看详情）' };
+      if (!code) return { label: '🏗 可生长', color: '#8a94a3', val: '未规划' };
+      let roadN = false, hp = false, hw = false;
+      for (const [dx, dz] of DIRS4) {
+        const nx = x + dx, nz = z + dz;
+        if (!inBounds(nx, nz)) continue;
+        const t = s.roads[nz * N + nx];
+        if (!isGroundType(t)) continue;
+        roadN = true;
+        const ni = nz * N + nx;
+        if (s._net && s._net.power[ni]) hp = true;
+        if (s._net && s._net.water[ni]) hw = true;
+      }
+      if (!roadN) return { label: '🏗 可生长', color: '#969eaa', val: '不临路：旁边修一条地面道路' };
+      if (!hp && !hw) return { label: '🏗 可生长', color: '#b969ff', val: '缺电 + 缺水' };
+      if (!hp) return { label: '🏗 可生长', color: '#ffa528', val: '缺电：建电厂并连到这条路' };
+      if (!hw) return { label: '🏗 可生长', color: '#3ca0ff', val: '缺水：建水站并连到这条路' };
+      if (codeType(code) === 1 && s.poll && s.poll[i] > 55) return { label: '🏗 可生长', color: '#e13c3c', val: '重污染地块不长住宅' };
+      return { label: '🏗 可生长', color: '#3cd76e', val: '水电已通，等待长楼' };
+    }
+    return null;
   }
   function updateDataView(s, dt) {
     if (dataViewMode === 'none') return;
@@ -4290,13 +4410,26 @@ export function createView(container) {
       leafGeo.attributes.position.needsUpdate = true;
     }
 
+    // v2.8：树随风轻轻摆动（uTime 推进相位）+ 云影缓慢随风飘移
+    const swT = performance.now() / 1000;
+    treeSwayT.value = swT;
+    {
+      const wxs = (s.wind && s.wind.x) || 0.6, wzs = (s.wind && s.wind.z) || 0.3;
+      cloudMat.opacity = (0.085 + 0.05 * rainF) * day * (1 - 0.35 * winterF);
+      cloudMesh.visible = dataViewMode === 'none' && cloudMat.opacity > 0.004;
+      if (dt) {
+        cloudTex.offset.x = (cloudTex.offset.x + wxs * dt * 0.0028) % 1;
+        cloudTex.offset.y = (cloudTex.offset.y + wzs * dt * 0.0028) % 1;
+      }
+    }
+
     // 夜景：亮灯窗户 + 路灯 + 泛光（v1.8：窗灯随机亮灭 + 玻璃反射随昼夜 / 天气 / 季节变化）
     const glassEnv = (0.55 + 0.55 * day) * (1 + 0.6 * rainF) * (1 + 0.12 * (1 - day)) * (1 - 0.1 * winterF);
     const lightT = performance.now() / 1000;
     for (const m of wallMats) {
       // v2.7：窗灯亮度乘上「入住率系数」litFCur（空城 / 空楼暗淡，住满后灯火通明）
       m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF) * litFCur;
-      m.envMapIntensity = glassEnv;
+      m.envMapIntensity = glassEnv * (THEME_TINTS[themeName] || THEME_TINTS.modern).env;
       if (m.userData.uLightT) m.userData.uLightT.value = lightT;
     }
     // 黄昏 / 黎明暖色调：给整幅画面叠一层金橙色，夜里退回中性偏冷
@@ -4661,6 +4794,7 @@ export function createView(container) {
     renderer, scene, camera, controls, sun, ground, aoPass, ssrPass, bloom, gradePass, sharpPass, lampLights, carLights,
     syncRoads, syncZones, syncBuildings, syncUtilities, syncTrees, updateCars, updatePeds, resetCars,
     updateEnv, setHover, pickCell, pickCellStack, resize, setDataView, applyPerf, autoStep, autoRes, capturePhoto, warmup,
+    setTheme, dvReadout, cloudMat, get theme() { return themeName; }, get clouds() { return { visible: cloudMesh.visible, opacity: +cloudMat.opacity.toFixed(3), ox: +cloudTex.offset.x.toFixed(3), oy: +cloudTex.offset.y.toFixed(3) }; },
     syncBusRoutes, setBusDraft,
     refreshTerrain, syncFerries, syncMetro, updateMetro, setOneWayHighlight, syncUnlock, thumbnail,
     get perf() { return perfLevel; },

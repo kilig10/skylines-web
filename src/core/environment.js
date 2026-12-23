@@ -175,7 +175,9 @@ export function updateEnvironment(s, stIn) {
     const p = plants[k];
     const def = PLANT_SPECS[p.spec];
     if (!def || def.kind !== 'park') continue;
-    const rad = def.radius;
+    // v2.8：公园预算拨款同样影响地价加成半径
+    let rad = def.radius;
+    if (s.budgetAdj && s.budgetAdj.park !== undefined) rad = Math.max(1, Math.round(rad * (0.6 + 0.4 * Math.max(50, Math.min(150, s.budgetAdj.park || 100)) / 100)));
     const strength = p.spec === 'park2' ? 20 : 12;
     for (let dz = -rad; dz <= rad; dz++) {
       const z = p.z + dz;

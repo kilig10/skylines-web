@@ -51,6 +51,9 @@ export function serialize(s) {
     unlocked: Array.from(s.unlocked || [], (v, i) => (v ? i : -1)).filter((i) => i >= 0), // 已解锁区块编号
     loan: { amount: (s.loan && s.loan.amount) || 0 },
     policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(s.policies || {}) },
+    // ---- v2.8 ----
+    budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100, ...(s.budgetAdj || {}) },
+    challenge: s.challenge ? { ...s.challenge } : null,
     // ---- v2.4 ----
     indSpec: { ...(s.indSpec || {}) },   // 工业区产业细分 { 格号: id }
     ach: s.ach || [],                    // 已解锁成就
@@ -74,6 +77,7 @@ export function serialize(s) {
     quests: s.quests || [],
     questHidden: !!s.questHidden,
     busRoutes: (s.busRoutes || []).map((r) => ({ stops: r.stops.map((p) => [p[0], p[1]]) })),
+    busExtra: { ...(s.busExtra || {}) },   // v2.8：各条公交线加开班次档位
     activeEvents: (s.activeEvents || []).map((e) => ({ ...e })),
     eventCooldown: s.eventCooldown || 0,
   };
@@ -182,6 +186,18 @@ export function applyData(s, data) {
   s.loan = { amount: clamp(Number((data.loan && data.loan.amount) || 0), 0, 200000) };
   s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
   s.ach = Array.isArray(data.ach) ? data.ach.slice() : [];
+  // v2.8：预算拨款 / 市长挑战（旧存档给默认值）；四季与天气缓存清零，下一帧重算
+  s.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 };
+  if (data.budgetAdj && typeof data.budgetAdj === 'object') {
+    for (const k of Object.keys(s.budgetAdj)) {
+      const v = Number(data.budgetAdj[k]);
+      if (Number.isFinite(v)) s.budgetAdj[k] = clamp(Math.round(v / 5) * 5, 50, 150);
+    }
+  }
+  s.challenge = (data.challenge && typeof data.challenge.id === 'string' && Number.isFinite(data.challenge.deadline))
+    ? { id: data.challenge.id, startDay: Number(data.challenge.startDay) || 0, deadline: Number(data.challenge.deadline) || 120, done: !!data.challenge.done, failed: !!data.challenge.failed, stars: Number(data.challenge.stars) || 0 }
+    : null;
+  s._seasonPowerMul = 1; s.weatherSlow = 1; s.weather = 'clear'; s.busStats = null; s.busCrowded = 0; s.metroTransfers = 0;
   s.terraCount = Number(data.terraCount) || 0;
   s.reliefFor = -1;
   s.floodLvl = 0;
@@ -232,6 +248,7 @@ export function applyData(s, data) {
   s.questHidden = !!data.questHidden;
   s.busRoutes = normRoutes(data.busRoutes, s.roads, off).filter((r) => r.stops.every(([x, z]) => !isBankCell(x, z)));
   s.busRoutes.forEach((r, i) => { r.color = BUS_ROUTE_COLORS[i % BUS_ROUTE_COLORS.length]; });
+  s.busExtra = (data.busExtra && typeof data.busExtra === 'object') ? { ...data.busExtra } : {};
   s.activeEvents = Array.isArray(data.activeEvents) ? data.activeEvents.filter((e) => e && typeof e.type === 'string' && Number.isFinite(e.until)) : [];
   s.eventCooldown = Number(data.eventCooldown) || 0;
   s.powerMul = 1; s.trafficMul = 1; s.eventHap = 0;

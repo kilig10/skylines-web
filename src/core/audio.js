@@ -7,10 +7,10 @@
 //      不会像旧版虫鸣那样把调制信号直接叠加到增益上形成持续满幅正弦；
 //   3. UI / 建造音效改为柔和的钟 / 马林巴音色（基音 + 衰减更快的泛音）+ 混响尾音，取代原来干硬的三角波嘟声。
 export function createAudio(opts = {}) {
-  let ctx = null, master = null, comp = null, sfxBus = null, ambBus = null, uiBus = null, reverb = null;
+  let ctx = null, master = null, comp = null, sfxBus = null, ambBus = null, uiBus = null, musicBus = null, reverb = null;
   let muted = false;
-  // v2.7：三条分轨音量（0~1），对应菜单里的「音效 / 环境音 / 界面音」滑杆
-  const vol = { sfx: 1, amb: 1, ui: 1 };
+  // v2.7：分轨音量（0~1），对应菜单里的「音效 / 环境音 / 界面音」滑杆；v2.8 新增「音乐」轨
+  const vol = { sfx: 1, amb: 1, ui: 1, music: 1 };
   let nodes = null;
   let timer = null;
   // 当前环境参数（由 setAmbience 更新，调度器读取）
@@ -108,6 +108,9 @@ export function createAudio(opts = {}) {
     if (reverb) { const s = mkBus(0.28); sfxBus.connect(s); s.connect(reverb); }
     // v2.7：界面音总线（按钮点击等轻量反馈，单独一条轨，可独立调节 / 关掉）
     uiBus = mkBus(1); uiBus.connect(master);
+    // v2.8：背景音乐总线（程序化 lo-fi 钢琴 / pad 循环，独立音量滑杆，多送一点混响让它更「远」更柔）
+    musicBus = mkBus(1); musicBus.connect(master);
+    if (reverb) { const s = mkBus(0.42); musicBus.connect(s); s.connect(reverb); }
 
     const brown = makeBrown(ac, 4);
     whiteBuf = makeWhite(ac, 2);
@@ -189,6 +192,7 @@ export function createAudio(opts = {}) {
     if (muted) {
       nextBird = now + 1.6; nextDrop = now + 0.6;
       nextCrick[0] = now + 0.8; nextCrick[1] = now + 1.4;
+      nextMusic = now + 1.2;
       return;
     }
     const { dayF, nightF, rainF } = amb;
@@ -226,6 +230,101 @@ export function createAudio(opts = {}) {
         nextDrop += rnd(0.05, 0.18) / Math.max(0.35, rainF);
       }
     } else nextDrop = now + 0.5;
+    // v2.8：背景音乐——按小节提前 1.5 秒排程，避免 setTimeout 抖动造成断拍
+    if (nextMusic < now - 0.8) nextMusic = now + 0.5;
+    while (nextMusic < now + 1.5) {
+      scheduleMusicBar(nextMusic, musicBar++);
+      nextMusic += MUSIC_BAR;
+    }
+  }
+
+  // ---------------- v2.8：程序化背景音乐（lo-fi 钢琴 / pad 循环） ----------------
+  let nextMusic = 0, musicBar = 0;
+  const MUSIC_BAR = 3.2; // 每小节 3.2 秒，8 小节一循环（约 25.6 秒）
+  const MIDI = (n) => 440 * Math.pow(2, (n - 69) / 12);
+  // Cmaj7 → Am7 → Fmaj7 → G6 → Am7 → Fmaj7 → C → G：温和不抢戏的「城市建造」配乐
+  const PROG = [
+    { bass: 36, pad: [60, 64, 67, 71], top: [72, 76, 79] },
+    { bass: 33, pad: [57, 60, 64, 67], top: [69, 72, 76] },
+    { bass: 29, pad: [53, 57, 60, 64], top: [65, 69, 72] },
+    { bass: 31, pad: [55, 59, 62, 64], top: [67, 71, 74] },
+    { bass: 33, pad: [57, 60, 64, 67], top: [69, 72, 76] },
+    { bass: 29, pad: [53, 57, 60, 64], top: [65, 69, 72] },
+    { bass: 36, pad: [60, 64, 67, 72], top: [72, 76, 79] },
+    { bass: 31, pad: [55, 59, 62, 67], top: [67, 71, 74] },
+  ];
+  function musicPad(freq, t, dur, gain, pan) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      let out = musicBus;
+      if (ac.createStereoPanner && pan) { const p = ac.createStereoPanner(); p.pan.value = pan; p.connect(musicBus); out = p; }
+      const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 0.4;
+      f.frequency.setValueAtTime(480, t); f.frequency.linearRampToValueAtTime(860, t + dur * 0.5);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 1.05);
+      g.gain.setValueAtTime(gain, t + Math.max(1.1, dur - 1.2));
+      g.gain.linearRampToValueAtTime(0.0001, t + dur);
+      for (const [det, amp] of [[0, 1], [7, 0.7]]) {
+        const o = ac.createOscillator(); o.type = 'triangle';
+        o.frequency.setValueAtTime(freq, t); o.detune.value = det;
+        const og = ac.createGain(); og.gain.value = amp;
+        o.connect(og); og.connect(f);
+        o.start(t); o.stop(t + dur + 0.05);
+      }
+      f.connect(g); g.connect(out);
+    } catch (_) {}
+  }
+  function musicBass(freq, t, dur, gain) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(freq, t);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.16);
+      g.gain.setValueAtTime(gain, t + Math.max(0.3, dur - 0.6));
+      g.gain.linearRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(musicBus);
+      o.start(t); o.stop(t + dur + 0.05);
+    } catch (_) {}
+  }
+  function musicBell(freq, t, dur, gain, pan) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      let out = musicBus;
+      if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = pan || 0; p.connect(musicBus); out = p; }
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(out);
+      o.start(t); o.stop(t + dur + 0.03);
+      const o2 = ac.createOscillator(), g2 = ac.createGain();
+      o2.type = 'sine'; o2.frequency.setValueAtTime(freq * 2, t);
+      g2.gain.setValueAtTime(0.0001, t);
+      g2.gain.linearRampToValueAtTime(gain * 0.25, t + 0.02);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.6);
+      o2.connect(g2); g2.connect(out);
+      o2.start(t); o2.stop(t + dur + 0.03);
+    } catch (_) {}
+  }
+  function scheduleMusicBar(t0, idx) {
+    const ch = PROG[idx % PROG.length];
+    const night = amb.nightF > 0.5;
+    ch.pad.forEach((n, i) => {
+      const pan = (i % 2 ? 1 : -1) * (0.18 + 0.08 * i);
+      musicPad(MIDI(n), t0 + i * 0.06, MUSIC_BAR * 1.12, 0.03 * (night ? 0.85 : 1), pan);
+    });
+    musicBass(MIDI(ch.bass + 12), t0 + 0.04, MUSIC_BAR * 0.92, 0.06);
+    if (Math.random() < (night ? 0.4 : 0.68)) {
+      const n = ch.top[Math.floor(Math.random() * ch.top.length)];
+      musicBell(MIDI(n), t0 + 0.6 + Math.random() * 0.5, 1.5, 0.022, (Math.random() * 2 - 1) * 0.35);
+      if (!night && Math.random() < 0.42) musicBell(MIDI(ch.top[Math.floor(Math.random() * ch.top.length)] + 12), t0 + 1.7 + Math.random() * 0.4, 1.3, 0.014, (Math.random() * 2 - 1) * 0.4);
+    }
   }
 
   // 单声鸟鸣音符：正弦滑音 + 平滑包络，按声像送到环境总线
@@ -343,12 +442,13 @@ export function createAudio(opts = {}) {
       try { master.gain.setTargetAtTime(v, ctx.currentTime, 0.06); } catch (_) { master.gain.value = v; }
     }
   }
-  // v2.7：分轨音量。v 缺省表示「只应用当前 vol」；传 { sfx, amb, ui } 的子集则先更新
+  // v2.7：分轨音量。v 缺省表示「只应用当前 vol」；传 { sfx, amb, ui, music } 的子集则先更新
   function setVolumes(v) {
     if (v) {
       if (v.sfx !== undefined) vol.sfx = clamp01(Number(v.sfx));
       if (v.amb !== undefined) vol.amb = clamp01(Number(v.amb));
       if (v.ui !== undefined) vol.ui = clamp01(Number(v.ui));
+      if (v.music !== undefined) vol.music = clamp01(Number(v.music));
     }
     if (!ctx) return;
     const t = ctx.currentTime || 0;
@@ -356,8 +456,9 @@ export function createAudio(opts = {}) {
     if (sfxBus) set(sfxBus.gain, 0.9 * vol.sfx);
     if (uiBus) set(uiBus.gain, vol.ui);
     if (ambBus) { try { ambBus.gain.setTargetAtTime(vol.amb, t, 0.25); } catch (_) { ambBus.gain.value = vol.amb; } }
+    if (musicBus) set(musicBus.gain, vol.music * (0.8 + 0.2 * amb.dayF));
   }
-  function getVolumes() { return { sfx: vol.sfx, amb: vol.amb, ui: vol.ui }; }
+  function getVolumes() { return { sfx: vol.sfx, amb: vol.amb, ui: vol.ui, music: vol.music }; }
   // 每秒调用一次，平滑更新各层音量；a = { dayF, nightF, rainF, traffic }
   function setAmbience(a) {
     if (!ctx || !nodes) return;
@@ -380,6 +481,8 @@ export function createAudio(opts = {}) {
     ramp(nodes.rain.g.gain, 0.048 * rainF);
     ramp(nodes.rain.f.frequency, 980 + 420 * rainF);
     ramp(nodes.rainLow.g.gain, 0.032 * rainF);
+    // v2.8：背景音乐夜间略微收一点（0.8~1.0），白天更清亮
+    if (musicBus) ramp(musicBus.gain, vol.music * (0.8 + 0.2 * dayF));
     if (!muted) lastCk = clamp01(nightF * (1 - 0.85 * rainF) * (1 - 0.85 * dayF));
   }
 
@@ -491,6 +594,7 @@ export function createAudio(opts = {}) {
         traffic: nodes.traffic.g.gain.value, wind: nodes.wind.g.gain.value,
         rain: nodes.rain.g.gain.value, crick: lastCk * 0.011, master: master ? master.gain.value : 0,
         ambBus: ambBus ? ambBus.gain.value : 0, reverb: !!reverb,
+        musicBus: musicBus ? musicBus.gain.value : 0, uiBus: uiBus ? uiBus.gain.value : 0,
       };
     },
   };

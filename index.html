@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.7）</title>
+  <title>天际线 Web · 城市建造原型（v2.8）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -62,6 +62,9 @@
   <!-- 建设提醒条（v2.6）：已规划但没长出建筑的格子卡在哪（缺电 / 缺水 / 不临路 / 重污染），一键切换对应工具 -->
   <div id="grow-hint" class="panel hidden"></div>
 
+  <!-- 市长挑战进度条（v2.8）：挑战进行中显示在左上，限时目标 / 进度 / 退出 -->
+  <div id="challenge-bar" class="panel hidden"></div>
+
   <!-- 右上：时间控制 + 快捷操作 + 主菜单 -->
   <div id="right-top">
     <div id="time-ctl" class="panel row">
@@ -92,12 +95,15 @@
     </div>
     <button id="btn-slots" class="menu-wide" title="5 个手动存档槽位，可同时保存多座城市、互相切换">🗂 存档槽（5 座城市）</button>
     <button id="btn-policy" class="menu-wide" title="银行贷款与政策法令：贷款利率月息 1.5%；政策会影响满意度、需求与污染">🏛 政策与贷款</button>
-    <div class="menu-sec">城市工具（v2.4）</div>
+    <button id="btn-challenge" class="menu-wide" title="市长挑战关卡（v2.8）：固定种子地图 + 限时目标 + 星级评价">🎯 市长挑战（v2.8）</button>
+    <div class="menu-sec">城市工具（v2.4 / v2.8）</div>
     <div class="menu-grid">
       <button id="btn-jam" title="镜头跳到当前最拥堵的道路格，并打开交通图层">🚦 最堵路口</button>
       <button id="btn-oneway" title="高亮显示所有单行道的行车方向箭头">➡️ 单行箭头</button>
       <button id="btn-ach" title="查看全部成就与解锁进度">🏆 成就</button>
       <button id="btn-share" title="把当前城市压缩成一段分享码，粘贴给朋友即可导入">🔗 分享码</button>
+      <button id="btn-msg" title="消息中心：回看最近的提示 / 事件 / 成就消息（v2.8）">🔔 消息中心</button>
+      <button id="btn-keys" title="查看全部键盘快捷键与鼠标 / 触屏操作（快捷键 ?）">⌨ 快捷键</button>
     </div>
     <button id="btn-share-in" class="menu-wide" title="粘贴朋友发来的城市分享码，导入这座城">📋 粘贴分享码导入</button>
     <button id="btn-new" class="menu-wide" title="重新开始一个新城市（不清除已有的存档槽）">🔄 新游戏</button>
@@ -120,10 +126,17 @@
       <option value="90">帧率上限：90 FPS</option>
       <option value="120">帧率上限：120 FPS</option>
     </select>
-    <div class="menu-sec">音量（v2.7：音效 / 环境音 / 界面音 分开调节）</div>
+    <div class="menu-sec">音量（v2.7 / v2.8：音效 / 环境音 / 界面音 / 音乐 分开调节）</div>
     <div class="vol-row"><span>🔨 音效</span><input type="range" id="vol-sfx" min="0" max="100" value="100" /><em id="vol-sfx-v">100</em></div>
     <div class="vol-row"><span>🌳 环境音</span><input type="range" id="vol-amb" min="0" max="100" value="100" /><em id="vol-amb-v">100</em></div>
     <div class="vol-row"><span>🖱 界面音</span><input type="range" id="vol-ui" min="0" max="100" value="100" /><em id="vol-ui-v">100</em></div>
+    <div class="vol-row"><span>🎵 音乐</span><input type="range" id="vol-music" min="0" max="100" value="70" /><em id="vol-music-v">70</em></div>
+    <div class="menu-sec">建筑风格（v2.8：只换材质色调与屋顶配色，可随时切换）</div>
+    <div class="ui-seg" id="theme-seg">
+      <button data-theme="modern" title="现代玻璃：明亮反光、冷白玻璃幕墙感">🏙 现代</button>
+      <button data-theme="europe" title="暖色欧式：奶油色外墙 + 赤陶屋顶">🏛 欧式</button>
+      <button data-theme="industrial" title="工业砖混：红砖色调 + 灰褐屋顶">🏭 工业</button>
+    </div>
     <div class="menu-sec">界面模式（PC / 手机 自由切换）</div>
     <div class="ui-seg" id="ui-seg">
       <button data-ui="auto" title="按设备自动选择：触屏设备 / 窄窗口用手机界面，电脑用 PC 界面">自动</button>
@@ -189,6 +202,27 @@
     <div id="ach-body"></div>
   </div>
 
+  <!-- 市长挑战弹窗（v2.8） -->
+  <div id="challenge" class="modal hidden">
+    <div class="modal-head"><span>🎯 市长挑战</span><button id="btn-close-challenge">✕</button></div>
+    <div id="challenge-body"></div>
+  </div>
+
+  <!-- 消息中心弹窗（v2.8） -->
+  <div id="msgbox" class="modal hidden">
+    <div class="modal-head"><span>🔔 消息中心</span><button id="btn-close-msg">✕</button></div>
+    <div id="msg-body"></div>
+  </div>
+
+  <!-- 快捷键帮助弹窗（v2.8） -->
+  <div id="keys" class="modal hidden">
+    <div class="modal-head"><span>⌨ 快捷键与操作</span><button id="btn-close-keys">✕</button></div>
+    <div id="keys-body"></div>
+  </div>
+
+  <!-- 数据图层悬停读数 tooltip（v2.8） -->
+  <div id="dv-tip" class="hidden"></div>
+
   <!-- 照片模式滤镜条（v2.4）：进入照片模式后显示在底部 -->
   <div id="photo-bar">
     <span class="pb-label">🎞 滤镜</span>
@@ -234,6 +268,7 @@
     </div>
     <div class="demand-why" id="demand-why" style="display:none"></div>
     <div class="goal-line" id="goal-line" title="下一个城市里程碑：人口达标自动达成并发放奖励"></div>
+    <div class="issues" id="issues"></div>
     <div class="demand-note">左：需求 · 右：税率（办公按商业税率；加税增收入，压需求、降满意度）</div>
   </div>
 

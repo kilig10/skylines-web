@@ -110,6 +110,14 @@ export function createState() {
     terraCount: 0,                 // 地形改造次数（成就用）
     floodLvl: 0,                   // 洪水水位（0..1，渲染水面抬升）
     reliefFor: -1,                 // 已领取应急拨款的事件起始日
+    // ---- v2.8 新增 ----
+    budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100 }, // 预算拨款（%）：影响对应设施维护费与覆盖半径
+    busExtra: {},                  // v2.8：各条公交线加开班次档位（0~3，每档运力 +35%、运营费 ¥220/月）
+    challenge: null,               // 进行中的市长挑战 { id, startDay, deadline, done, failed, stars }
+    _seasonPowerMul: 1,            // 四季用电倍率（冬季取暖 1.25 / 夏季空调 1.12）
+    weatherSlow: 1,                // 雨雪天车速 / 拥堵系数
+    season: 0,                     // 0 冬 1 春 2 夏 3 秋（与 events.seasonOfDay 一致）
+    weather: 'clear',              // clear / rain / snow
   };
   s.stats = computeStats(s);
   return s;
@@ -404,7 +412,12 @@ export function computeNetworks(s) {
       const def = PLANT_SPECS[p.spec];
       if (!def || def.kind !== kind) continue;
       if (kind === 'garbage') caps.garbage += def.cap;
-      const r = def.radius;
+      // v2.8 预算拨款：医疗 / 教育 / 消防 / 治安 / 公园 50%~150% → 覆盖半径 ×0.8~×1.2
+      let r = def.radius;
+      if (s.budgetAdj && s.budgetAdj[kind] !== undefined) {
+        const adj = clamp(Number(s.budgetAdj[kind]) || 100, 50, 150);
+        r = Math.max(1, Math.round(r * (0.6 + 0.4 * adj / 100)));
+      }
       if (r <= 0) continue;
       for (const [dx, dz] of DIRS) {
         const nx = p.x + dx, nz = p.z + dz;
@@ -437,7 +450,8 @@ export function computeStats(s) {
   const bs = s.buildings;
   let pDem = 0, wDem = 0, sDem = 0, gDem = 0;
   // v1.8：随机事件可能让用电需求上升（热浪 / 寒潮），先把倍数乘进来
-  const pMul = s.powerMul || 1;
+  // v2.8：四季用电倍率（冬季取暖 ×1.25 / 夏季空调 ×1.12）叠加在事件倍率上
+  const pMul = (s.powerMul || 1) * (s._seasonPowerMul || 1);
   for (let k = 0; k < bs.length; k++) {
     const b = bs[k];
     pDem += use(POWER_USE, b.type, b.level) * pMul;

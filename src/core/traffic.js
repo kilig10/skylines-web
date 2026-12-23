@@ -187,6 +187,8 @@ export function updateTraffic(s) {
     // v2.4：地铁沿线分流——每条地铁线 −10%，最多 −30%
     if (metroMap) { const mc = metroMap.get(i); if (mc) load *= 1 - Math.min(0.30, 0.10 * mc); }
     if (mul !== 1) load *= mul;
+    // v2.8：雨雪天路面湿滑，车速下降、拥堵 +12% / 雪天 +18%
+    if (s.weatherSlow && s.weatherSlow !== 1) load *= s.weatherSlow;
     s.traffic[i] = load;
     if (load > maxLoad) maxLoad = load;
     jamSum += smooth(JAM_LO, JAM_HI, load);

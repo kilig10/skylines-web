@@ -1,7 +1,8 @@
 // v2.7：首屏拆包——three 与渲染层（view.js）改为在 boot() 里动态 import，主包只含玩法 / 界面逻辑，首屏更快
 import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, computeCap, roadServices } from './core/city.js';
-import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag } from './core/sim.js';
+import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag, computeBusEconomy } from './core/sim.js';
+import { CHALLENGES, getChallenge, loadChallengeRecords, saveChallengeRecord, starsFor, buildChallengeStart, evalChallenge } from './core/challenge.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor, worstJamCell } from './core/traffic.js';
 import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot } from './core/save.js';
@@ -32,15 +33,17 @@ let fpsCap = Number(readPref('skylines-fpscap', '0')) || 0;
 const coarsePointer = () => isMobileUI() || isCoarsePointer();
 const touchPanUI = () => isMobileUI() || isCoarsePointer();
 
-// ---------- v2.7：音量分轨（音效 / 环境音 / 界面音 各自记忆与调节） ----------
-const VOL_KEYS = { sfx: 'skylines-vol-sfx', amb: 'skylines-vol-amb', ui: 'skylines-vol-ui' };
-const volPref = { sfx: clamp(Number(readPref(VOL_KEYS.sfx, '100')) || 0, 0, 100), amb: clamp(Number(readPref(VOL_KEYS.amb, '100')) || 0, 0, 100), ui: clamp(Number(readPref(VOL_KEYS.ui, '100')) || 0, 0, 100) };
-if (readPref(VOL_KEYS.sfx, null) === null) volPref.sfx = 100;
-if (readPref(VOL_KEYS.amb, null) === null) volPref.amb = 100;
-if (readPref(VOL_KEYS.ui, null) === null) volPref.ui = 100;
+// ---------- v2.7 / v2.8：音量分轨（音效 / 环境音 / 界面音 / 音乐 各自记忆与调节） ----------
+const VOL_KEYS = { sfx: 'skylines-vol-sfx', amb: 'skylines-vol-amb', ui: 'skylines-vol-ui', music: 'skylines-vol-music' };
+const VOL_DEFAULT = { sfx: 100, amb: 100, ui: 100, music: 70 };
+const volPref = { sfx: 100, amb: 100, ui: 100, music: 70 };
+for (const k of ['sfx', 'amb', 'ui', 'music']) {
+  const raw = readPref(VOL_KEYS[k], null);
+  volPref[k] = raw === null ? VOL_DEFAULT[k] : clamp(Number(raw) || 0, 0, 100);
+}
 function applyVolumes(persist) {
-  audio.setVolumes({ sfx: volPref.sfx / 100, amb: volPref.amb / 100, ui: volPref.ui / 100 });
-  for (const k of ['sfx', 'amb', 'ui']) {
+  audio.setVolumes({ sfx: volPref.sfx / 100, amb: volPref.amb / 100, ui: volPref.ui / 100, music: volPref.music / 100 });
+  for (const k of ['sfx', 'amb', 'ui', 'music']) {
     const sl = document.getElementById('vol-' + k), lb = document.getElementById('vol-' + k + '-v');
     if (sl && String(sl.value) !== String(Math.round(volPref[k]))) sl.value = String(Math.round(volPref[k]));
     if (lb) lb.textContent = String(Math.round(volPref[k]));
@@ -48,7 +51,7 @@ function applyVolumes(persist) {
   }
 }
 applyVolumes(false);
-for (const k of ['sfx', 'amb', 'ui']) {
+for (const k of ['sfx', 'amb', 'ui', 'music']) {
   const sl = document.getElementById('vol-' + k);
   if (!sl) continue;
   sl.addEventListener('input', () => { volPref[k] = clamp(Number(sl.value) || 0, 0, 100); applyVolumes(true); });
@@ -129,6 +132,118 @@ document.getElementById('dock-more')?.addEventListener('click', (e) => {
   e.currentTarget.blur();
 });
 
+// ---------- v2.8：数据图层悬停读数 tooltip ----------
+let dvTipRaf = 0;
+function hideDvTip() { document.getElementById('dv-tip')?.classList.add('hidden'); }
+function bindDvTip() {
+  const tip = document.getElementById('dv-tip');
+  const vp = document.getElementById('viewport');
+  if (!tip || !vp) return;
+  const hide = () => tip.classList.add('hidden');
+  vp.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') { hide(); return; }
+    if (!view || view.dataView === 'none' || tool !== 'none' || photoMode) { hide(); return; }
+    const cx = e.clientX, cy = e.clientY;
+    if (dvTipRaf) return;
+    dvTipRaf = requestAnimationFrame(() => {
+      dvTipRaf = 0;
+      if (!view || view.dataView === 'none') { hide(); return; }
+      const cell = view.pickCell(cx, cy);
+      const r = cell && view.dvReadout ? view.dvReadout(cell[0], cell[1], state) : null;
+      if (!r) { hide(); return; }
+      tip.innerHTML = `<b>${r.label}</b><span><i style="background:${r.color}"></i>${r.val}</span>`;
+      tip.classList.remove('hidden');
+      const w = tip.offsetWidth || 170, h = tip.offsetHeight || 40;
+      tip.style.left = Math.min(window.innerWidth - w - 8, cx + 16) + 'px';
+      tip.style.top = Math.min(window.innerHeight - h - 8, cy + 16) + 'px';
+    });
+  });
+  vp.addEventListener('pointerleave', hide);
+  vp.addEventListener('pointerdown', hide);
+}
+
+// ---------- v2.8：建筑外观主题（现代玻璃 / 暖色欧式 / 工业砖混） ----------
+const THEME_NAMES = { modern: '现代玻璃', europe: '暖色欧式', industrial: '工业砖混' };
+let themePref = readPref('skylines-theme', 'modern');
+if (!THEME_NAMES[themePref]) themePref = 'modern';
+function refreshThemeSeg() {
+  for (const b of document.querySelectorAll('#theme-seg button')) b.classList.toggle('active', b.dataset.theme === themePref);
+}
+function applyTheme(name, persist = true) {
+  if (!THEME_NAMES[name]) name = 'modern';
+  themePref = name;
+  if (view && view.setTheme) view.setTheme(name);
+  refreshThemeSeg();
+  if (persist) writePref('skylines-theme', name);
+}
+for (const b of document.querySelectorAll('#theme-seg button')) {
+  b.addEventListener('click', () => {
+    applyTheme(b.dataset.theme);
+    b.blur();
+    if (hud) hud.toast(`🏗 建筑风格已切换：${THEME_NAMES[themePref]}`, 1800);
+  });
+}
+refreshThemeSeg();
+
+// ---------- v2.8：市长挑战关卡（固定种子地图 + 限时目标 + 星级） ----------
+let challengeCheckDay = -1;
+function startChallenge(id) {
+  const ch = getChallenge(id);
+  if (!ch) return;
+  pushUndo();
+  const ns = createState();
+  buildChallengeStart(ns, ch);
+  ns.money = ch.money;
+  ns.challenge = { id: ch.id, startDay: 0, deadline: ch.days, done: false, failed: false, stars: 0 };
+  state = ns;
+  challengeCheckDay = -1;
+  resyncAll();
+  hud.hideMenu();
+  if (hud.hideChallenge) hud.hideChallenge();
+  hideDvTip();
+  if (tool !== 'none') setTool('none');
+  homeCamera();
+  hud.update(state, tool);
+  hud.toast(`🎯 挑战开始：${ch.icon} ${ch.name} — ${ch.desc}（限时 ${ch.days} 天）`, 4200);
+  audio.playSuccess();
+}
+function exitChallenge() {
+  if (!state.challenge) return;
+  pushUndo();
+  state.challenge = null;
+  hud.update(state, tool);
+  hud.toast('已退出市长挑战，可以继续自由建设（Ctrl+Z 可撤销）', 2200);
+}
+function evalChallengeNow() {
+  const c = state.challenge;
+  if (!c || c.done || c.failed) return;
+  const ch = getChallenge(c.id);
+  if (!ch) { state.challenge = null; return; }
+  const ev = evalChallenge(state, ch);
+  if (ev.all) {
+    const elapsed = Math.max(0, state.day - c.startDay);
+    c.done = true; c.stars = starsFor(ch, elapsed); c.doneDay = elapsed;
+    state.money += ch.reward;
+    saveChallengeRecord(ch.id, c.stars, elapsed);
+    hud.toast(`🎉 挑战「${ch.name}」完成！用时 ${elapsed} 天 ${'⭐'.repeat(c.stars)}，奖励 ¥${ch.reward.toLocaleString('zh-CN')} 已入账`, 5200);
+    audio.playSuccess();
+  } else if (ev.daysLeft <= 0) {
+    c.failed = true;
+    hud.toast(`⌛ 挑战「${ch.name}」超时未完成——打开「☰ 菜单 → 🎯 市长挑战」可重新开始`, 4400);
+    audio.playAlert();
+  }
+  hud.update(state, tool);
+}
+// 城市问题清单点击：镜头跳到问题建筑并弹出详情卡
+function jumpToIssue(kind, x, z) {
+  const [wx, wz] = cellToWorldXZ(x, z);
+  centerCameraAt(wx, wz);
+  const inf = buildInfoAt(x, z);
+  if (inf) { infoSel = { x, z }; infoRefreshAt = 0; hud.showBuildingInfo(inf); }
+  const names = { power: '缺电', water: '缺水', sewage: '未接污水', garbage: '未接垃圾清运', poll: '重污染住宅' };
+  hud.toast(`已定位到一处「${names[kind] || kind}」建筑（已打开详情卡）`, 2200);
+}
+
 // 把所有「当前城市」视图重新同步（读档 / 导入 / 撤销 / 新游戏后调用）
 function resyncAll() {
   lastEventShown = -1;
@@ -159,7 +274,7 @@ hud = createHud({
     state.taxes[k] = clamp(state.taxes[k] + d, 0, ECO.maxTax);
     hud.update(state, tool);
   },
-  onDataView: (mode) => { view.setDataView(mode); },
+  onDataView: (mode) => { hideDvTip(); view.setDataView(mode); },
   onQuality: (q) => {
     if (powerSave) applyPowerSave(false, false);
     qualityPref = q;
@@ -250,13 +365,33 @@ hud = createHud({
   // v2.6：建设提醒条上的「去建电厂 / 去建水站 / 去修路 / 看污染」：切到对应工具并把镜头带到第一格被卡住的规划地
   onGrowFix: (kind) => {
     const d = state.diag;
-    if (kind === 'power') { opt.power = opt.power || 'power1'; setTool('power'); hud.toast('⚡ 选好电厂类型后，点空地建造（电厂要建在紧邻道路的位置）', 3000); }
-    else if (kind === 'water') { opt.water = opt.water || 'water1'; setTool('water'); hud.toast('💧 选好水站后，点在「河边 / 湖边且紧邻道路」的空地上', 3200); }
-    else if (kind === 'road') { setTool('road'); hud.toast('🛣 在规划格旁边修一条地面道路', 2600); }
-    else if (kind === 'poll') { view.setDataView('poll'); hud.setDataViewActive('poll'); hud.toast('🏭 污染图层：重污染地块不长住宅，把住宅挪到上风向或加绿化', 3200); }
+    const fp = d && d.first ? d.first : null;
+    if (kind === 'power') { opt.power = opt.power || 'power1'; setTool('power'); hud.toast('⚡ 选好电厂类型后，点空地建造（电厂要建在紧邻道路的位置）', 3000, fp); }
+    else if (kind === 'water') { opt.water = opt.water || 'water1'; setTool('water'); hud.toast('💧 选好水站后，点在「河边 / 湖边且紧邻道路」的空地上', 3200, fp); }
+    else if (kind === 'road') { setTool('road'); hud.toast('🛣 在规划格旁边修一条地面道路', 2600, fp); }
+    else if (kind === 'poll') { view.setDataView('poll'); hud.setDataViewActive('poll'); hud.toast('🏭 污染图层：重污染地块不长住宅，把住宅挪到上风向或加绿化', 3200, fp); }
     if (d && d.first && kind !== 'poll') { const [wx, wz] = cellToWorldXZ(d.first[0], d.first[1]); centerCameraAt(wx, wz); }
   },
   onInfoClose: () => { infoSel = null; },
+  // ---- v2.8 ----
+  onBudget: (k, v) => {
+    if (!state.budgetAdj) state.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 };
+    state.budgetAdj[k] = clamp(Math.round(Number(v) / 5) * 5, 50, 150);
+    try { state.stats = computeStats(state); } catch (_) {}
+    try { updateEnvironment(state); } catch (_) {}
+    hud.update(state, tool);
+  },
+  onChallengeStart: (id) => startChallenge(id),
+  onChallengeExit: () => exitChallenge(),
+  onIssue: (kind, x, z) => jumpToIssue(kind, x, z),
+  onMsgGoto: (pos) => {
+    if (!pos || pos[0] === undefined) return;
+    hud.hideMsg();
+    const [wx, wz] = cellToWorldXZ(pos[0], pos[1]);
+    centerCameraAt(wx, wz);
+    const inf = buildInfoAt(pos[0], pos[1]);
+    if (inf) { infoSel = { x: pos[0], z: pos[1] }; infoRefreshAt = 0; hud.showBuildingInfo(inf); }
+  },
 });
 
 // ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
@@ -365,7 +500,7 @@ window.__skylines = {
   placePlant: (x, z, spec) => placePlant(state, x, z, spec),
   bulldozeAt: (x, z) => bulldozeAt(state, x, z),
   undo, savePhoto, setPhotoMode, applyPerf: (q) => view && view.applyPerf(q),
-  setDataView: (m) => { view.setDataView(m); hud.setDataViewActive(m); }, renderReport: () => { hud.renderReport(state); hud.showReport(); },
+  setDataView: (m) => { hideDvTip(); view.setDataView(m); hud.setDataViewActive(m); }, renderReport: () => { hud.renderReport(state); hud.showReport(); },
   homeCamera, centerCameraAt,
   setTool: (t) => setTool(t), applyToolAt: (x, z) => applyToolAt(x, z), refreshSubbar: () => refreshSubbar(),
   syncBusRoutes: () => { if (view) view.syncBusRoutes(state); },
@@ -407,6 +542,18 @@ window.__skylines = {
   infoAt: (x, z) => buildInfoAt(x, z),
   infoTap: (cx, cy) => handleInfoTap(cx, cy),
   get infoOpen() { return !!infoSel; },
+  // v2.8 调试 / 自检入口
+  themes: () => Object.keys(THEME_NAMES),
+  theme: (name) => { if (name) { applyTheme(name); return themePref; } return themePref; },
+  challenges: () => ({ list: CHALLENGES.map((c) => ({ id: c.id, name: c.name, days: c.days, goal: c.goal })), records: loadChallengeRecords(), current: state.challenge }),
+  startChallenge, exitChallenge, evalChallenge: () => evalChallengeNow(),
+  showChallenge: () => { hud.showChallenge(); return hud.isChallengeOpen(); },
+  showKeys: () => { hud.showKeys(); return hud.isKeysOpen(); },
+  showMsg: () => { hud.showMsg(); return hud.isMsgOpen(); },
+  msgLog: () => hud.msgLog ? hud.msgLog() : [],
+  budget: (k, v) => { if (!state.budgetAdj) state.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 }; if (v !== undefined) state.budgetAdj[k] = clamp(Number(v), 50, 150); return { ...state.budgetAdj }; },
+  busEco: () => computeBusEconomy(state),
+  dvReadout: (x, z) => (view && view.dvReadout ? view.dvReadout(x, z, state) : null),
 };
 
 // ---------- 撤销栈 ----------
@@ -609,8 +756,29 @@ function handleBusRoutePick(key) {
     state.busRoutes.splice(ri, 1);
     // 重新分配线路颜色（与存档一致）
     state.busRoutes.forEach((r, i) => { r.color = BUS_ROUTE_COLORS[i % BUS_ROUTE_COLORS.length]; });
+    if (state.busExtra) {
+      const ne = {};
+      let k = 0;
+      for (let i = 0; i < state.busRoutes.length + 1; i++) { if (i === ri) continue; if (state.busExtra[i]) ne[k] = state.busExtra[i]; k++; }
+      state.busExtra = ne;
+    }
     view.syncBusRoutes(state);
     hud.toast(`已删除公交线路 ${ri + 1}`);
+    refreshSubbar();
+    return;
+  }
+  // v2.8：给某条公交线加开一档班次（+35% 运力，运营费 +¥220/月，最多 3 档）
+  if (typeof key === 'string' && key.startsWith('add:')) {
+    const ri = Number(key.slice(4));
+    if (!(state.busRoutes || [])[ri]) return;
+    if (!state.busExtra) state.busExtra = {};
+    const cur = state.busExtra[ri] | 0;
+    if (cur >= 3) { hud.toast(`线路 ${ri + 1} 已是最大班次（3 档），拥挤需另开线路或加站`); return; }
+    pushUndo();
+    state.busExtra[ri] = cur + 1;
+    try { state.busStats = computeBusEconomy(state).lines; } catch (_) {}
+    hud.toast(`🚌 线路 ${ri + 1} 已加开 1 档班次（运力 +35%，运营费 +¥220/月）`, 2400);
+    audio.playBuild();
     refreshSubbar();
   }
 }
@@ -670,8 +838,26 @@ function subItems() {
     } else if (!routes.length) {
       items.push({ key: 'hint', icon: '🚌', label: '点击道路添加站点', sub: '至少 2 站 · 需公交覆盖', active: false, title: '先建一座公交总站让道路获得公交覆盖，再在覆盖的道路上点选站点（点已有草稿站点可取消）' });
     }
+    let busEco = null;
+    try { busEco = routes.length ? computeBusEconomy(state) : null; } catch (_) {}
     routes.forEach((r, i) => {
-      items.push({ key: 'del:' + i, icon: '🚏', label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: '点击删除', active: false, title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点，点一下删除这条线路` });
+      const ln = busEco ? busEco.lines[i] : null;
+      if (ln && ln.stops >= 2) {
+        const crowdPct = Math.round(ln.crowd * 100);
+        const stTxt = ln.crowded ? `⚠️拥挤 ${crowdPct}%` : `满载 ${crowdPct}%`;
+        items.push({
+          key: 'del:' + i, icon: '🚏', label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: `${stTxt} · 客 ${ln.riders} · ¥${ln.inc}/月${ln.extra ? ` · 加开${ln.extra}档` : ''}`, active: false,
+          title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点 · 月客流 ${ln.riders}/${ln.cap} 人次（${stTxt}）· 月票款 ¥${ln.inc}。点一下删除这条线路（删除前会保存撤销点）`,
+        });
+        if (ln.crowded || ln.crowd > 0.8) {
+          items.push({
+            key: 'add:' + i, icon: '➕', label: `线路 ${i + 1} 加开班次${ln.extra ? `（已 ${ln.extra}/3 档）` : ''}`, sub: '运力 +35% · +¥220/月', active: false,
+            title: `给线路 ${i + 1} 加开 1 档班次：运力 +35%（满载率降到约 ${Math.round(ln.riders / (ln.cap * 1.35) * 100)}%），运营费 +¥220/月，最多 3 档`,
+          });
+        }
+      } else {
+        items.push({ key: 'del:' + i, icon: '🚏', label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: '点击删除', active: false, title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点，点一下删除这条线路` });
+      }
     });
   }
   return items;
@@ -1337,7 +1523,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Enter') { if (photoMode) savePhoto(); }
   else if (e.code === 'Home') { e.preventDefault(); homeCamera(); }
   else if (e.code === 'Escape') {
-    if (hud.isSheetOpen()) hud.closeSheets();
+    if (hud.isKeysOpen && hud.isKeysOpen()) hud.hideKeys();
+    else if (hud.isMsgOpen && hud.isMsgOpen()) hud.hideMsg();
+    else if (hud.isChallengeOpen && hud.isChallengeOpen()) hud.hideChallenge();
+    else if (hud.isSheetOpen()) hud.closeSheets();
     else if (hud.isSlotsOpen()) hud.hideSlots();
     else if (hud.isPolicyOpen && hud.isPolicyOpen()) hud.hidePolicy();
     else if (hud.isAchOpen && hud.isAchOpen()) hud.hideAch();
@@ -1345,6 +1534,13 @@ window.addEventListener('keydown', (e) => {
     else if (hud.isReportOpen()) hud.hideReport();
     else if (photoMode) setPhotoMode(false);
     else setTool('none');
+  }
+  // v2.8：? 打开快捷键帮助；Tab 隐藏 / 显示全部界面（纯净截图）
+  else if (e.key === '?') { e.preventDefault(); hud.showKeys(); }
+  else if (e.code === 'Tab') {
+    e.preventDefault();
+    const hidden = document.body.classList.toggle('hide-hud');
+    hud.toast(hidden ? '👁 已隐藏界面（按 Tab 恢复）' : '👁 界面已恢复显示', 1400, null, true);
   }
   else if (e.code === 'KeyT') { state.day += 20; hud.toast('时间快进 4 小时'); } // 快速切换昼夜看效果（20 天 = 4 小时）
   else if (e.code === 'KeyM') { // 一键静音 / 恢复音效
@@ -1464,6 +1660,8 @@ function frame() {
   lastFrame = now;
 
   simStep(state, dt);
+  // v2.8：市长挑战每日判定（达成目标即通关，超时则失败）
+  if (state.challenge && state.day !== challengeCheckDay) { challengeCheckDay = state.day; evalChallengeNow(); }
 
   // 读档 / 导入 / 撤销 / 新游戏后（环境数组未生成时）立即补算一次污染 / 噪音 / 地价
   if (!state.land) { try { updateEnvironment(state); } catch (_) {} }
@@ -1661,6 +1859,7 @@ async function boot() {
     setLd(0.7, '正在编译着色器（首次启动会慢几秒）…');
     await nextFrame();
     view.applyPerf(savedPerf);
+    if (view.setTheme) view.setTheme(themePref);
     view.controls.mouseButtons.LEFT = MOUSE_ROTATE;
     view.controls.touches.ONE = touchPanUI() ? TOUCH_PAN : null;
     view.controls.touches.TWO = TOUCH_DOLLY_ROTATE;
@@ -1676,6 +1875,7 @@ async function boot() {
       setTimeout(() => hud.toast('已载入上次的进度'), 500);
     }
     bindCanvasEvents();
+    bindDvTip();
     view.syncBusRoutes(state);
     syncUiRuntime();
     applyVolumes(false);

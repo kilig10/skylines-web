@@ -822,3 +822,85 @@ body.ui-mobile #toolbar.compact .tool { min-height: 54px; }
 body.ui-mobile.show-land #land-hint { display: flex; }
 body.ui-mobile.sheet-open #land-hint { display: none; }
 #land-hint button { width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); color: #c5d2e0; font-size: 11px; padding: 0; cursor: pointer; flex: none; }
+
+/* ================= v2.8 ================= */
+/* 市长挑战进度条（左上，紧跟城市概况 / 新手引导条） */
+#challenge-bar { position: fixed; left: 14px; top: 170px; z-index: 9; width: min(320px, calc(100vw - var(--rt-w, 360px) - 40px)); padding: 7px 10px; font-size: 12px; line-height: 1.45; background: rgba(16, 26, 38, 0.86); border: 1px solid rgba(255, 196, 72, 0.45); border-radius: 10px; }
+#challenge-bar.hidden { display: none; }
+.cb-head { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #ffd87a; }
+.cb-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-left { font-style: normal; font-size: 11.5px; color: #9fe6ff; background: rgba(46, 134, 255, 0.16); border: 1px solid rgba(110, 176, 255, 0.4); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.cb-x { width: 22px; height: 22px; padding: 0; font-size: 11px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #cbd8e6; }
+.cb-goals { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }
+.cb-goal { font-size: 11px; color: #ffb8a8; background: rgba(244, 67, 54, 0.12); border: 1px solid rgba(244, 120, 100, 0.35); border-radius: 6px; padding: 1px 6px; font-variant-numeric: tabular-nums; }
+.cb-goal.ok { color: #9df0b0; background: rgba(60, 214, 110, 0.12); border-color: rgba(60, 214, 110, 0.4); }
+.cb-fail { font-style: normal; color: #ff9d8a; font-size: 11.5px; }
+.cb-note { margin-top: 3px; color: #b9c8d8; font-size: 11.5px; }
+
+/* 市长挑战弹窗 */
+.ch-row { border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.04); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.ch-row.done { border-color: rgba(255, 196, 72, 0.4); background: rgba(255, 196, 72, 0.05); }
+.ch-row.active { border-color: rgba(110, 176, 255, 0.55); background: rgba(46, 134, 255, 0.08); }
+.ch-head { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #f1f6fb; flex-wrap: wrap; }
+.ch-ico { font-size: 18px; }
+.ch-stars { color: #ffd45e; letter-spacing: 1px; font-size: 13px; }
+.ch-desc { margin: 5px 0 3px; font-size: 12.5px; color: #d5e2ef; line-height: 1.5; }
+.ch-meta { font-size: 11.5px; color: #93a6ba; margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+.ch-hint { font-size: 11.5px; color: #9fe0cf; margin-bottom: 6px; }
+.ch-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* 预算拨款滑杆 */
+.budget-row { display: grid; grid-template-columns: 72px 1fr 44px; align-items: center; gap: 8px; font-size: 12.5px; color: #c9d6e4; margin: 6px 0; }
+.budget-row .bd-name { white-space: nowrap; }
+.budget-row .bd-range { width: 100%; accent-color: #2fb6a8; height: 20px; }
+.budget-row .bd-val { font-style: normal; text-align: right; color: #8fe6d6; font-variant-numeric: tabular-nums; font-size: 12px; }
+
+/* 消息中心 */
+.msg-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.msg-chip { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.05); color: #c9d6e4; }
+.msg-chip.active { background: #2e86ff; border-color: #6ab0ff; color: #fff; }
+.msg-list { display: flex; flex-direction: column; gap: 5px; max-height: min(46vh, 360px); overflow-y: auto; }
+.msg-row { display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border-left: 3px solid rgba(255, 255, 255, 0.14); font-size: 12.5px; line-height: 1.45; color: #dbe6f1; }
+.msg-row.k-warn { border-left-color: #ff9d5c; }
+.msg-row.k-ok { border-left-color: #ffd45e; }
+.msg-row.k-event { border-left-color: #ff6b6b; }
+.msg-row.can-jump { cursor: pointer; }
+.msg-row.can-jump:hover { background: rgba(46, 134, 255, 0.12); }
+.msg-ico { flex: none; }
+.msg-txt { flex: 1; min-width: 0; word-break: break-word; }
+.msg-stamp { flex: none; font-size: 11px; color: #8698ab; font-variant-numeric: tabular-nums; }
+.msg-go { flex: none; font-size: 11px; color: #8fc6ff; border: 1px solid rgba(110, 176, 255, 0.45); border-radius: 6px; padding: 0 5px; }
+
+/* 城市问题清单（需求面板底部） */
+.issues { margin: 4px 0 2px; font-size: 11px; }
+.issues:empty { display: none; }
+.issue-title { color: #ffc4a8; margin-bottom: 3px; }
+.issue-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+.issue-row { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-size: 11px; border-radius: 6px; color: #ffc4a8; background: rgba(244, 67, 54, 0.12); border: 1px solid rgba(244, 120, 100, 0.4); cursor: pointer; }
+.issue-row:hover { background: rgba(244, 67, 54, 0.24); }
+.issue-row b { color: #fff; font-variant-numeric: tabular-nums; }
+.issue-ok { color: #9df0b0; }
+
+/* 快捷键帮助 */
+.keys-grid { display: grid; grid-template-columns: 118px 1fr; gap: 6px 10px; font-size: 12.5px; line-height: 1.5; align-items: center; }
+.key-cap { display: inline-block; text-align: center; padding: 3px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2); border-bottom-width: 2px; color: #eaf2fa; font-weight: 700; font-size: 12px; white-space: nowrap; }
+.key-desc { color: #c9d6e8; }
+
+/* 数据图层悬停读数 tooltip */
+#dv-tip { position: fixed; z-index: 60; pointer-events: none; padding: 6px 9px; border-radius: 8px; background: rgba(12, 20, 30, 0.92); border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); font-size: 12px; color: #e6eef7; line-height: 1.45; max-width: 260px; }
+#dv-tip.hidden { display: none; }
+#dv-tip b { display: block; font-size: 11.5px; color: #9fb3c8; margin-bottom: 2px; }
+#dv-tip span { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+#dv-tip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+
+/* Tab 隐藏全部界面（纯净截图） */
+body.hide-hud #topbar, body.hide-hud #quest, body.hide-hud #grow-hint, body.hide-hud #challenge-bar,
+body.hide-hud #right-top, body.hide-hud #dataview, body.hide-hud #dv-toggle, body.hide-hud #dv-legend,
+body.hide-hud #demand, body.hide-hud #binfo, body.hide-hud #toolbar, body.hide-hud #subbar, body.hide-hud #hint,
+body.hide-hud #m-fab, body.hide-hud #toast, body.hide-hud #land-hint, body.hide-hud #dv-tip { display: none !important; }
+
+@media (max-width: 720px) {
+  #challenge-bar { width: auto; }
+}
+body.ui-mobile #challenge-bar { left: var(--m-pad); right: var(--m-pad); width: auto; max-width: 420px; border-radius: 12px; padding: 8px 10px; font-size: 12px; }
+body.ui-mobile #dv-tip { display: none !important; }

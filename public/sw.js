@@ -4,7 +4,7 @@
 //   · /assets/ 下的带哈希静态资源 → 缓存优先（文件名带哈希，内容不会变）
 //   · 其他同源资源（图标 / manifest 等）→ 缓存优先，未命中再走网络
 // v2.7：首屏拆包后渲染层（含 three.js）是动态 import 的独立 chunk，install 时沿着主包里的引用把它也一起预缓存
-const CACHE = 'skylines-web-v2.7';
+const CACHE = 'skylines-web-v2.8';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
