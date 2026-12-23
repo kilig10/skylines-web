@@ -707,6 +707,8 @@ export function createView(container) {
     uShallow: { value: new THREE.Color(0x7fd8d2) },
     uFoam: { value: new THREE.Color(0xffffff) },
     uWind: { value: 0 },
+    uIce: { value: 0 },
+    uRain: { value: 0 },
   };
   function buildWaterDepthTex() {
     const S = 192;
@@ -742,11 +744,13 @@ export function createView(container) {
       shader.uniforms.uShallow = waterShU.uShallow;
       shader.uniforms.uFoam = waterShU.uFoam;
       shader.uniforms.uWind = waterShU.uWind;
+      shader.uniforms.uIce = waterShU.uIce;
+      shader.uniforms.uRain = waterShU.uRain;
       shader.vertexShader = 'varying vec3 vWPosW;\n' + shader.vertexShader.replace(
         '#include <begin_vertex>',
         '#include <begin_vertex>\n\tvWPosW = (modelMatrix * vec4(position, 1.0)).xyz;'
       );
-      shader.fragmentShader = 'uniform float uTime;\nuniform sampler2D uDepthMap;\nuniform vec3 uShallow;\nuniform vec3 uFoam;\nuniform float uWind;\nvarying vec3 vWPosW;\n' + shader.fragmentShader.replace(
+      shader.fragmentShader = 'uniform float uTime;\nuniform sampler2D uDepthMap;\nuniform vec3 uShallow;\nuniform vec3 uFoam;\nuniform float uWind;\nuniform float uIce;\nuniform float uRain;\nvarying vec3 vWPosW;\n' + shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
@@ -766,7 +770,20 @@ export function createView(container) {
           // 风浪碎高光
           float spark = pow(max(0.0, sin(vWPosW.x * 0.41 + t * 1.7) * sin(vWPosW.z * 0.37 - t * 1.3)), 18.0);
           diffuseColor.rgb += vec3(0.02, 0.032, 0.038) * spark * (0.6 + uWind);
+          // v6.3：雨点在水面打出的涟漪亮环
+          if (uRain > 0.02) {
+            float rr = sin(length(fract(vWPosW.xz * 0.045) - 0.5) * 46.0 - t * 7.0);
+            diffuseColor.rgb += vec3(0.10, 0.12, 0.135) * smoothstep(0.84, 0.985, rr) * uRain * 0.5;
+          }
           diffuseColor.rgb = mix(diffuseColor.rgb, uFoam, foam * 0.86);
+          // v6.3：冬季湖面结冰——冰盖 + 冰裂纹，只在浅水/湖面显现
+          if (uIce > 0.02) {
+            float cr = abs(sin(vWPosW.x * 0.19 + sin(vWPosW.z * 0.13) * 2.0) * sin(vWPosW.z * 0.17 - vWPosW.x * 0.05 + 0.8));
+            float crack = smoothstep(0.06, 0.0, cr);
+            vec3 iceCol = mix(vec3(0.78, 0.88, 0.94), vec3(0.90, 0.95, 0.98), 0.5 + 0.5 * sin(vWPosW.x * 0.05 + vWPosW.z * 0.04));
+            iceCol *= 1.0 - 0.22 * crack;
+            diffuseColor.rgb = mix(diffuseColor.rgb, iceCol, clamp(uIce * (0.86 - 0.5 * sho), 0.0, 0.94));
+          }
         }`
       );
     };
@@ -1514,8 +1531,16 @@ export function createView(container) {
   const pedLegR = new THREE.InstancedMesh(pedLegGeo, pedMat(), MAXPEDS);
   const pedBag = new THREE.InstancedMesh(pedBagGeo, pedMat(), MAXPEDS);
   const pedPack = new THREE.InstancedMesh(pedPackGeo, pedMat(), MAXPEDS);
+  // v6.3：裙装（A 字下摆，约 1/3 行人）+ 帽子（棒球帽/鸭舌帽，约 1/5 行人）
+  const pedSkirtGeo = paintGeo(new THREE.CylinderGeometry(0.14, 0.25, 0.42, 12, 1, true).translate(0, 0.74, 0), 0xffffff);
+  const pedHatGeo = mergeGeometries([
+    paintGeo(new THREE.SphereGeometry(0.115, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5).scale(1.02, 0.82, 1.08).translate(0, 1.615, 0), 0xffffff),
+    paintGeo(B(0.19, 0.022, 0.13).translate(0, 1.63, 0.115), 0xffffff),
+  ], false);
+  const pedSkirt = new THREE.InstancedMesh(pedSkirtGeo, pedMat(THREE.DoubleSide), MAXPEDS);
+  const pedHat = new THREE.InstancedMesh(pedHatGeo, pedMat(), MAXPEDS);
   const pedUmb = new THREE.InstancedMesh(pedUmbGeo, pedMat(THREE.DoubleSide), MAXPEDS);
-  const pedMeshes = [pedTorso, pedHead, pedHairS, pedHairL, pedArmUL, pedArmUR, pedArmFL, pedArmFR, pedLegL, pedLegR, pedBag, pedPack, pedUmb];
+  const pedMeshes = [pedTorso, pedHead, pedHairS, pedHairL, pedArmUL, pedArmUR, pedArmFL, pedArmFR, pedLegL, pedLegR, pedBag, pedPack, pedUmb, pedSkirt, pedHat];
   for (const m of pedMeshes) {
     m.frustumCulled = false;
     m.castShadow = true;
@@ -1534,6 +1559,7 @@ export function createView(container) {
   const mTmp = new THREE.Matrix4(), mTmp2 = new THREE.Matrix4();
   const mTorsoM = new THREE.Matrix4(), mArmLM = new THREE.Matrix4(), mArmRM = new THREE.Matrix4();
   const mForeLM = new THREE.Matrix4(), mForeRM = new THREE.Matrix4();
+  const mHeadM = new THREE.Matrix4(), mHeadYawM = new THREE.Matrix4();
   let peds = [];
   let rainFCur = 0;
   let lastRainF = 0, lastSnowF = 0, lastWPow = 1, windKLast = 1; // v4.0：天气自检缓存
@@ -4699,6 +4725,7 @@ export function createView(container) {
     const [dx, dz] = dirs[pick];
     const [rx, rz] = rightOf(dx, dz);
     const bt = Math.random();
+    const side0 = Math.random() < 0.5 ? 1 : -1;
     return {
       fx: x, fz: z, tx: x + dx, tz: z + dz, t: 0.04 + Math.random() * 0.16,
       rx, rz, goal: gi, steps: 0, maxSteps: Math.max(22, Math.round(dist * 2.8) + 18), born: 0,
@@ -4715,8 +4742,18 @@ export function createView(container) {
       bagCol: PED_BAG[(Math.random() * PED_BAG.length) | 0],
       umb: Math.random() < 0.76,
       umbCol: PED_UMB[(Math.random() * PED_UMB.length) | 0],
+      // v6.3 行为：每位行人随机走道路左侧或右侧人行道；在路口有一定概率“过街”换边并等待车辆
+      side: side0,
+      sideCur: side0,
+      wait: 0,
+      seed: Math.random() * 6.28,
+      skirt: Math.random() < 0.32,
+      skirtCol: Math.random() < 0.5 ? PED_PANTS[(Math.random() * PED_PANTS.length) | 0] : PED_SHIRT[(Math.random() * PED_SHIRT.length) | 0],
+      hat: Math.random() < 0.2,
+      hatCol: [0x2a2f38, 0x8a2a2a, 0x2d5a45, 0xd8c060, 0x35507a, 0x6b6f78][(Math.random() * 6) | 0],
     };
   }
+  function initPedSide(p) { p.sideCur = p.side; }
 
   function syncPedPopulation(s, dt = 0.016) {
     const mode = travelMode(s);
@@ -4783,11 +4820,20 @@ export function createView(container) {
       const p = peds[k];
       if (!isGroundT(s.roads[idx(p.tx, p.tz)]) || !isGroundT(s.roads[idx(p.fx, p.fz)])) continue;
       const adv = dt * mult * p.v;
-      p.t += adv;
-      p.phase += adv * 34;
+      const waiting = (p.wait || 0) > 0 && !p.pausedWaitChk;
+      if (waiting) {
+        // v6.3：在路口等车 / 驻足张望——原地不动，只轻微呼吸摆动
+        p.wait = Math.max(0, p.wait - dt * mult);
+        p.phase += dt * mult * 2.2;
+        if (p.born !== undefined && p.born < 1) p.born = Math.min(1, p.born + dt * 2.4);
+        // 等待期间仍然补完出生缩放与步行相位，但不推进格子进度
+      } else {
+        p.t += adv;
+        p.phase += adv * 34;
+      }
       if (p.born !== undefined && p.born < 1) p.born = Math.min(1, p.born + dt * 2.4); // v3.0：出生缩放
       let hop = 0;
-      while (p.t >= 1 && hop++ < 4) {
+      while (!waiting && p.t >= 1 && hop++ < 4) {
         p.t -= 1;
         p.steps = (p.steps || 0) + 1;
         // v3.0：走到目的地建筑门口 → 进楼消失；走太久 / 走丢也回收
@@ -4800,6 +4846,14 @@ export function createView(container) {
         const nxt = pedPickNext(p, s);
         if (!nxt) { p.dead = true; break; }
         p.tx = nxt[0]; p.tz = nxt[1];
+        // v6.3：转弯时 38% 概率在路口过街换到另一侧人行道；过街前驻足 0.4~1.4 秒等车
+        const ndx = p.tx - p.fx, ndz = p.tz - p.fz;
+        if (ndx !== pdx || ndz !== pdz) {
+          if (Math.random() < 0.38) {
+            p.side = -p.side;
+            p.wait = 0.4 + Math.random() * 1.0;
+          }
+        }
       }
       if (p.dead) continue;
       peds[write++] = p;
@@ -4811,22 +4865,27 @@ export function createView(container) {
       const p = peds[k];
       const dx = p.tx - p.fx, dz = p.tz - p.fz;
       const [rxT, rzT] = rightOf(dx, dz);
+      // v6.3：左右人行道位置平滑过渡（过街时从一侧平移到另一侧）
+      if (p.sideCur === undefined) p.sideCur = p.side || 1;
+      p.sideCur += ((p.side || 1) - p.sideCur) * Math.min(1, dt * mult * 2.6);
+      const offC = PED_OFF * p.sideCur;
       let bl = 1 - Math.min(1, (p.t * CELL) / PED_BLEND);
       bl = bl * bl * (3 - 2 * bl);
       const [ax, az] = cellToWorld(p.fx, p.fz);
       const [bx, bz] = cellToWorld(p.tx, p.tz);
-      const sx = ax + rxT * PED_OFF + (p.rx - rxT) * PED_OFF * bl;
-      const sz = az + rzT * PED_OFF + (p.rz - rzT) * PED_OFF * bl;
-      const ex = bx + rxT * PED_OFF;
-      const ez = bz + rzT * PED_OFF;
+      const sx = ax + rxT * offC + (p.rx - rxT) * offC * bl;
+      const sz = az + rzT * offC + (p.rz - rzT) * offC * bl;
+      const ex = bx + rxT * offC;
+      const ez = bz + rzT * offC;
       const px = sx + (ex - sx) * p.t;
       const pz = sz + (ez - sz) * p.t;
       const yA = pedSideY(s, p.fx, p.fz, rxT, rzT);
       const yB = pedSideY(s, p.tx, p.tz, rxT, rzT);
       const py = yA + (yB - yA) * p.t;
 
-      const sw = Math.sin(p.phase) * 0.56 * p.str;
-      const bob = Math.abs(Math.sin(p.phase)) * 0.032;
+      const idle = (p.wait || 0) > 0;
+      const sw = idle ? 0 : Math.sin(p.phase) * 0.56 * p.str;
+      const bob = idle ? Math.sin(p.phase) * 0.012 : Math.abs(Math.sin(p.phase)) * 0.032;
       pedParent.position.set(px, py + bob, pz);
       pedParent.rotation.set(0, Math.atan2(dx, dz), 0);
       // v3.0：刚从楼门口出来时从小到大（0.35 秒），不再凭空出现
@@ -4848,11 +4907,14 @@ export function createView(container) {
       at(mTorsoM, 0, 0, 0, 0.045, Math.sin(p.phase) * 0.03);
       pedTorso.setMatrixAt(k, mTorsoM);
 
-      // 头（行走时轻微点头）
+      // 头（行走时轻微点头；驻足等车时左右张望看车流）
+      const headYaw = idle ? Math.sin(p.phase * 0.8 + (p.seed || 0)) * 0.42 : 0;
       at(mTmp, 0, -bob * 0.6, 0, -0.03, 0);
-      pedHead.setMatrixAt(k, mTmp);
-      if (p.hair === 1) { pedHairL.setMatrixAt(k, mTmp); pedHairS.setMatrixAt(k, pedZero); }
-      else { pedHairS.setMatrixAt(k, mTmp); pedHairL.setMatrixAt(k, pedZero); }
+      pedChild.position.set(0, 0, 0); pedChild.rotation.set(0, 0, 0); pedChild.rotation.y = 0;
+      if (headYaw) { mHeadYawM.makeRotationY(headYaw); mHeadM.multiplyMatrices(mTmp, mHeadYawM); pedHead.setMatrixAt(k, mHeadM); if (p.hair === 1) { pedHairL.setMatrixAt(k, mHeadM); pedHairS.setMatrixAt(k, pedZero); } else { pedHairS.setMatrixAt(k, mHeadM); pedHairL.setMatrixAt(k, pedZero); } if (p.hat) pedHat.setMatrixAt(k, mHeadM); else pedHat.setMatrixAt(k, pedZero); }
+      else { pedHead.setMatrixAt(k, mTmp); if (p.hair === 1) { pedHairL.setMatrixAt(k, mTmp); pedHairS.setMatrixAt(k, pedZero); } else { pedHairS.setMatrixAt(k, mTmp); pedHairL.setMatrixAt(k, pedZero); } if (p.hat) pedHat.setMatrixAt(k, mTmp); else pedHat.setMatrixAt(k, pedZero); }
+      // 裙装下摆（跟着躯干轻微摆动）
+      if (p.skirt) { at(mTmp, 0, 0, 0, 0, Math.sin(p.phase) * 0.05); pedSkirt.setMatrixAt(k, mTmp); } else pedSkirt.setMatrixAt(k, pedZero);
 
       // 腿（髋部摆动，膝盖处鞋随腿胶囊一起摆）
       at(mTmp, 0.095, 0.86, 0, sw, 0); pedLegL.setMatrixAt(k, mTmp);
@@ -4905,6 +4967,8 @@ export function createView(container) {
       pedBag.setColorAt(k, tmpColor.setHex(p.bagCol));
       pedPack.setColorAt(k, tmpColor.setHex(p.bagCol));
       pedUmb.setColorAt(k, tmpColor.setHex(p.umbCol));
+      pedSkirt.setColorAt(k, tmpColor.setHex(p.skirtCol || p.pants || 0x333a48));
+      pedHat.setColorAt(k, tmpColor.setHex(p.hatCol || 0x2a2f38));
     }
     for (const m of pedMeshes) {
       m.count = peds.length;
@@ -5594,6 +5658,8 @@ export function createView(container) {
     waterShU.uShallow.value.copy(palNow.water).lerp(tmpColor.setHex(0xa8fff0), 0.85).multiplyScalar(0.32 + 0.72 * day);
     waterShU.uFoam.value.setRGB(0.72 + 0.28 * day, 0.78 + 0.22 * day, 0.80 + 0.20 * day);
     waterShU.uWind.value = clamp(windyCur + rainF * 0.8 + winterF * 0.2, 0, 1.6);
+    waterShU.uIce.value = clamp(winterF * 1.15 - 0.18, 0, 0.92);
+    waterShU.uRain.value = clamp(rainF, 0, 1);
     if (lakeNrm && dt) {
       lakeNrm.offset.x += dt * 0.010;
       lakeNrm.offset.y += dt * 0.007;
