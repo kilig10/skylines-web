@@ -44,7 +44,7 @@ try {
   await sleep(1000);
 
   // 1) 启动 / 版本 / 主题
-  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '6.0.0');
+  ok('boot.version', (await c.evaluate(`window.__skylines.appVersion()`)) === '6.1.0');
   ok('boot.themes', (await c.evaluate(`window.__skylines.themes().includes('neon')`)) === true);
   ok('theme.neon', (await c.evaluate(`(() => { const k = window.__skylines; k.theme('neon'); const t = k.view.theme; k.theme('modern'); return t; })()`)) === 'neon');
 

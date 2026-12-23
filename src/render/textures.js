@@ -25,22 +25,22 @@ export function canvasTex(w, h, draw, { repeat = false, anisotropy = 8 } = {}) {
   return t;
 }
 
-// 草地：多尺度色斑 + 细碎草叶笔触，低饱和的自然绿
+// 草地细节：v6.1 起改为中性灰细节贴图（明暗斑 / 草点 / 草叶），最终颜色由地面顶点色（各地图生物群系配色）决定
 export function makeGrassTexture() {
   // v2.0：1024 光栅 + 2× 逻辑缩放（布局坐标仍按 512 写，细节翻倍：草叶边缘更清晰）
   return canvasTex(1024, 1024, (g, w, h) => {
     g.scale(1024 / 512, 1024 / 512); w = 512; h = 512;
-    g.fillStyle = '#6d8f55';
+    g.fillStyle = '#dedede';
     g.fillRect(0, 0, w, h);
     const rnd = mulberry32(7);
     // 大块干湿/明暗斑（四方向回绕，避免接缝）
     for (let i = 0; i < 70; i++) {
       const x = rnd() * w, y = rnd() * h, r = 22 + rnd() * 64;
       const dark = rnd() < 0.52;
-      const col = dark ? [70, 100, 56] : [150, 168, 92];
+      const v = dark ? 82 : 248;
       for (const [ox, oy] of [[0, 0], [w, 0], [-w, 0], [0, h], [0, -h]]) {
         const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
-        grd.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${dark ? 0.26 : 0.2})`);
+        grd.addColorStop(0, `rgba(${v},${v},${v},${dark ? 0.20 : 0.16})`);
         grd.addColorStop(1, 'rgba(0,0,0,0)');
         g.fillStyle = grd;
         g.beginPath(); g.arc(x + ox, y + oy, r, 0, Math.PI * 2); g.fill();
@@ -51,9 +51,8 @@ export function makeGrassTexture() {
       const x = rnd() * w, y = rnd() * h;
       const s = 0.8 + rnd() * 1.8;
       const light = rnd() < 0.5;
-      g.fillStyle = light
-        ? `rgba(156,186,108,${0.05 + rnd() * 0.11})`
-        : `rgba(50,80,42,${0.05 + rnd() * 0.12})`;
+      const v = light ? 250 : 95;
+      g.fillStyle = `rgba(${v},${v},${v},${0.04 + rnd() * 0.10})`;
       g.fillRect(x, y, s, s * (0.9 + rnd() * 2.2));
     }
     // 草叶短划线（略带角度）
@@ -61,9 +60,8 @@ export function makeGrassTexture() {
     for (let i = 0; i < 5200; i++) {
       const x = rnd() * w, y = rnd() * h;
       const a = (rnd() - 0.5) * 1.4, len = 2 + rnd() * 4;
-      g.strokeStyle = rnd() < 0.45
-        ? `rgba(168,196,112,${0.10 + rnd() * 0.16})`
-        : `rgba(42,72,38,${0.08 + rnd() * 0.14})`;
+      const v = rnd() < 0.45 ? 255 : 88;
+      g.strokeStyle = `rgba(${v},${v},${v},${0.08 + rnd() * 0.13})`;
       g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * len, y - Math.cos(a) * len); g.stroke();
     }
   }, { repeat: true, anisotropy: 8 });

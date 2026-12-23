@@ -87,23 +87,64 @@ const RAW = {
       { x: 1520, z: 320, rx: 260, rz: 360, h: 46 }, { x: 1420, z: 1600, rx: 290, rz: 260, h: 50 },
     ],
   },
+  // v6.1：群岛海湾重做——整片海面 + 多座自然岛屿（不再用“四角海+补集”拼接），主岛跨河建城、外岛有山可登
+// 每个岛屿可给多个重叠椭圆，形成不规则海岸与半岛、泻湖；内河横穿主岛形成天然水道
   archipelago: {
     channels: [
-      { pts: [[-1500, -200], [-700, -60], [0, 80], [720, -40], [1500, 120]], core: 9, bank: 20, taper: [0.8, 1.2], meander: 0.18, braid: true },
+      { pts: [[-1500, 110], [-980, 20], [-560, 130], [-120, 40], [320, 150], [760, 30], [1180, 120], [1560, 70]], core: 8, bank: 19, taper: [0.75, 1.15], meander: 0.2, braid: false },
+      { pts: [[170, 200], [360, 330], [540, 520], [660, 780]], core: 5, bank: 13, taper: [0.9, 1.25], meander: 0.14, braid: false },
     ],
     lakes: [
-      { x: -1500, z: -1000, rx: 950, rz: 900 }, { x: 1500, z: -1000, rx: 950, rz: 900 },
-      { x: -1500, z: 1000, rx: 950, rz: 900 }, { x: 1500, z: 1000, rx: 950, rz: 900 },
-      { x: 0, z: -1650, rx: 1200, rz: 620 }, { x: 0, z: 1700, rx: 1200, rz: 640 },
-      { x: -1150, z: 0, rx: 520, rz: 520 }, { x: 1150, z: 0, rx: 520, rz: 520 },
+      { x: 0, z: 0, rx: 4600, rz: 4600 },   // 整片海域底
+    ],
+    islands: [
+      // 中央主岛：三块重叠椭圆，东西向展开，中部平坦可建城
+      { x: -280, z: 70, rx: 560, rz: 390 },
+      { x: 140, z: 20, rx: 500, rz: 360 },
+      { x: 520, z: 130, rx: 330, rz: 260 },
+      { x: -660, z: -110, rx: 310, rz: 270 },
+      { x: 40, z: 250, rx: 300, rz: 170 },
+      // 东北岛（带山）
+      { x: 1080, z: -880, rx: 360, rz: 280 }, { x: 1300, z: -720, rx: 240, rz: 200 },
+      // 西北岛
+      { x: -1080, z: -820, rx: 330, rz: 250 }, { x: -1290, z: -660, rx: 200, rz: 170 },
+      // 东南岛（双叶形）
+      { x: 1120, z: 920, rx: 380, rz: 290 }, { x: 1360, z: 760, rx: 230, rz: 190 },
+      // 西南岛
+      { x: -1080, z: 960, rx: 350, rz: 260 }, { x: -1320, z: 790, rx: 210, rz: 180 },
+      // 北侧长条小岛、南侧沙洲
+      { x: 60, z: -1320, rx: 260, rz: 170 }, { x: 250, z: -1200, rx: 150, rz: 120 },
+      { x: -140, z: 1360, rx: 290, rz: 190 },
+      // 远景孤岛（东西边缘）
+      { x: 1680, z: 180, rx: 200, rz: 160 }, { x: -1700, z: 210, rx: 180, rz: 150 },
+      // 东南/西北迷你礁屿
+      { x: 700, z: -1500, rx: 120, rz: 95 }, { x: -760, z: 1520, rx: 130, rz: 100 },
     ],
     hills: [
-      { x: -420, z: -560, rx: 190, rz: 150, h: 26 }, { x: 520, z: 520, rx: 170, rz: 140, h: 22 },
-      { x: 460, z: -680, rx: 140, rz: 120, h: 18 }, { x: -520, z: 640, rx: 130, rz: 110, h: 16 },
-      { x: 0, z: 240, rx: 110, rz: 90, h: 10 },
+      { x: 40, z: -90, rx: 130, rz: 100, h: 12 },
+      { x: -420, z: 250, rx: 150, rz: 110, h: 16 },
+      { x: 430, z: 250, rx: 140, rz: 110, h: 14 },
+      { x: 1080, z: -880, rx: 250, rz: 200, h: 40 },
+      { x: -1080, z: -820, rx: 230, rz: 170, h: 34 },
+      { x: 1120, z: 920, rx: 260, rz: 200, h: 36 },
+      { x: -1080, z: 960, rx: 240, rz: 180, h: 32 },
+      { x: 60, z: -1320, rx: 160, rz: 100, h: 18 },
+      { x: 1680, z: 180, rx: 140, rz: 110, h: 22 },
+      { x: -1700, z: 210, rx: 120, rz: 100, h: 20 },
     ],
   },
 };
+
+// v6.1：各预设地图的生物群系配色（草地 / 沙滩 / 岩石 / 水色），供渲染层统一着色
+export const MAP_PALETTES = {
+  valley:      { grass: 0x5d8c46, sand: 0xdcc892, rock: 0x8c8477, water: 0x2c6f9e, mud: 0x3d4a3a },
+  coast:       { grass: 0x668f4a, sand: 0xe6d29b, rock: 0x938b7c, water: 0x2878a8, mud: 0x3c4a42 },
+  basin:       { grass: 0x527c54, sand: 0xd2c397, rock: 0x878880, water: 0x296a99, mud: 0x36433f },
+  delta:       { grass: 0x589848, sand: 0xdfd09b, rock: 0x8b8376, water: 0x2e84a6, mud: 0x3a4c40 },
+  canyon:      { grass: 0x8a8a4a, sand: 0xd8b47c, rock: 0xa45b3c, water: 0x2c7c98, mud: 0x4a3b2e },
+  archipelago: { grass: 0x57a04b, sand: 0xeedfb0, rock: 0x918775, water: 0x2398b4, mud: 0x3d5a4a },
+};
+export function getMapPalette(id) { return MAP_PALETTES[id] || MAP_PALETTES.valley; }
 
 for (const h of RAW.canyon.hills) h.flat = true;
 function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -171,7 +212,7 @@ function getMapEngine(id) {
   const raw = RAW[id] || RAW.valley;
   if (raw.legacy) { const e = { legacy: true }; _cache.set(id, e); return e; }
   const channels = (raw.channels || []).map(buildChannel);
-  const eng = { legacy: false, channels, lakes: raw.lakes || [], hills: raw.hills || [] };
+  const eng = { legacy: false, channels, lakes: raw.lakes || [], hills: raw.hills || [], islands: raw.islands || [] };
   // 河道空间网格：48 单位一格，加速 25 万格地形构建
   const GS = 48, HALF = 2000;
   const gw = Math.ceil(4000 / GS) + 2;
@@ -230,6 +271,20 @@ export function mapLakeDepth(eng, wx, wz) {
     const t = clamp01((1 - q) / 0.55);
     const v = smooth(t);
     if (v > d) d = v;
+  }
+  // v6.1：群岛陆地（多椭圆重叠成岛，边缘自然沙滩过渡；陆地内部把海水深度压为 0）
+  if (eng.islands && eng.islands.length && d > 0) {
+    let landF = 0;
+    for (let k = 0; k < eng.islands.length; k++) {
+      const I = eng.islands[k];
+      const dx = wx - I.x, dz = wz - I.z;
+      if (Math.abs(dx) > I.rx * 1.45 || Math.abs(dz) > I.rz * 1.45) continue;
+      const q = ellipseNoise(dx, dz, I.rx, I.rz, I.rx * 0.6 + I.x * 0.013);
+      if (q >= 1.0) continue;
+      const f = 1 - smooth(clamp01((q - 0.84) / 0.16));
+      if (f > landF) landF = f;
+    }
+    d *= 1 - landF;
   }
   return d;
 }

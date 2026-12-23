@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v6.0）</title>
+  <title>天际线 Web · 城市建造原型（v6.1）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -345,32 +345,32 @@
 
   <!-- 底部工具栏 -->
   <div id="toolbar" class="panel">
-    <button class="tool active" data-tool="none"><b>🖱</b><span>视角</span></button>
-    <button class="tool" data-tool="road"><b>🛣️</b><span>道路</span></button>
-    <button class="tool" data-tool="zone1"><b>🏠</b><span>住宅 ¥8</span></button>
-    <button class="tool" data-tool="zone2"><b>🏬</b><span>商业 ¥8</span></button>
-    <button class="tool" data-tool="zone3"><b>🏭</b><span>工业 ¥8</span></button>
-    <button class="tool" data-tool="power"><b>⚡</b><span>电力</span></button>
-    <button class="tool" data-tool="water"><b>💧</b><span>供水</span></button>
-    <button class="tool more-item" data-tool="zone4"><b>🏢</b><span>办公 ¥8</span></button>
-    <button class="tool more-item" data-tool="service"><b>🏥</b><span>市政服务</span></button>
-    <button class="tool more-item" data-tool="landmark"><b>🗼</b><span>地标</span></button>
-    <button class="tool more-item" data-tool="busroute"><b>🚌</b><span>公交线路</span></button>
-    <button class="tool more-item" data-tool="terrain"><b>⛰️</b><span>地形</span></button>
-    <button class="tool more-item" data-tool="expand"><b>🗺️</b><span>扩地</span></button>
-    <button class="tool danger more-item" data-tool="bulldoze"><b>💥</b><span>推土机</span></button>
+    <button class="tool active" data-tool="none"><b></b><span>视角</span></button>
+    <button class="tool" data-tool="road"><b></b><span>道路</span></button>
+    <button class="tool" data-tool="zone1"><b></b><span>住宅 ¥8</span></button>
+    <button class="tool" data-tool="zone2"><b></b><span>商业 ¥8</span></button>
+    <button class="tool" data-tool="zone3"><b></b><span>工业 ¥8</span></button>
+    <button class="tool" data-tool="power"><b></b><span>电力</span></button>
+    <button class="tool" data-tool="water"><b></b><span>供水</span></button>
+    <button class="tool more-item" data-tool="zone4"><b></b><span>办公 ¥8</span></button>
+    <button class="tool more-item" data-tool="service"><b></b><span>市政服务</span></button>
+    <button class="tool more-item" data-tool="landmark"><b></b><span>地标</span></button>
+    <button class="tool more-item" data-tool="busroute"><b></b><span>公交线路</span></button>
+    <button class="tool more-item" data-tool="terrain"><b></b><span>地形</span></button>
+    <button class="tool more-item" data-tool="expand"><b></b><span>扩地</span></button>
+    <button class="tool danger more-item" data-tool="bulldoze"><b></b><span>推土机</span></button>
     <!-- v2.7 手机界面「更多」：默认只显示 7 个高频工具，点它展开全部；PC 界面隐藏 -->
-    <button class="tool" id="dock-more" title="展开 / 收起更多工具（办公、市政服务、地标、公交线路、地形、扩地、推土机）"><b>⋯</b><span>更多</span></button>
+    <button class="tool" id="dock-more" title="展开 / 收起更多工具（办公、市政服务、地标、公交线路、地形、扩地、推土机）"><b></b><span>更多</span></button>
   </div>
 
   <!-- v1.9 手机界面：抽屉遮罩 + 右侧浮动按钮列（PC 模式下隐藏） -->
   <div id="m-backdrop"></div>
   <div id="m-fab">
-    <button id="m-menu" title="主菜单：存档 / 画质 / 界面模式"><b>☰</b><span>菜单</span></button>
-    <button id="m-undo" title="撤销上一步"><b>↩</b><span>撤销</span></button>
-    <button id="m-layers" title="数据图层"><b>🗺</b><span id="m-layers-label">图层</span></button>
-    <button id="m-stats" title="需求与税率"><b>📊</b><span>数据</span></button>
-    <button id="m-opts" title="当前工具的选项（道路类型 / 密度 / 设施种类）"><b>⚙</b><span id="m-opts-label">选项</span></button>
+    <button id="m-menu" title="主菜单：存档 / 画质 / 界面模式"><b></b><span>菜单</span></button>
+    <button id="m-undo" title="撤销上一步"><b></b><span>撤销</span></button>
+    <button id="m-layers" title="数据图层"><b></b><span id="m-layers-label">图层</span></button>
+    <button id="m-stats" title="需求与税率"><b></b><span>数据</span></button>
+    <button id="m-opts" title="当前工具的选项（道路类型 / 密度 / 设施种类）"><b></b><span id="m-opts-label">选项</span></button>
   </div>
 
   <!-- 左下：操作提示（精简版；完整说明放在 title 里，鼠标悬停可看） -->
@@ -380,8 +380,7 @@
     触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照</span>
   </div>
 
-  <!-- v4.0：城际高速边缘指引箭头（未打通时指向高速末端）与市民反馈气泡 -->
-<div id="ext-guide"></div>
+  <!-- 市民反馈气泡 -->
 <div id="bubbles"></div>
 <div id="perf-panel" class="panel hidden"></div>
 <div id="toast"></div>

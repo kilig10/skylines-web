@@ -9,7 +9,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { N, CELL, WORLD, ZONE_INFO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isPathType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE, cvdRGB, cvdHex, getActiveMapId } from '../core/config.js';
-import { mapEngine, riverRibbonPath } from '../core/maps.js';
+import { mapEngine, mapLakeDepth, riverRibbonPath, getMapPalette } from '../core/maps.js';
 import { rushFactor, jamOfLoad, hourOf } from '../core/traffic.js';
 import { computeCap } from '../core/city.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
@@ -512,6 +512,13 @@ export function createView(container) {
   const groundPos = groundGeo.attributes.position;
   const groundColArr = new Float32Array(groundPos.count * 3);
   // v2.3：单个地面顶点的高度与颜色（同时考虑基础地貌 + 玩家地形改造叠层；顶点取四周四格增量的平均 → 坡面圆滑）
+  // v6.1：按地图预设取生物群系配色（草地/沙/岩/水/淤泥），地面顶点色直接写目标色，贴图只负责细节明暗
+  function paletteColors(id) {
+    const p = getMapPalette(id);
+    const mk = (h) => new THREE.Color(h);
+    return { grass: mk(p.grass), sand: mk(p.sand), rock: mk(p.rock), water: mk(p.water), mud: mk(p.mud) };
+  }
+  let palNow = paletteColors(getActiveMapId());
   function paintGroundVertex(i, wx, wz) {
     const cx = Math.floor((wx + HALF) / CELL), cz = Math.floor((wz + HALF) / CELL);
     let acc = 0, cnt = 0;
@@ -526,35 +533,54 @@ export function createView(container) {
     groundPos.setY(i, y);
     const d = y < 0 ? clamp(-y / RIVER.depth, 0, 1) : 0;
     const hill = y > 0 ? y : 0;
-    let r = 1, g = 1, b = 1;
+    let r, g, b;
     if (d > 0) {
-      // 沙滩（更亮的暖黄）→ 浅水 → 水下淤泥
-      const t = clamp(d / 0.32, 0, 1);
-      r = 1.06 - 0.10 * t; g = 1.0 - 0.14 * t; b = 0.74 - 0.3 * (t * 0.5);
-      const u = clamp((d - 0.3) / 0.5, 0, 1);
-      r = r + (0.30 - r) * u; g = g + (0.36 - g) * u; b = b + (0.36 - b) * u;
+      // 沙滩（浅水透出暖沙）→ 浅水 → 水下淤泥（随水深压暗）
+      const t = clamp(d / 0.30, 0, 1);
+      const u = clamp((d - 0.26) / 0.55, 0, 1);
+      const sr = palNow.sand.r * 1.08, sg2 = palNow.sand.g * 1.06, sb = palNow.sand.b * 0.98;
+      r = sr + (palNow.mud.r - sr) * u * 0.82;
+      g = sg2 + (palNow.mud.g - sg2) * u * 0.82;
+      b = sb + (palNow.mud.b - sb) * u * 0.82;
+      const dim = 1 - 0.18 * t;
+      r *= dim; g *= dim; b *= dim;
     } else {
-      // 草地明暗斑块：两层正弦噪声，模拟日照斑驳 / 土壤干湿
+      // 草地明暗斑块：两层正弦噪声（世界坐标锚定），模拟日照斑驳 / 土壤干湿
       const n1 = Math.sin(wx * 0.019 + Math.sin(wz * 0.014) * 1.7) * Math.sin(wz * 0.021 + Math.sin(wx * 0.012) * 1.4);
       const n2 = Math.sin((wx + wz) * 0.053 + 1.2) * Math.sin((wx - wz) * 0.047);
-      const bright = 0.9 + 0.15 * n1 + 0.06 * n2;
+      const bright = 0.90 + 0.16 * n1 + 0.06 * n2;
       const wet = clamp(-n1, 0, 1);
-      r = bright * (1 - 0.10 * wet);
-      g = bright * (1 - 0.03 * wet);
-      b = bright * (1 - 0.10 * wet);
-      // v2.3：水边低地一圈亮沙滩（让湖岸线更清楚）
-      if (hill < 0.55) {
-        const sT = 1 - clamp(hill / 0.55, 0, 1);
-        r += (1.18 - r) * sT * 0.85; g += (1.06 - g) * sT * 0.85; b += (0.72 - b) * sT * 0.85;
+      r = palNow.grass.r * bright * (1 - 0.10 * wet);
+      g = palNow.grass.g * bright * (1 - 0.04 * wet);
+      b = palNow.grass.b * bright * (1 - 0.10 * wet);
+      // v6.1 修复：只在紧邻水面（1~2 格）的低地铺亮沙滩，避免整片平原都被误染成沙色
+      if (hill < 0.9) {
+        const TM = terrainMap();
+        let near = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dz) continue;
+            const ax = cx + dx, az = cz + dz;
+            if (ax < 0 || az < 0 || ax >= N || az >= N) continue;
+            if (TM.depth[az * N + ax] > 0.02) {
+              const dd = Math.sqrt(dx * dx + dz * dz);
+              const f = 1 - clamp((dd - 0.35) / 1.15, 0, 1);
+              if (f > near) near = f;
+            }
+          }
+        }
+        const sT = near * (1 - clamp(hill / 0.9, 0, 1)) * 0.92;
+        if (sT > 0.01) { r += (palNow.sand.r * 1.10 - r) * sT; g += (palNow.sand.g * 1.08 - g) * sT; b += (palNow.sand.b * 0.96 - b) * sT; }
       }
-      if (hill > 0.03) {
+      if (hill > 0.05) {
         const ridge = 0.5 + 0.5 * Math.sin(wx * 0.19 + wz * 0.12) * Math.sin(wz * 0.17 - wx * 0.07 + 0.7);
-        const grassT = clamp(hill / 4.5, 0, 1);
-        r *= 1 - 0.20 * grassT; g *= 1 - 0.10 * grassT; b *= 1 - 0.18 * grassT;
-        const rockT = clamp((hill - 5.0) / 8.0, 0, 1) * (0.82 + 0.18 * ridge);
-        r += (1.95 + 0.5 * ridge - r) * rockT;
-        g += (1.02 + 0.30 * ridge - g) * rockT;
-        b += (2.15 + 0.45 * ridge - b) * rockT;
+        const grassT = clamp(hill / 5.0, 0, 1);
+        r *= 1 - 0.10 * grassT; g *= 1 - 0.05 * grassT; b *= 1 - 0.08 * grassT;
+        const rockT = clamp((hill - 4.2) / 7.2, 0, 1) * (0.85 + 0.15 * ridge);
+        const rk = 0.82 + 0.34 * ridge;
+        r += (palNow.rock.r * rk - r) * rockT;
+        g += (palNow.rock.g * rk - g) * rockT;
+        b += (palNow.rock.b * rk - b) * rockT;
       }
     }
     groundColArr[i * 3] = r; groundColArr[i * 3 + 1] = g; groundColArr[i * 3 + 2] = b;
@@ -571,23 +597,57 @@ export function createView(container) {
   grassNrm.repeat.set(N, N);
   const groundMat = new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassNrm, normalScale: new THREE.Vector2(0.5, 0.5), vertexColors: true, roughness: 0.95, metalness: 0.0 });
   const groundSsr = injectSsrMask(groundMat, 0);
+  // v6.1：积雪改为地面材质着色器内混合（世界坐标锚定），彻底去掉与地面共面的透明雪盖层——
+  // 不再出现随镜头滑动/闪烁，也不再因雪盖遮罩把湖岸河岸留成一圈绿色的“春天”。
+  const snowAmtU = { value: 0 };
+  const groundOBC = groundMat.onBeforeCompile;
+  groundMat.onBeforeCompile = (shader) => {
+    groundOBC(shader);
+    shader.uniforms.uSnowAmt = snowAmtU;
+    shader.vertexShader = 'varying vec3 vSnowWPos;\nvarying vec3 vSnowNrm;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n\tvSnowWPos = (modelMatrix * vec4(position, 1.0)).xyz;\n\tvSnowNrm = normalize(mat3(modelMatrix) * normal);'
+    );
+    shader.fragmentShader = 'uniform float uSnowAmt;\nvarying vec3 vSnowWPos;\nvarying vec3 vSnowNrm;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        float snA = uSnowAmt;
+        if (snA > 0.001) {
+          // 世界锚定的积雪斑块（叠加两层低频扰动；陡坡/迎风处雪更薄，平地更厚）
+          float sn1 = sin(vSnowWPos.x * 0.017 + 1.3) * sin(vSnowWPos.z * 0.021 + 0.4);
+          float sn2 = sin(vSnowWPos.x * 0.061 + vSnowWPos.z * 0.047) * 0.5 + sin(vSnowWPos.z * 0.089 - vSnowWPos.x * 0.053) * 0.5;
+          float flatN = smoothstep(0.45, 0.92, vSnowNrm.y);
+          float sn = clamp(snA * (0.74 + 0.22 * sn1 + 0.10 * sn2) * mix(0.42, 1.0, flatN), 0.0, 0.96);
+          vec3 snowCol = vec3(0.90, 0.935, 0.98);
+          diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, sn);
+        }
+      }`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, 0.82, clamp(uSnowAmt, 0.0, 1.0));`
+    );
+  };
+  groundMat.customProgramCacheKey = () => 'ssr-mask-snow';
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.receiveShadow = true;
   scene.add(ground);
-  // v5.0：地面材质分区（岩土 / 沙地 / 雪线）——按坡度与高度生成的细节贴花层（InstancedMesh，贴地微微抬起）
+  // v5.0：地面材质分区（岩土贴花）——按坡度与高度生成，颜色跟随地图配色；不再有四季常驻的白色假雪斑
   const ROCK_N = 900;
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x8d877c, roughness: 0.96, metalness: 0.0, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.96, metalness: 0.0, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
   const rockMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 9).rotateX(-Math.PI / 2), rockMat, ROCK_N);
   rockMesh.frustumCulled = false; rockMesh.count = 0; rockMesh.visible = false; rockMesh.renderOrder = 1;
   scene.add(rockMesh);
   let rockBuilt = -1;
   function rebuildRockDetails() {
-    // 在山丘坡面（高度 2.5~7）与雪线（>7.5）上铺岩块 / 雪斑，让山体不再是一张绿纸；每个地形版本只重建一次
     const TM = terrainMap();
     if (rockBuilt === TM.ver) return;
     rockBuilt = TM.ver;
     let n = 0;
     const step = 7;
+    const rk = palNow.rock;
     for (let z = 4; z < N && n < ROCK_N; z += step) {
       for (let x = 4; x < N && n < ROCK_N; x += step) {
         const h = TM.hill[z * N + x];
@@ -600,8 +660,9 @@ export function createView(container) {
         dummy.scale.set(sc, 1, sc * (0.6 + hashRnd(z * N + x, 605) * 0.8));
         dummy.updateMatrix();
         rockMesh.setMatrixAt(n, dummy.matrix);
-        const snowCap = h > 7.2;
-        rockMesh.setColorAt(n, tmpColor.setHex(snowCap ? 0xe8eef6 : 0x8d877c));
+        const tone = 0.78 + hashRnd(z * N + x, 606) * 0.42;
+        tmpColor.setRGB(rk.r * tone, rk.g * tone, rk.b * tone);
+        rockMesh.setColorAt(n, tmpColor);
         n++;
       }
     }
@@ -610,41 +671,7 @@ export function createView(container) {
     if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
     dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
   }
-  // 冬季积雪层：与地面同形的白色盖层（只覆盖草地/河岸，道路建筑因深度测试仍在上面），透明度随冬季强度变化
-  const snowMat = new THREE.MeshStandardMaterial({ color: 0xdde8f4, roughness: 0.9, metalness: 0.0, transparent: true, opacity: 0, depthWrite: false });
-  const snowGround = new THREE.Mesh(groundGeo, snowMat);
-  snowGround.position.y = 0.06;
-  snowGround.receiveShadow = true;
-  snowGround.visible = false;
-  snowGround.renderOrder = 1;
-  scene.add(snowGround);
-  // 积雪遮罩（alphaMap）：道路与河道透空（路面扫过雪、河面不结白盖），其余草地/空地覆盖
-  // v2.2：500 格地图，每格 2px（1000×1000 画布）；水域部分一次性预渲染成底图，之后每次修路只需重画道路镂空
-  const SM_S = 2, SM_PX = N * SM_S;
-  const snowMaskCv = document.createElement('canvas');
-  snowMaskCv.width = snowMaskCv.height = SM_PX;
-  const snowMaskCtx = snowMaskCv.getContext('2d');
-  const snowMaskTex = new THREE.CanvasTexture(snowMaskCv);
-  snowMaskTex.magFilter = THREE.LinearFilter;
-  snowMaskTex.minFilter = THREE.LinearFilter;
-  snowMaskTex.generateMipmaps = false;
-  snowMat.alphaMap = snowMaskTex;
-  const snowWaterCv = document.createElement('canvas');
-  snowWaterCv.width = snowWaterCv.height = SM_PX;
-  const snowWaterCtx = snowWaterCv.getContext('2d');
-  function rebuildSnowWater() {
-    // v4.0 修复：底图必须是「透明底 + 仅水面黑色」，之前整张填黑再被 updateSnowMask 叠加，导致积雪盖层始终全黑看不见
-    snowWaterCtx.clearRect(0, 0, SM_PX, SM_PX);
-    snowWaterCtx.fillStyle = '#000000';
-    const TM = terrainMap();
-    for (let z = 0; z < N; z++) {
-      for (let x = 0; x < N; x++) {
-        if (TM.depth[z * N + x] > 0.02) snowWaterCtx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2); // 河道、湖泊与挖出的水面都不积雪
-      }
-    }
-  }
-  rebuildSnowWater();
-  let snowMaskKey = -1;
+  // v6.1：旧的透明雪盖层与积雪遮罩已移除（雪由 groundMat 着色器世界锚定混合，见上）
   // v2.3：地形改造后局部刷新地面网格（x0..x1 / z0..z1 为格坐标；不传则全图重刷）
   function refreshTerrain(x0, z0, x1, z1) {
     const ax0 = Math.max(0, (x0 === undefined ? 0 : x0)), az0 = Math.max(0, (z0 === undefined ? 0 : z0));
@@ -659,31 +686,7 @@ export function createView(container) {
     groundGeo.computeVertexNormals();
     groundGeo.attributes.normal.needsUpdate = true;
     groundGeo.computeBoundingSphere();
-    rebuildSnowWater();
-    snowMaskKey = -1;
   }
-  function updateSnowMask(s) {
-    let key = 0;
-    for (let i = 0; i < s.roads.length; i++) if (s.roads[i]) key += i * s.roads[i];
-    if (key === snowMaskKey) return;
-    snowMaskKey = key;
-    const ctx = snowMaskCtx;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, SM_PX, SM_PX);
-    ctx.drawImage(snowWaterCv, 0, 0);
-    // 有道路的格子极少：只对非零道路画黑色镂空（隧道在地下不镂空）
-    for (let z = 0; z < N; z++) {
-      for (let x = 0; x < N; x++) {
-        const t = s.roads[z * N + x];
-        if (t > 0 && !isTunnelType(t)) {
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(x * SM_S - 1, z * SM_S - 1, SM_S + 2, SM_S + 2);
-        }
-      }
-    }
-    snowMaskTex.needsUpdate = true;
-  }
-
   // ---------------- 河道水面 ----------------
   const waterNormal = makeWaterNormalTexture();
   waterNormal.repeat.set(3, 1);
@@ -741,9 +744,20 @@ export function createView(container) {
       }
       paths.push(pts);
     } else {
-      for (const ch of mapEngine(mid).channels) {
+      const eng = mapEngine(mid);
+      for (const ch of eng.channels) {
         const rib = riverRibbonPath(ch);
-        paths.push(rib.map((p) => ({ x: p.x, z: p.z, nx: p.nx, nz: p.nz, hw: p.hw, y: RIVER.waterY })));
+        const pts = rib.map((p) => ({ x: p.x, z: p.z, nx: p.nx, nz: p.nz, hw: p.hw, y: RIVER.waterY }));
+        if (eng.islands && eng.islands.length) {
+          // v6.1：群岛地图只在岛屿范围内画河带，入海后的河段不再叠加在海面上（避免海上出现浅色虚线）
+          let grp = [];
+          const flush = () => { if (grp.length > 3) paths.push(grp); grp = []; };
+          for (const p of pts) {
+            if (mapLakeDepth(eng, p.x, p.z) > 0.45) { flush(); continue; }
+            grp.push(p);
+          }
+          flush();
+        } else paths.push(pts);
       }
     }
     for (const pts of paths) { buildRiverRibbon(pts, 0, 0, riverMat); buildRiverRibbon(pts, 2.6, -0.17, riverShallowMat); }
@@ -5054,7 +5068,7 @@ export function createView(container) {
   let extDecorSig = '';
   function rebuildExtDecor(s) {
     const ext = s.external;
-    const sig = ext && ext.stubs ? ext.stubs.map((st) => st.id + ':' + st.cells.length + ':' + (st.connected ? 1 : 0)).join('|') : '';
+    const sig = getActiveMapId() + '|' + (ext && ext.stubs ? ext.stubs.map((st) => st.id + ':' + st.cells.length + ':' + (st.connected ? 1 : 0)).join('|') : '');
     if (sig === extDecorSig) return;
     extDecorSig = sig;
     while (extDecorGroup.children.length) { extDecorGroup.remove(extDecorGroup.children[0]); }
@@ -5085,20 +5099,8 @@ export function createView(container) {
         head.position.set(wx + ox, 8.5, wz + oz); extDecorGroup.add(head);
       }
     }
-    // 城外远景天际线：西侧 + 北侧地图边界外的一排高楼剪影（代表「外部城市」）
-    const silMat = new THREE.MeshStandardMaterial({ color: 0x2c3a4e, roughness: 0.85, metalness: 0.1, emissive: 0x0a1826, emissiveIntensity: 0.5 });
-    for (let k = 0; k < 46; k++) {
-      const along = -HALF + (k + 0.5) / 46 * WORLD;
-      const h = 26 + ((k * 37) % 11) * 9 + ((k * 13) % 7) * 4;
-      const w = 46 + ((k * 17) % 5) * 14;
-      const d = 44 + ((k * 7) % 4) * 12;
-      const bw = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), silMat);
-      bw.position.set(-HALF - 70 - ((k * 23) % 4) * 48, h / 2 - 2, along);
-      extDecorGroup.add(bw);
-      const bn = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), silMat);
-      bn.position.set(along, h / 2 - 2, -HALF - 70 - ((k * 19) % 4) * 48);
-      extDecorGroup.add(bn);
-    }
+    // v6.1：移除原先漂浮在地图边界外水面上的远景楼群剪影（各图边界外都是海面，方块像浮在水上的石块）
+    // 城外方向感改由高速入口的龙门架 + 路灯表达
   }
   // 烟花：打通外部城市 / 里程碑庆祝
   const FW_N = 200;
@@ -5358,22 +5360,20 @@ export function createView(container) {
     // 雨天：湿润路面（粗糙度降低、颜色压暗、带一点镜面反射）+ 雨丝粒子
     const wet = rainF;
     ground.material.roughness = 0.95 - 0.46 * wet;
-    // 季节地表底色：春偏嫩绿 / 夏原色 / 秋偏金黄 / 冬偏冷灰（积雪由白色盖层体现）
-    const sgR = 1 + 0.02 * springF + 0.14 * autumnF - 0.02 * winterF;
-    const sgG = 1 + 0.07 * springF - 0.3 * autumnF - 0.04 * winterF;
-    const sgB = 1 - 0.72 * autumnF - 0.05 * winterF;
+    // 季节地表底色：春偏嫩绿 / 夏原色 / 秋偏金黄 / 冬偏冷灰（积雪由地面着色器按世界坐标混合，不随镜头移动）
+    const sgR = 1 + 0.02 * springF + 0.16 * autumnF - 0.03 * winterF;
+    const sgG = 1 + 0.07 * springF - 0.26 * autumnF - 0.05 * winterF;
+    const sgB = 1 - 0.06 * springF - 0.78 * autumnF - 0.06 * winterF;
     ground.material.color.setRGB(sgR * (1 - 0.36 * wet), sgG * (1 - 0.34 * wet), sgB * (1 - 0.28 * wet));
-    // 冬季积雪盖层：透明度随冬季强度淡入淡出
-    if (winterF > 0.01) updateSnowMask(s);
-    // v2.7：积雪更厚更白——透明度随累积度升高，地面也向雪白冷色偏移（v4.0：压到 0.74 以内并带冷蓝调，避免整屏过曝发白）
-    snowMat.opacity = (0.6 + 0.14 * snowAccum) * winterF;
-    snowGround.visible = winterF > 0.01;
+    // v6.1：冬季积雪量交给地面材质 uniform（世界锚定）；同时让岩石贴花也随冬季泛白一点
+    snowAmtU.value = clamp((0.80 + 0.15 * snowAccum) * winterF, 0, 0.96);
     if (winterF > 0.01) {
       const sa = snowAccum * winterF;
-      ground.material.color.r += (0.78 - ground.material.color.r) * sa * 0.22;
-      ground.material.color.g += (0.82 - ground.material.color.g) * sa * 0.22;
-      ground.material.color.b += (0.88 - ground.material.color.b) * sa * 0.22;
+      ground.material.color.r += (0.80 - ground.material.color.r) * sa * 0.20;
+      ground.material.color.g += (0.84 - ground.material.color.g) * sa * 0.20;
+      ground.material.color.b += (0.90 - ground.material.color.b) * sa * 0.20;
     }
+    rockMat.color.setRGB(1 - 0.12 * winterF, 1 - 0.09 * winterF, 1 - 0.03 * winterF);
     asphaltMat.roughness = 0.92 - 0.6 * wet;
     asphaltMat.metalness = 0.24 * wet;
     asphaltMat.color.setRGB(1 - 0.32 * wet, 1 - 0.29 * wet, 1 - 0.22 * wet);
@@ -5504,9 +5504,10 @@ export function createView(container) {
     extLampMat.emissiveIntensity = lampF * 3.4; // v4.0：高速路灯夜里点亮
     bloom.strength = 0.18 + lampF * 0.3 + rainF * 0.06;
     scene.environmentIntensity = (0.22 + 0.78 * day) * (1 - 0.25 * rainF);
-    waterMat.color.copy(mixPal('water', day, dusk, cA)).multiplyScalar(1 - 0.3 * rainF);
+    waterMat.color.copy(mixPal('water', day, dusk, cA)).lerp(tmpColor.copy(palNow.water).multiplyScalar(0.48 + 0.64 * day), 0.62).multiplyScalar(1 - 0.3 * rainF);
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
-    riverMat.color.copy(mixPal('river', day, dusk, cA)).multiplyScalar(1 - 0.28 * rainF);
+    riverMat.color.copy(mixPal('river', day, dusk, cA)).lerp(tmpColor.copy(palNow.water).multiplyScalar(0.40 + 0.56 * day), 0.68).multiplyScalar(1 - 0.28 * rainF);
+    riverShallowMat.color.copy(palNow.water).lerp(tmpColor.setHex(0xbfe6e2), 0.42).multiplyScalar(0.55 + 0.55 * day);
     // v5.0：污水超载时河流变浑变暗绿（读 s.sewOver），恢复后自然淡回
     if ((s.sewOver || 0) > 0.02) { const sf = Math.min(1, (s.sewOver || 0) * 1.2); riverMat.color.lerp(tmpColor.setHex(0x4a5a34), 0.5 * sf); }
     riverMat.envMapIntensity = 0.4 + 0.7 * day;
@@ -6052,7 +6053,7 @@ export function createView(container) {
       };
     },
     get season() { return curSeasonKey; },
-    get snowCover() { return snowGround.visible ? +snowMat.opacity.toFixed(2) : 0; },
+    get snowCover() { return +snowAmtU.value.toFixed(2); },
     // v4.0：天气自检（雨强 / 雪强 / 当日雨势强度 / 闪电次数）
     weatherInfo() {
       return {
@@ -6075,9 +6076,16 @@ export function createView(container) {
     showSupplyRoute,
     // v6.0：切换地图后重建河道水面与整张地面
     rebuildMapVisuals() {
+      palNow = paletteColors(getActiveMapId());
+      extDecorSig = ''; // v6.1：切地图后重建外部天际线（群岛不显示、其它地图按新坐标重排）
       buildRiverMesh();
       try { refreshTerrain(); } catch (_) {}
-      snowMaskKey = -1; rockBuilt = -1;
+      rockBuilt = -1;
+      try { rebuildRockDetails(); } catch (_) {}
+      // 水面/河水颜色套用当前地图配色
+      waterMat.color.copy(palNow.water).multiplyScalar(1.0);
+      riverMat.color.copy(palNow.water).multiplyScalar(0.82);
+      riverShallowMat.color.copy(palNow.water).lerp(new THREE.Color(0xbfe6e2), 0.42);
       return { map: riverBuiltMap, rivers: riverGroup.children.length };
     },
     // v6.0：服务覆盖圈（教育 / 医疗 / 消防 / 治安 / 公园 / 公交）渲染数据

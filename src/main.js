@@ -19,6 +19,7 @@ import {
   dailySeed,
 } from './core/expansion.js';
 import { cityDataHtml, dailyHtml, customHtml, keybindHtml, shareCardHtml, toCsv, KEY_ACTIONS } from './ui/v5ui.js';
+import { ICON, roadIcon } from './ui/icons.js'; // v6.1：统一线性 SVG 图标集
 // v6.0：街区政策 / 法令 / 交通管理 / 公交经营 2.0 / 财政 / 出口订单 / 保险 / 顾问 / 评级
 import {
   ensureV6, toggleOrdinance, setDistrictPol, setDistrictName, setSignal, flipOneWaysNear, setFare, setInsurance, buyBond, repayBond,
@@ -135,9 +136,24 @@ function updateLandHint() {
     const compact = isMobileUI() && readPref('skylines-dock-compact', '1') === '1';
     tb.classList.toggle('compact', compact);
     const dm = document.getElementById('dock-more');
-    if (dm) { dm.querySelector('b').textContent = compact ? '⋯' : '▾'; dm.querySelector('span').textContent = compact ? '更多' : '收起'; }
+    if (dm) { dm.querySelector('span').textContent = compact ? '更多' : '收起'; }
   }
 }
+// v6.1：统一 SVG 图标（工具栏 / 手机浮动按钮），替换风格不一的 emoji
+function applySvgIcons() {
+  document.querySelectorAll('#toolbar .tool').forEach((el) => {
+    const k = el.id === 'dock-more' ? 'tool_dock_more' : 'tool_' + (el.dataset.tool || 'none');
+    const b = el.querySelector('b');
+    if (b && ICON[k]) b.innerHTML = ICON[k];
+  });
+  const fm = { 'm-menu': 'fab_menu', 'm-undo': 'fab_undo', 'm-layers': 'fab_layers', 'm-stats': 'fab_stats', 'm-opts': 'fab_opts' };
+  for (const id of Object.keys(fm)) {
+    const el = document.getElementById(id);
+    const b = el && el.querySelector('b');
+    if (b && ICON[fm[id]]) b.innerHTML = ICON[fm[id]];
+  }
+}
+try { applySvgIcons(); } catch (_) {}
 document.getElementById('land-hint-x')?.addEventListener('click', (e) => {
   writePref('skylines-land-hint', '1');
   document.body.classList.remove('show-land');
@@ -690,79 +706,9 @@ function updateV5Camera(dt) {
   }
 }
 
-// ---- v5.0 小地图（重现 + 升级：道路 / 建筑 / 水域 / 视野框 / 问题点闪烁 / 点击跳转） ----
-const mmCanvas = document.createElement('canvas');
-mmCanvas.id = 'v5-minimap'; mmCanvas.width = 360; mmCanvas.height = 360; mmCanvas.title = '小地图：点击跳转镜头；红点=事故，橙点=火灾，黄点=未接通高速';
-document.body.appendChild(mmCanvas);
-const mmCtx = mmCanvas.getContext('2d');
-let mmAcc = 0;
+// ---- v6.1：小地图已按用户要求移除（保留少量兼容接口，不再创建画布与每帧绘制） ----
 let mmIssues = [];
-function drawMiniMap(now) {
-  if (!mmCtx || !state) return;
-  const S = mmCanvas.width;
-  const k = S / N;
-  mmCtx.fillStyle = '#0e1a22'; mmCtx.fillRect(0, 0, S, S);
-  // 水域
-  try {
-    const TM = terrainMap();
-    mmCtx.fillStyle = '#1b5570';
-    for (let z = 0; z < N; z += 3) for (let x = 0; x < N; x += 3) if (TM.depth[z * N + x] > 0.08) mmCtx.fillRect(x * k, z * k, 3 * k + 0.6, 3 * k + 0.6);
-  } catch (_) {}
-  // 已解锁区域边界（暗色上叠一点亮）
-  mmCtx.fillStyle = 'rgba(255,255,255,0.04)';
-  if (state.unlocked) {
-    for (let t = 0; t < state.unlocked.length; t++) if (state.unlocked[t]) mmCtx.fillRect((t % 10) * 10 * k, Math.floor(t / 10) * 10 * k, 10 * k, 10 * k);
-  }
-  // 道路
-  const R = state.roads; const list = state._roadList;
-  mmCtx.fillStyle = '#c8d2da';
-  if (list && list.length) { for (let q = 0; q < list.length; q++) { const i = list[q]; mmCtx.fillRect((i % N) * k, ((i / N) | 0) * k, Math.max(1, k), Math.max(1, k)); } }
-  else { for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) { const t = R[z * N + x]; if (t) { mmCtx.fillStyle = t === PATH_TYPE ? '#7fbf8a' : '#c8d2da'; mmCtx.fillRect(x * k, z * k, Math.max(1, k), Math.max(1, k)); } } }
-  // 建筑
-  const bc = { 1: '#56c46a', 2: '#4aa3ff', 3: '#f0b03a', 4: '#35c9b6' };
-  for (const b of (state.buildings || [])) { mmCtx.fillStyle = bc[b.type] || '#aaa'; mmCtx.fillRect(b.x * k, b.z * k, Math.max(1.2, k * 1.2), Math.max(1.2, k * 1.2)); }
-  // 城际高速
-  if (state.external && state.external.stubs) {
-    for (const st of state.external.stubs) {
-      mmCtx.fillStyle = st.connected ? '#48d17a' : '#ffb03a';
-      for (const c of st.cells) mmCtx.fillRect(c[0] * k, c[1] * k, Math.max(1.2, k * 1.3), Math.max(1.2, k * 1.3));
-    }
-  }
-  // 问题点
-  mmIssues = [];
-  const fl = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin((now || performance.now()) / 220));
-  for (const a of (state.accidents || [])) mmIssues.push({ x: a.x, z: a.z, color: '#ff4d4d', label: '交通事故' });
-  for (const f of (state.fires || [])) mmIssues.push({ x: f.x, z: f.z, color: '#ff9a2e', label: '火灾' });
-  for (const st of ((state.external && state.external.stubs) || [])) if (!st.connected && st.end) mmIssues.push({ x: st.end[0], z: st.end[1], color: '#ffd24a', label: '未接通城际高速' });
-  for (const it of mmIssues) {
-    it.nx = (it.x + 0.5) / N; it.ny = (it.z + 0.5) / N;
-    mmCtx.globalAlpha = fl; mmCtx.fillStyle = it.color;
-    mmCtx.beginPath(); mmCtx.arc(it.nx * S, it.ny * S, 6, 0, Math.PI * 2); mmCtx.fill();
-    mmCtx.strokeStyle = '#fff'; mmCtx.lineWidth = 1.5; mmCtx.stroke();
-  }
-  mmCtx.globalAlpha = 1;
-  // 视野框
-  if (view) {
-    const t = view.controls.target;
-    const dc = view.camera.position.distanceTo(t);
-    const rad = clamp(dc * 0.55 / CELL, 6, N * 0.45);
-    const cx = clamp(((t.x + WORLD / 2) / CELL) * k, 0, S), cz = clamp(((t.z + WORLD / 2) / CELL) * k, 0, S), rr = rad * k;
-    mmCtx.strokeStyle = '#ffffff'; mmCtx.lineWidth = 2; mmCtx.globalAlpha = 0.85;
-    mmCtx.strokeRect(clamp(cx - rr, 0, S), clamp(cz - rr, 0, S), Math.min(rr * 2, S), Math.min(rr * 2, S));
-    mmCtx.globalAlpha = 1;
-  }
-  mmCtx.strokeStyle = 'rgba(255,255,255,0.25)'; mmCtx.lineWidth = 2; mmCtx.strokeRect(0, 0, S, S);
-}
-mmCanvas.addEventListener('click', (e) => {
-  if (!view) return;
-  const r = mmCanvas.getBoundingClientRect();
-  const nx = clamp((e.clientX - r.left) / r.width, 0, 1), nz = clamp((e.clientY - r.top) / r.height, 0, 1);
-  let hit = null;
-  for (const it of mmIssues) { if (Math.hypot((it.nx - nx) * r.width, (it.ny - nz) * r.height) < 12) { hit = it; break; } }
-  const tx = hit ? hit.x : Math.floor(nx * N), tz = hit ? hit.z : Math.floor(nz * N);
-  centerCameraAt((tx + 0.5) * CELL - WORLD / 2, (tz + 0.5) * CELL - WORLD / 2);
-  if (hit && hud) hud.toast(`📍 已跳转到：${hit.label}（${hit.x}, ${hit.z}）`, 2000);
-});
+function drawMiniMap() {}
 
 // ---- v5.0 面板与按钮 ----
 function openCityPanel() {
@@ -1171,9 +1117,6 @@ function updateV5Frame(dt, now) {
       if (hud) hud.toast('⌛ 每日挑战超时未完成——可在菜单「📅 每日挑战」重新开始', 4200);
     }
   }
-  // 小地图 4Hz
-  mmAcc += dt;
-  if (mmAcc >= 0.25) { mmAcc = 0; try { drawMiniMap(now); } catch (_) {} }
   // 状态自动刷新（城市数据面板开着时每 0.5 秒刷新内容）
   if (hud && hud.isV5Open && hud.isV5Open()) {
     v5PanelAcc += dt;
@@ -1290,7 +1233,7 @@ window.__skylines = {
     if (name === 'keybind') { if (a === 'reset') { keyBinds = {}; saveKeyBinds(); } else if (a && b) { const conflict = KEY_ACTIONS.find(([id, , def]) => id !== a && (keyBinds[id] || def) === b); if (conflict) return { ok: false, conflict: conflict[1] }; keyBinds[a] = b; saveKeyBinds(); } return { ok: true, keys: { ...keyBinds } }; }
     if (name === 'share') { renderShareCard(); return true; }
     if (name === 'etc') { return buyEtc(state) || 'ok'; }
-    if (name === 'minimap') { drawMiniMap(performance.now()); return { issues: mmIssues.length }; }
+    if (name === 'minimap') { return { issues: [], removed: true }; }
     if (name === 'dispatch') { if (view && view.dispatchServiceAt) return view.dispatchServiceAt(state, a || 1, b ? b[0] : (view.controls.target.x + WORLD / 2) / CELL, b ? b[1] : (view.controls.target.z + WORLD / 2) / CELL, 'fire'); return false; }
     return null;
   },
@@ -1505,8 +1448,7 @@ function applyTerrainAt(x, z) {
   if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
 }
 
-const SERVICE_ICON = { garbage: '🗑️', sewage: '♻️', fire: '🚒', health: '🏥', edu: '🏫', police: '🚓', park: '🌳', bus: '🚌', ferry: '⛴️', metro: '🚇', landmark: '🗼' };
-const ROAD_ICON = { 1: '↔️', 2: '➡️', 3: '🛣️', 4: '🌉', 5: '➡️', 6: '🛣️', 7: '➡️', 8: '🏎️', 9: '🚌', 10: '🌉', 11: '🔄', 12: '🚇' };
+const SERVICE_ICON = { garbage: ICON.svc_garbage, sewage: ICON.svc_sewage, fire: ICON.svc_fire, health: ICON.svc_health, edu: ICON.svc_edu, police: ICON.svc_police, park: ICON.svc_park, bus: ICON.svc_bus, ferry: ICON.svc_ferry, metro: ICON.svc_metro, landmark: ICON.svc_landmark, power: ICON.svc_power, water: ICON.svc_water };
 const fmtMoney = (v) => (v >= 10000 ? `¥${+(v / 10000).toFixed(1)}万` : `¥${v}`);
 
 // ---------- 公交线路（v1.8）：在道路上点选站点，点「完成线路」开通 ----------
@@ -1600,17 +1542,17 @@ function subItems() {
     for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       const r = ROAD_INFO[k];
       const sub = `¥${r.cost} · ${r.kind === 'round' ? '环形' : r.kind === 'tunnel' ? '地下' : `${r.lanes}车道`}${r.kind === 'elev' ? ' · 桥' : r.kind === 'oneway' ? ' · 单行' : r.kind === 'highway' ? ' · 高速' : r.kind === 'bus' ? ' · 公交' : r.kind === 'round' ? ' · 无红绿灯' : r.kind === 'tunnel' ? ' · 穿河' : ''}`;
-      items.push({ key: k, icon: ROAD_ICON[k] || '🛣️', label: r.name, sub, active: opt.road === k, title: `${r.name}：${r.desc}（造价 ¥${r.cost}/格，维护 ¥${r.upkeep}/月）` });
+      items.push({ key: k, icon: roadIcon(k), label: r.name, sub, active: opt.road === k, title: `${r.name}：${r.desc}（造价 ¥${r.cost}/格，维护 ¥${r.upkeep}/月）` });
     }
   } else if (tool === 'zone1' || tool === 'zone2' || tool === 'zone3' || tool === 'zone4') {
     const t = Number(tool.slice(4));
     for (let dd = 0; dd < 3; dd++) {
-      items.push({ key: dd, icon: dd === 0 ? '▫️' : dd === 1 ? '◽' : '⬜', label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd, title: `${DENS_INFO[dd].name}：${dd === 0 ? '占地小、长得快，人口/岗位容量低' : dd === 1 ? '中等密度，容量与生长速度均衡' : '高密度，容量最大但长出最慢'}（最高 ${DENS_INFO[dd].maxLevel} 级）` });
+      items.push({ key: dd, icon: ICON['density_' + dd], label: DENS_INFO[dd].name, sub: `最高 ${DENS_INFO[dd].maxLevel} 级`, active: dens[t] === dd, title: `${DENS_INFO[dd].name}：${dd === 0 ? '占地小、长得快，人口/岗位容量低' : dd === 1 ? '中等密度，容量与生长速度均衡' : '高密度，容量最大但长出最慢'}（最高 ${DENS_INFO[dd].maxLevel} 级）` });
     }
     // v2.4：工业区细分产业（农业 / 林业 / 矿业 / 石油）
     if (t === 3) {
       for (const sp of IND_SPECS) {
-        items.push({ key: 'ind:' + sp.id, icon: sp.icon, label: sp.name, sub: `税×${sp.tax} · 污染×${sp.poll}`, active: (opt.zone3Ind || 0) === sp.id, title: `${sp.name}：${sp.desc}` });
+        items.push({ key: 'ind:' + sp.id, icon: ICON['ind_' + sp.id] || sp.icon, label: sp.name, sub: `税×${sp.tax} · 污染×${sp.poll}`, active: (opt.zone3Ind || 0) === sp.id, title: `${sp.name}：${sp.desc}` });
       }
     }
   } else if (tool === 'power' || tool === 'water' || tool === 'service' || tool === 'landmark') {
@@ -1637,16 +1579,16 @@ function subItems() {
   } else if (tool === 'terrain') {
     for (const k of Object.keys(TERRAIN_OPS)) {
       const o = TERRAIN_OPS[k];
-      items.push({ key: k, icon: o.icon, label: o.name, sub: o.sub, active: opt.terrain === k, title: o.desc });
+      items.push({ key: k, icon: ICON['ter_' + k] || o.icon, label: o.name, sub: o.sub, active: opt.terrain === k, title: o.desc });
     }
   } else if (tool === 'busroute') {
     const routes = state.busRoutes || [];
     if (busDraftStops.length) {
-      items.push({ key: 'finish', icon: '✅', label: `完成线路（${busDraftStops.length} 站）`, sub: '开通后生效', active: busDraftStops.length >= 2, title: '把草稿站点连成一条公交线路（至少 2 站）' });
-      items.push({ key: 'undo', icon: '↩️', label: '撤销上一站', sub: '', active: false, title: '去掉最后一个草稿站点' });
-      items.push({ key: 'clear', icon: '🗑️', label: '清空草稿', sub: '', active: false, title: '清空所有尚未成线的草稿站点' });
+      items.push({ key: 'finish', icon: ICON.bus_finish, label: `完成线路（${busDraftStops.length} 站）`, sub: '开通后生效', active: busDraftStops.length >= 2, title: '把草稿站点连成一条公交线路（至少 2 站）' });
+      items.push({ key: 'undo', icon: ICON.bus_undo, label: '撤销上一站', sub: '', active: false, title: '去掉最后一个草稿站点' });
+      items.push({ key: 'clear', icon: ICON.bus_clear, label: '清空草稿', sub: '', active: false, title: '清空所有尚未成线的草稿站点' });
     } else if (!routes.length) {
-      items.push({ key: 'hint', icon: '🚌', label: '点击道路添加站点', sub: '至少 2 站 · 需公交覆盖', active: false, title: '先建一座公交总站让道路获得公交覆盖，再在覆盖的道路上点选站点（点已有草稿站点可取消）' });
+      items.push({ key: 'hint', icon: ICON.bus_hint, label: '点击道路添加站点', sub: '至少 2 站 · 需公交覆盖', active: false, title: '先建一座公交总站让道路获得公交覆盖，再在覆盖的道路上点选站点（点已有草稿站点可取消）' });
     }
     let busEco = null;
     try { busEco = routes.length ? computeBusEconomy(state) : null; } catch (_) {}
@@ -1656,17 +1598,17 @@ function subItems() {
         const crowdPct = Math.round(ln.crowd * 100);
         const stTxt = ln.crowded ? `⚠️拥挤 ${crowdPct}%` : `满载 ${crowdPct}%`;
         items.push({
-          key: 'del:' + i, icon: '🚏', label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: `${stTxt} · 客 ${ln.riders} · ¥${ln.inc}/月${ln.extra ? ` · 加开${ln.extra}档` : ''}`, active: false,
+          key: 'del:' + i, icon: ICON.bus_stop, label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: `${stTxt} · 客 ${ln.riders} · ¥${ln.inc}/月${ln.extra ? ` · 加开${ln.extra}档` : ''}`, active: false,
           title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点 · 月客流 ${ln.riders}/${ln.cap} 人次（${stTxt}）· 月票款 ¥${ln.inc}。点一下删除这条线路（删除前会保存撤销点）`,
         });
         if (ln.crowded || ln.crowd > 0.8) {
           items.push({
-            key: 'add:' + i, icon: '➕', label: `线路 ${i + 1} 加开班次${ln.extra ? `（已 ${ln.extra}/3 档）` : ''}`, sub: '运力 +35% · +¥220/月', active: false,
+            key: 'add:' + i, icon: ICON.bus_add, label: `线路 ${i + 1} 加开班次${ln.extra ? `（已 ${ln.extra}/3 档）` : ''}`, sub: '运力 +35% · +¥220/月', active: false,
             title: `给线路 ${i + 1} 加开 1 档班次：运力 +35%（满载率降到约 ${Math.round(ln.riders / (ln.cap * 1.35) * 100)}%），运营费 +¥220/月，最多 3 档`,
           });
         }
       } else {
-        items.push({ key: 'del:' + i, icon: '🚏', label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: '点击删除', active: false, title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点，点一下删除这条线路` });
+        items.push({ key: 'del:' + i, icon: ICON.bus_stop, label: `线路 ${i + 1} · ${r.stops.length} 站`, sub: '点击删除', active: false, title: `已开通的公交线路 ${i + 1}：${r.stops.length} 个站点，点一下删除这条线路` });
       }
     });
   }
@@ -2533,64 +2475,9 @@ function currentAmbience() {
 }
 
 // ---------- v4.0：城际高速指引 / 市民气泡 / 性能诊断 / 延时摄影 / 界面语言 ----------
-// 1) 高速末端边缘指引：未打通时在屏幕边缘（或末端正上方）显示方向箭头 + 距镜头米数
-const extGuideEl = document.getElementById('ext-guide');
-let extArrowEl = null, extRingEl = null, extTagEl = null;
+// 1) 高速末端浮动指引已按用户要求移除（不再显示地面箭头与「距镜头」距离标识）
 const guideInfo = { visible: false, x: 0, y: 0, tag: '', mode: '' };
-if (extGuideEl) {
-  extArrowEl = document.createElement('div');
-  extArrowEl.className = 'ext-arrow';
-  extArrowEl.innerHTML = '<div class="ext-ring">➤</div><span class="ext-tag"></span>';
-  extArrowEl.style.display = 'none';
-  extGuideEl.appendChild(extArrowEl);
-  extRingEl = extArrowEl.querySelector('.ext-ring'); extTagEl = extArrowEl.querySelector('.ext-tag');
-}
-let extGuideSig = '';
-function hideExtGuide() {
-  if (extArrowEl && extArrowEl.style.display !== 'none') { extArrowEl.style.display = 'none'; }
-  guideInfo.visible = false;
-}
-function updateExtGuide() {
-  if (!extArrowEl || !view || !view.projectCell) { hideExtGuide(); return; }
-  const ext = state.external;
-  if (!ext || !ext.stubs || !ext.stubs.length || ext.connected) { hideExtGuide(); return; }
-  const t = view.controls.target;
-  let best = null, bestD = Infinity;
-  for (const st of ext.stubs) {
-    if (st.connected || !st.end) continue;
-    const wx = (st.end[0] + 0.5) * CELL - WORLD / 2, wz = (st.end[1] + 0.5) * CELL - WORLD / 2;
-    const d = Math.hypot(wx - t.x, wz - t.z);
-    if (d < bestD) { bestD = d; best = { cx: st.end[0], cz: st.end[1] }; }
-  }
-  if (!best) { hideExtGuide(); return; }
-  const p = view.projectCell(best.cx, best.cz, 6);
-  const w = window.innerWidth, h = window.innerHeight;
-  const meters = Math.max(1, Math.round(bestD));
-  let sx, sy, mode, tag, deg = 0, glyph = '➤';
-  if (p.onScreen && !p.behind) {
-    sx = p.x; sy = p.y; mode = 'point'; glyph = '▼'; tag = `高速末端 · 距镜头 ${meters} m`;
-  } else {
-    let dx = p.nx, dy = -p.ny;
-    if (p.behind) { dx = -dx; dy = -dy; }
-    if (!isFinite(dx) || !isFinite(dy) || (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4)) { dx = 0; dy = 1; }
-    const pad = isMobileUI() ? 54 : 84;
-    const k = Math.min((w / 2 - pad) / Math.max(1e-4, Math.abs(dx)), (h / 2 - pad) / Math.max(1e-4, Math.abs(dy)));
-    sx = clamp(w / 2 + dx * k, pad, w - pad); sy = clamp(h / 2 + dy * k, pad, h - pad);
-    deg = Math.atan2(dy, dx) * 180 / Math.PI;
-    mode = 'edge'; tag = `外部城市高速 · ${meters} m`;
-  }
-  const sig = `${Math.round(sx)},${Math.round(sy)},${mode},${tag}`;
-  guideInfo.visible = true; guideInfo.x = Math.round(sx); guideInfo.y = Math.round(sy); guideInfo.tag = tag; guideInfo.mode = mode;
-  if (sig === extGuideSig) return;
-  extGuideSig = sig;
-  extArrowEl.style.display = '';
-  extArrowEl.classList.toggle('at-point', mode === 'point');
-  extArrowEl.style.left = Math.round(sx) + 'px';
-  if (isMobileUI()) extArrowEl.style.top = ''; else extArrowEl.style.top = Math.round(sy) + 'px';
-  extRingEl.textContent = glyph;
-  extRingEl.style.transform = mode === 'point' ? '' : `rotate(${deg.toFixed(0)}deg)`;
-  extTagEl.textContent = tag;
-}
+function updateExtGuide() {}
 
 // 2) 市民气泡：缺货商店 / 堆货工厂 / 停电停水建筑的实时抱怨
 const bubEl = document.getElementById('bubbles');
@@ -2802,10 +2689,13 @@ function applyLang(lang) {
     const els = root.querySelectorAll('button, .tool, .dvbtn');
     for (const el of els) {
       if (el.id === 'btn-lang') continue;
-      if (el.dataset.zh === undefined) el.dataset.zh = el.textContent.trim();
+      // v6.1：按钮内改为统一 SVG 图标后，只切换文字标签（span），不能整块重写 textContent 把图标冲掉
+      const sp = el.querySelector('span');
+      const target = sp && el.children.length > 1 ? sp : el;
+      if (el.dataset.zh === undefined) el.dataset.zh = target.textContent.trim();
       const zh = el.dataset.zh;
-      if (en) { const tr = LANG_MAP[zh]; if (tr) el.textContent = tr; }
-      else if (el.dataset.zh !== undefined) el.textContent = zh;
+      if (en) { const tr = LANG_MAP[zh]; if (tr) target.textContent = tr; }
+      else if (el.dataset.zh !== undefined) target.textContent = zh;
     }
   };
   try { walk(document); } catch (_) {}
