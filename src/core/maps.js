@@ -9,6 +9,17 @@ export const MAP_LIST = [
   { id: 'archipelago', name: '群岛海湾', icon: '🧭', desc: '大片海面中散布多座岛屿，中央主岛平坦适合建城，四周小岛可乘渡轮到达。', tags: ['海岛', '渡轮', '群岛'] },
 ];
 
+// v6.2：每张地图的专属机制（桥隧造价、维护费、冬季供暖、水运补贴等），让 6 张图不只是地形不同
+export const MAP_TRAITS = {
+  valley:    { name: '沃土平原', desc: '农产与居住需求旺盛：住宅需求 +6%，道路维护 −8%', bridgeMul: 1.0,  roadUpkeepMul: 0.92, resBonus: 1.06, winterHeat: 1.0, ferrySub: 0 },
+  coast:     { name: '港口贸易', desc: '港口城市：商业需求 +8%，渡轮运营补贴 +25%', bridgeMul: 1.05, roadUpkeepMul: 1.0,  comBonus: 1.08, winterHeat: 1.0, ferrySub: 0.25 },
+  basin:     { name: '严寒供暖', desc: '冬季严寒：供暖压力更大，但山谷防风度好——高架/桥梁造价 −5%', bridgeMul: 0.95, roadUpkeepMul: 1.0,  winterHeat: 1.25, ferrySub: 0 },
+  delta:     { name: '水乡泽国', desc: '河网密布：桥梁/高架造价 +28%，渡轮运营补贴 +40%，景观满意度 +3', bridgeMul: 1.28, roadUpkeepMul: 1.05, ferrySub: 0.40, happyBonus: 3 },
+  canyon:    { name: '峡谷飞虹', desc: '深切峡谷：桥梁/高架造价 +35%，隧道造价 −15%，跨河通道稀缺', bridgeMul: 1.35, tunnelMul: 0.85, roadUpkeepMul: 1.0, ferrySub: 0 },
+  archipelago: { name: '海岛渡轮', desc: '群岛城市：渡轮运营补贴 +60%，桥梁/高架造价 +20%，旅游收入 +10%', bridgeMul: 1.20, roadUpkeepMul: 1.0, ferrySub: 0.60, tourBonus: 1.10 },
+};
+export function getMapTrait(id) { return MAP_TRAITS[id] || MAP_TRAITS.valley; }
+
 // 每条河道：pts 控制点，core/bank 河心与河岸半宽，taper [上游, 下游] 宽度倍率，braid 分汊
 const RAW = {
   valley: { legacy: true },

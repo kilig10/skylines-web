@@ -2,9 +2,10 @@ import {
   N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, ZONE_O, CAP_R, CAP_C, CAP_I, CAP_O, clamp,
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell, isHillCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
-  isTunnelType, isRoundType, TILES, START_TILES, tileOfCell, tileCost, DIFFICULTY,
+  isTunnelType, isRoundType, TILES, START_TILES, tileOfCell, tileCost, DIFFICULTY, getActiveMapId,
 } from './config.js';
 import { updateTraffic } from './traffic.js';
+import { getMapTrait } from './maps.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const COV_KINDS = ['garbage', 'fire', 'health', 'edu', 'police', 'park', 'bus'];
@@ -214,6 +215,12 @@ export function buildRoad(s, x, z, type = 1) {
   if (elevNew && elevCur) cost = Math.max(0, cost - ROAD_INFO[cur].cost);
   else if (!elevNew && !tunNew && elevCur && curUnder > 0 && ROAD_INFO[curUnder]) cost = Math.max(0, cost - ROAD_INFO[curUnder].cost);
   else if (cur && elevCur === elevNew && tunCur === tunNew) cost = Math.max(0, cost - ROAD_INFO[cur].cost);
+  // v6.2：地图专属机制——跨水高架/桥梁造价与隧道造价按地图特性浮动
+  {
+    const trait = getMapTrait(getActiveMapId());
+    if (elevNew && cost > 0) cost = Math.round(cost * (trait.bridgeMul || 1));
+    if (tunNew && cost > 0) cost = Math.round(cost * (trait.tunnelMul || 1));
+  }
   if (s.money < cost) return '资金不足';
   s.money -= cost;
   if (elevNew) {

@@ -1,6 +1,8 @@
 import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell, IND_SPECS, indSpecOf, METRO_MIN_LEN, METRO_MAX_LEN, MAX_METRO_ROUTES, diffOf } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, hasGroundRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
+import { getMapTrait } from './maps.js';
+import { getActiveMapId } from './config.js';
 import { updateEnvironment } from './environment.js';
 import { tickEvents, floodCheck, hasEvent, seasonOfDay } from './events.js';
 import { updateQuests } from './quests.js';
@@ -241,10 +243,14 @@ function onDay(s) {
   const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8 - (pol.indLimit ? 16 : 0);
   const eduF = st.total ? st.coveredEdu / st.total : 0;
   const od = 24 + clamp(s.pop * 0.24 - (st.oJobs || 0), -20, 32) - (tx.c - ECO.baseTax) * 1.2 + eduF * 16 + ((s.metroRoutes && s.metroRoutes.length) ? 4 : 0);
+  // v6.2：地图专属机制——住宅/商业需求加成
+  const mapT = getMapTrait(getActiveMapId());
+  const rd2 = mapT.resBonus ? rd * mapT.resBonus : rd;
+  const cd2 = mapT.comBonus ? cd * mapT.comBonus : cd;
   // v2.9：难度需求系数（轻松 +20%、硬核 −15%）
   const dMul = diffOf(s).demand || 1;
-  s.demand.r = clamp(rd * dMul, 0, 100);
-  s.demand.c = clamp(cd * dMul, 0, 100);
+  s.demand.r = clamp(rd2 * dMul, 0, 100);
+  s.demand.c = clamp(cd2 * dMul, 0, 100);
   s.demand.i = clamp(id * dMul, 0, 100);
   s.demand.o = clamp(od * dMul, 0, 100);
   // v3.1：已打通外部城市 → 外部客流 / 消费带动商业、工业、办公需求
@@ -650,7 +656,9 @@ function settleMonth(s, st) {
   }
   // v2.3：渡轮旅游收入（每条活跃航线） + 拥堵费
   updateFerryRoutes(s);
-  tour += ((s.ferryRoutes && s.ferryRoutes.length) || 0) * 260 * (0.6 + Math.min(2.4, s.pop / 3000));
+  const mapT2 = getMapTrait(getActiveMapId());
+  tour += ((s.ferryRoutes && s.ferryRoutes.length) || 0) * 260 * (0.6 + Math.min(2.4, s.pop / 3000)) * (1 + (mapT2.ferrySub || 0));
+  if (mapT2.tourBonus) tour *= mapT2.tourBonus;
   // v2.4：地铁月票收入（每条线） + v2.8 换乘加成（每处共用车站 +¥320 × 客流系数）
   updateMetroRoutes(s);
   const transfers = countMetroTransfers(s.metroRoutes);

@@ -529,7 +529,16 @@ export function createView(container) {
     const dlt = cnt ? (acc / cnt) * TERRA_STEP : 0;
     const bd = waterDepth(wx, wz);
     const by = bd > 0 ? -RIVER.depth * bd : hillHeight(wx, wz);
-    const y = by + dlt;
+    let y = by + dlt;
+    // v6.2：地图边界自然入海——最外 3 格逐渐下沉到水面以下，方形草板边缘变成缓坡海岸/浅滩
+    {
+      const eD = Math.min(cx, cz, N - cx, N - cz);
+      if (eD < 3) {
+        const ef = 1 - Math.max(0, eD) / 3;
+        const edgeY = -RIVER.depth * 1.1 - 0.1;
+        if (y > edgeY) y += (edgeY - y) * ef * ef;
+      }
+    }
     groundPos.setY(i, y);
     const d = y < 0 ? clamp(-y / RIVER.depth, 0, 1) : 0;
     const hill = y > 0 ? y : 0;
@@ -690,14 +699,78 @@ export function createView(container) {
   // ---------------- 河道水面 ----------------
   const waterNormal = makeWaterNormalTexture();
   waterNormal.repeat.set(3, 1);
-  // v2.1：湖泊水面（即 y=-0.85 的全局水平面）加一层细波纹法线，湖面不再是一块死板的纯色
+  // v6.2：水面着色器——按水深渐变（浅滩青绿→深海蓝）、岸边动态浪花泡沫、风浪碎高光
+  let lakeNrm = null;
+  const waterShU = {
+    uTime: { value: 0 },
+    uDepthMap: { value: null },
+    uShallow: { value: new THREE.Color(0x7fd8d2) },
+    uFoam: { value: new THREE.Color(0xffffff) },
+    uWind: { value: 0 },
+  };
+  function buildWaterDepthTex() {
+    const S = 192;
+    const data = new Uint8Array(S * S);
+    for (let iz = 0; iz < S; iz++) {
+      for (let ix = 0; ix < S; ix++) {
+        const wx = -HALF + ((ix + 0.5) / S) * WORLD;
+        const wz = -HALF + ((iz + 0.5) / S) * WORLD;
+        const d = clamp(waterDepth(wx, wz), 0, 1);
+        data[iz * S + ix] = Math.round(d * 255);
+      }
+    }
+    const tex = new THREE.DataTexture(data, S, S, THREE.RedFormat, THREE.UnsignedByteType);
+    tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    if (waterShU.uDepthMap.value && waterShU.uDepthMap.value.dispose) waterShU.uDepthMap.value.dispose();
+    waterShU.uDepthMap.value = tex;
+  }
   {
     const lakeN = waterNormal.clone();
     lakeN.needsUpdate = true;
-    lakeN.repeat.set(WORLD / 34, WORLD / 34);
+    lakeN.repeat.set(30000 / 105, 30000 / 105);
+    lakeNrm = lakeN;
     waterMat.normalMap = lakeN;
-    waterMat.normalScale.set(0.2, 0.2);
+    waterMat.normalScale.set(0.16, 0.16);
     waterMat.envMapIntensity = 0.9;
+    waterMat.roughness = 0.12;
+    waterMat.metalness = 0.08;
+    waterMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = waterShU.uTime;
+      shader.uniforms.uDepthMap = waterShU.uDepthMap;
+      shader.uniforms.uShallow = waterShU.uShallow;
+      shader.uniforms.uFoam = waterShU.uFoam;
+      shader.uniforms.uWind = waterShU.uWind;
+      shader.vertexShader = 'varying vec3 vWPosW;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n\tvWPosW = (modelMatrix * vec4(position, 1.0)).xyz;'
+      );
+      shader.fragmentShader = 'uniform float uTime;\nuniform sampler2D uDepthMap;\nuniform vec3 uShallow;\nuniform vec3 uFoam;\nuniform float uWind;\nvarying vec3 vWPosW;\n' + shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 wuv = (vWPosW.xz + 2000.0) / 4000.0;
+          float dep = 1.0;
+          if (wuv.x > 0.0 && wuv.x < 1.0 && wuv.y > 0.0 && wuv.y < 1.0) dep = texture2D(uDepthMap, wuv).r;
+          float sho = 1.0 - smoothstep(0.04, 0.95, dep);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, sho * 0.88);
+          // 岸边泡沫：世界坐标锚定的双层浪带，随 uTime 缓慢推进
+          float t = uTime;
+          float w1 = sin(vWPosW.x * 0.16 + t * 0.9 + sin(vWPosW.z * 0.11 + t * 0.4) * 2.0) * 0.5 + 0.5;
+          float w2 = sin(vWPosW.z * 0.23 - t * 0.7 + sin(vWPosW.x * 0.09) * 1.8) * 0.5 + 0.5;
+          float edge = 1.0 - smoothstep(0.02, 0.34 + 0.14 * w1, dep);
+          float foam = smoothstep(0.30, 0.80, edge * (0.55 + 0.45 * w2));
+          float fring = 1.0 - smoothstep(0.0, 0.055, abs(dep - 0.24 - 0.06 * sin(t * 1.3 + vWPosW.x * 0.08 + vWPosW.z * 0.06)));
+          foam = clamp(foam + 0.6 * fring, 0.0, 1.0);
+          // 风浪碎高光
+          float spark = pow(max(0.0, sin(vWPosW.x * 0.41 + t * 1.7) * sin(vWPosW.z * 0.37 - t * 1.3)), 18.0);
+          diffuseColor.rgb += vec3(0.02, 0.032, 0.038) * spark * (0.6 + uWind);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uFoam, foam * 0.86);
+        }`
+      );
+    };
+    waterMat.customProgramCacheKey = () => 'water-depth-foam-v62';
     waterMat.needsUpdate = true;
   }
   const riverMat = new THREE.MeshStandardMaterial({
@@ -763,6 +836,7 @@ export function createView(container) {
     for (const pts of paths) { buildRiverRibbon(pts, 0, 0, riverMat); buildRiverRibbon(pts, 2.6, -0.17, riverShallowMat); }
   }
   buildRiverMesh();
+  buildWaterDepthTex();
 
   // ---------------- 道路 / 人行道 / 标线 / 斑马线 / 箭头 / 高架桥 ----------------
   const asphaltTex = makeAsphaltTexture();
@@ -3388,6 +3462,10 @@ export function createView(container) {
     // (k * STRIDE) % N² 恰好遍历全部格子一次 —— 树木均匀散布在整张 4000 单位的地图上，而不是挤在最北边几行。
     const TOT = N * N, STRIDE = 100003;
     const TM = terrainMap();
+    // v6.2：植被按地图生态分布——成簇生长、近水更密（杨柳/芦苇带），各图针叶比例与总密度不同
+    const mapN = getActiveMapId();
+    const densK = mapN === 'archipelago' ? 0.74 : mapN === 'canyon' ? 0.56 : mapN === 'basin' ? 1.28 : mapN === 'delta' ? 1.12 : mapN === 'coast' ? 0.92 : 1.0;
+    const pineP = mapN === 'canyon' ? 0.14 : mapN === 'archipelago' ? 0.18 : mapN === 'basin' ? 0.66 : mapN === 'delta' ? 0.24 : 0.38;
     for (let k = 0; k < TOT && nT + nP < MAXTREES; k++) {
       const i = (k * STRIDE) % TOT;
       if (s.roads[i] || s.zones[i] || s.bGrid[i] >= 0) continue;
@@ -3397,14 +3475,20 @@ export function createView(container) {
       // v2.1：丘陵上树木更密（形成山林），平地保持稀疏散树
       const onHill = TM.hill[i] > 0.8;
       const rPick = hashRnd(i, 777);
-      if (rPick > (onHill ? 0.24 : 0.06)) continue;
+      const cl = Math.sin(wx * 0.013 + 1.7) * Math.sin(wz * 0.011 + 0.6) + 0.5 * Math.sin((wx + wz) * 0.031);
+      const cluster = 0.5 + 0.5 * clamp(cl * 0.62, -1, 1);
+      const nearWater = waterDepth(wx + 11, wz) > 0.03 || waterDepth(wx - 11, wz) > 0.03 || waterDepth(wx, wz + 11) > 0.03 || waterDepth(wx, wz - 11) > 0.03;
+      let rate = (onHill ? 0.25 : 0.055) * densK * (0.45 + 0.95 * cluster);
+      if (nearWater && !onHill) rate = Math.max(rate, 0.16 * densK);
+      if (rPick > rate) continue;
       const ox = (hashRnd(i, 778) - 0.5) * 5.4, oz = (hashRnd(i, 779) - 0.5) * 5.4;
-      const sc = 0.72 + hashRnd(i, 780) * 0.7;
+      let sc = 0.72 + hashRnd(i, 780) * 0.7;
+      if (mapN === 'canyon') sc *= 0.62; // 峡谷：低矮灌木为主
       dummy.position.set(wx + ox, terrainY(wx + ox, wz + oz), wz + oz);
       dummy.rotation.set(0, hashRnd(i, 781) * Math.PI * 2, 0);
       dummy.scale.set(sc, sc * (0.85 + hashRnd(i, 782) * 0.4), sc);
       dummy.updateMatrix();
-      const isPine = hashRnd(i, 783) < 0.38;
+      const isPine = !nearWater && hashRnd(i, 783) < pineP;
       const hSeed = hashRnd(i, 784);
       const tint = TREE_TINTS[Math.floor(hSeed * TREE_TINTS.length) % TREE_TINTS.length];
       if (isPine) {
@@ -5506,6 +5590,14 @@ export function createView(container) {
     scene.environmentIntensity = (0.22 + 0.78 * day) * (1 - 0.25 * rainF);
     waterMat.color.copy(mixPal('water', day, dusk, cA)).lerp(tmpColor.copy(palNow.water).multiplyScalar(0.48 + 0.64 * day), 0.62).multiplyScalar(1 - 0.3 * rainF);
     waterMat.envMapIntensity = 0.35 + 0.65 * day;
+    waterShU.uTime.value += (dt || 0);
+    waterShU.uShallow.value.copy(palNow.water).lerp(tmpColor.setHex(0xa8fff0), 0.85).multiplyScalar(0.32 + 0.72 * day);
+    waterShU.uFoam.value.setRGB(0.72 + 0.28 * day, 0.78 + 0.22 * day, 0.80 + 0.20 * day);
+    waterShU.uWind.value = clamp(windyCur + rainF * 0.8 + winterF * 0.2, 0, 1.6);
+    if (lakeNrm && dt) {
+      lakeNrm.offset.x += dt * 0.010;
+      lakeNrm.offset.y += dt * 0.007;
+    }
     riverMat.color.copy(mixPal('river', day, dusk, cA)).lerp(tmpColor.copy(palNow.water).multiplyScalar(0.40 + 0.56 * day), 0.68).multiplyScalar(1 - 0.28 * rainF);
     riverShallowMat.color.copy(palNow.water).lerp(tmpColor.setHex(0xbfe6e2), 0.42).multiplyScalar(0.55 + 0.55 * day);
     // v5.0：污水超载时河流变浑变暗绿（读 s.sewOver），恢复后自然淡回
@@ -6079,6 +6171,7 @@ export function createView(container) {
       palNow = paletteColors(getActiveMapId());
       extDecorSig = ''; // v6.1：切地图后重建外部天际线（群岛不显示、其它地图按新坐标重排）
       buildRiverMesh();
+      buildWaterDepthTex();
       try { refreshTerrain(); } catch (_) {}
       rockBuilt = -1;
       try { rebuildRockDetails(); } catch (_) {}

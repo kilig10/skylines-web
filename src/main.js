@@ -25,7 +25,7 @@ import {
   ensureV6, toggleOrdinance, setDistrictPol, setDistrictName, setSignal, flipOneWaysNear, setFare, setInsurance, buyBond, repayBond,
   issueExportOrders, v6Rating, v6MonthlyReport, v6ComputeAdvisor, creditLabel, bondDebt, bondLimit, insurancePremium, v6FareMul, v6RidershipMul,
 } from './core/v6.js';
-import { MAP_LIST, getMapDef } from './core/maps.js';
+import { MAP_LIST, getMapDef, getMapTrait } from './core/maps.js';
 import {
   mapsHtml, districtHtml, ordinanceHtml, trafficHtml, transitHtml, financeHtml, supplyHtml, insuranceHtml, advisorHtml, ratingHtml,
   snapsHtml, settingsHtml, v6StatsHtml, makeRatingPoster, setCurTile, getCurTile, V6_TITLES,
@@ -788,7 +788,7 @@ function startMapGame(mapId) {
   homeCamera();
   refreshDiag();
   lastAdvisorDay = -1;
-  if (hud) { hud.hideMenu(); hud.hideV5 && hud.hideV5(); hud.update(state, tool); hud.toast(`${def.icon} 已切换到地图「${def.name}」：${def.tags.join(' · ')} —— 用「道路」把城区接到城外高速末端即可打通外部城市`, 5200); }
+  if (hud) { hud.hideMenu(); hud.hideV5 && hud.hideV5(); hud.update(state, tool); hud.toast(`${def.icon} 已切换到地图「${def.name}」：${def.tags.join(' · ')} —— 本地图特性「${getMapTrait(def.id).name}」：${getMapTrait(def.id).desc}`, 6400); }
   audio.playSuccess();
   return { map: def.id, name: def.name, money: state.money };
 }
