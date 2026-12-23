@@ -825,6 +825,22 @@ function addRoofAC(parts, rnd, w, d, h, count = 1) {
     parts.push(cyl(0.34, 0.34, 0.2, 10, ux - 0.3, h + 1.12, uz, TRIM.metalDark));
     parts.push(cyl(0.34, 0.34, 0.2, 10, ux + 0.3, h + 1.12, uz, TRIM.metalDark));
   }
+  // v2.9：屋顶排风管 + 太阳能板阵列，让平屋顶天际线更有层次
+  if (w > 4.4 && d > 4.4 && rnd() < 0.72) {
+    const vx = (rnd() - 0.5) * (w - 2.4), vz = (rnd() - 0.5) * (d - 2.4);
+    parts.push(cyl(0.22, 0.26, 0.9, 8, vx, h + 0.45, vz, TRIM.metalDark));
+    parts.push(cyl(0.34, 0.34, 0.12, 8, vx, h + 0.95, vz, TRIM.metal));
+    parts.push(cyl(0.2, 0.2, 0.06, 8, vx, h + 1.03, vz, TRIM.metalDark));
+  }
+  if (w > 5.6 && d > 5.2 && rnd() < 0.55) {
+    const px = (rnd() - 0.5) * (w - 4.6), pz = (rnd() - 0.5) * (d - 4.0);
+    for (let r = 0; r < 2; r++) for (let c = 0; c < 2; c++) {
+      const gx = px + (c - 0.5) * 1.42, gz = pz + (r - 0.5) * 1.1;
+      parts.push(box(1.32, 0.06, 1.0, gx, h + 0.5, gz, 0x24476f));
+      parts.push(box(1.38, 0.05, 1.06, gx, h + 0.455, gz, TRIM.metalLight));
+      parts.push(box(0.06, 0.05, 1.0, gx, h + 0.535, gz, 0x1a3556));
+    }
+  }
 }
 
 const pick = (arr, i) => arr[i % arr.length];

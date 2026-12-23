@@ -1,4 +1,4 @@
-import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell, IND_SPECS, indSpecOf, METRO_MIN_LEN, METRO_MAX_LEN, MAX_METRO_ROUTES } from './config.js';
+import { N, CELL, WORLD, DAY_SECONDS, ECO, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, clamp, idx, inBounds, codeType, codeDens, DENS_INFO, ROAD_INFO, PLANT_SPECS, MILESTONES, isWaterCell, IND_SPECS, indSpecOf, METRO_MIN_LEN, METRO_MAX_LEN, MAX_METRO_ROUTES, diffOf } from './config.js';
 import { computeStats, computeCap, adjacentToRoad, hasRoad, hasGroundRoad, roadServices, removeBuildingAt } from './city.js';
 import { updateTraffic, rushFactor } from './traffic.js';
 import { updateEnvironment } from './environment.js';
@@ -219,10 +219,12 @@ function onDay(s) {
   const id = 44 + clamp(s.pop * 0.26 - st.iJobs, -25, 28) - (tx.i - ECO.baseTax) * 1.8 - (pol.indLimit ? 16 : 0);
   const eduF = st.total ? st.coveredEdu / st.total : 0;
   const od = 24 + clamp(s.pop * 0.24 - (st.oJobs || 0), -20, 32) - (tx.c - ECO.baseTax) * 1.2 + eduF * 16 + ((s.metroRoutes && s.metroRoutes.length) ? 4 : 0);
-  s.demand.r = clamp(rd, 0, 100);
-  s.demand.c = clamp(cd, 0, 100);
-  s.demand.i = clamp(id, 0, 100);
-  s.demand.o = clamp(od, 0, 100);
+  // v2.9：难度需求系数（轻松 +20%、硬核 −15%）
+  const dMul = diffOf(s).demand || 1;
+  s.demand.r = clamp(rd * dMul, 0, 100);
+  s.demand.c = clamp(cd * dMul, 0, 100);
+  s.demand.i = clamp(id * dMul, 0, 100);
+  s.demand.o = clamp(od * dMul, 0, 100);
       // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
   // v2.7：需求偏低时把原因写出来（HUD 需求面板直接显示，告诉玩家下一步该做什么）
   {
@@ -303,6 +305,7 @@ function onDay(s) {
     + (s.eventHap || 0)                        // 随机事件（热浪 −4 / 庆典 +8 …）
     + Math.min(8, (st.landmarkCount || 0) * 1.5) // 地标提升城市自豪感
     + (pol.busSub ? 3 : 0) + (pol.ecoZone ? 2 : 0) - (pol.congFee ? 4 : 0) // v2.3 政策
+    + (pol.wasteSort ? 2 : 0) + (pol.nightLight ? 2 : 0) - (pol.oddEven ? 1 : 0) // v2.9 新政策：垃圾分类 / 夜景灯光 / 限行
     + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2)           // 渡轮航线
     + Math.min(6, (s.metroRoutes ? s.metroRoutes.length : 0) * 1.5)       // v2.4 地铁线
     + Math.min(3, (s.metroTransfers || 0) * 1.5)                         // v2.8 地铁换乘加成
@@ -567,6 +570,8 @@ function settleMonth(s, st) {
   tour *= (s._eventIncomeMul || 1);
   const pol = s.policies || {};
   const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
+  // v2.9：夜景灯光政策 → 地标 / 渡轮 / 地铁夜间客流与旅游收入 +15%
+  if (pol.nightLight) tour *= 1.15;
   const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc;
   let roadUp = 0;
   for (let i = 0; i < s.roads.length; i++) {
@@ -584,8 +589,8 @@ function settleMonth(s, st) {
   }
   const budgetDelta = plantUp - plantUpBase;
   const buildUp = s.buildings.length * ECO.buildingUpkeep;
-  // v2.3：政策月度成本 + 贷款月息（1.5%）
-  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0);
+  // v2.3：政策月度成本 + 贷款月息（1.5%）；v2.9 新增限行 / 垃圾分类 / 夜景灯光
+  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0) + (pol.oddEven ? 600 : 0) + (pol.wasteSort ? 500 : 0) + (pol.nightLight ? 450 : 0);
   const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
   const expense = roadUp + buildUp + plantUp + policyUp + interest + busOps;
   s.income = Math.round(income);
@@ -609,7 +614,8 @@ function settleMonth(s, st) {
     day: s.day, income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
     money: Math.round(s.money), happy: s.happiness, cong: +Math.min(1, (s.congestionBase || 0) * rushFactor(s)).toFixed(3),
   });
-  if (s.ledger.length > 24) s.ledger.shift();
+  // v2.9：城市档案需要 60 个月（5 年）曲线
+  if (s.ledger.length > 60) s.ledger.shift();
 }
 
 export function getDate(s) {

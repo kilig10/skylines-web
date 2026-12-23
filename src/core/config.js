@@ -400,5 +400,29 @@ export function terrainMap() {
 }
 
 export function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+// v2.9：新游戏难度预设——影响开局资金、需求强度、事件 / 灾害概率（不影响存档兼容，存档里只记难度名）
+export const DIFFICULTY = {
+  easy: { name: '轻松', icon: '🌱', money: 1.5, demand: 1.2, event: 0.5, desc: '开局资金 ×1.5、需求 +20%、事件与灾害概率减半' },
+  normal: { name: '标准', icon: '⚖', money: 1.0, demand: 1.0, event: 1.0, desc: '标准平衡参数' },
+  hard: { name: '硬核', icon: '🔥', money: 0.65, demand: 0.85, event: 1.6, desc: '开局资金 ×0.65、需求 −15%、事件与灾害概率 ×1.6' },
+};
+export function diffOf(s) { return DIFFICULTY[(s && s.difficulty) || 'normal'] || DIFFICULTY.normal; }
+// v2.9：色弱友好配色映射（红绿色弱）：绿 → 蓝青、红 → 品红、黄 → 亮黄白、蓝系与灰阶保持不变
+export function cvdRGB(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx - mn < 26) return [r, g, b];
+  if (b >= g && b >= r) return [r, g, b];
+  if (r > 150 && g > 150 && b < 140 && Math.abs(r - g) < 80) return [255, 238, 130];
+  if (g >= r) { const k = g / 255; return [Math.round(60 + 30 * k), Math.round(110 + 110 * k), Math.round(210 + 45 * k)]; }
+  const k = r / 255; return [Math.round(230 + 25 * k), Math.round(50 + 60 * k), Math.round(190 + 40 * k)];
+}
+export function cvdHex(hex) {
+  if (typeof hex !== 'string') return hex;
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const out = cvdRGB((n >> 16) & 255, (n >> 8) & 255, n & 255);
+  return '#' + out.map((v) => Math.max(0, Math.min(255, v | 0)).toString(16).padStart(2, '0')).join('');
+}
 export function idx(x, z) { return z * N + x; }
 export function inBounds(x, z) { return x >= 0 && z >= 0 && x < N && z < N; }

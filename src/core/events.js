@@ -1,7 +1,7 @@
 // 随机事件与挑战（v1.8）：热浪 / 暴雨内涝 / 流感 / 暴雪 / 节日庆典
 // 每个事件持续若干天，通过 s.powerMul / s.trafficMul 影响模拟（city.js / traffic.js 读取），
 // 满意度与财政收入影响在 sim.js 里结算。
-import { CELL, WORLD, waterDepth } from './config.js';
+import { CELL, WORLD, waterDepth, diffOf } from './config.js';
 
 export const EVENTS = {
   heatwave: { name: '热浪', icon: '🌡️', days: 4, color: '#ff8a3d', desc: '空调负荷飙升：用电需求 +25%，居民满意度 −4', seasons: [2] },
@@ -40,14 +40,16 @@ export function tickEvents(s) {
   }
   if (s.eventCooldown > 0) s.eventCooldown--;
   // 触发条件：开局 25 天后、人口 ≥ 80、没有进行中的事件、冷却结束
-  if (!s.activeEvents.length && s.eventCooldown <= 0 && s.day >= 25 && (s.maxPop || 0) >= 80 && Math.random() < 0.016) {
+  // v2.9：难度影响事件触发概率与冷却（轻松更少更疏，硬核更多更密）
+  const evMul = diffOf(s).event || 1;
+  if (!s.activeEvents.length && s.eventCooldown <= 0 && s.day >= 25 && (s.maxPop || 0) >= 80 && Math.random() < 0.016 * evMul) {
     const season = seasonOfDay(s.day);
     const pool = EVENT_KEYS.filter((k) => EVENTS[k].seasons.includes(season) && k !== s.lastEventType);
     if (pool.length) {
       const type = pool[Math.floor(Math.random() * pool.length)];
       const def = EVENTS[type];
       s.activeEvents.push({ type, start: s.day, until: s.day + def.days });
-      s.eventCooldown = 16 + Math.floor(Math.random() * 10);
+      s.eventCooldown = Math.round((16 + Math.floor(Math.random() * 10)) * (evMul > 1 ? 0.72 : evMul < 1 ? 1.35 : 1));
       s.lastEventType = type;
       s.lastEvent = { day: s.day, text: `${def.icon} 突发事件：${def.name}（持续 ${def.days} 天）${def.desc}`, event: true };
       s.lastEventKind = 'event';
@@ -95,7 +97,7 @@ export function floodCheck(s) {
   const flood = hasEvent(s, 'flood');
   if (!hasEvent(s, 'rainstorm') && !flood) return 0;
   const qp = !!(s.policies && s.policies.quakeProof);
-  const chance = (flood ? 0.12 : 0.14) * (qp ? 0.5 : 1);
+  const chance = (flood ? 0.12 : 0.14) * (qp ? 0.5 : 1) * diffOf(s).event;
   let lost = 0;
   const nearRiver = (x, z) => {
     const wx = (x + 0.5) * CELL - WORLD / 2, wz = (z + 0.5) * CELL - WORLD / 2;

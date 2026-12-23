@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v2.8）</title>
+  <title>天际线 Web · 城市建造原型（v2.9）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -104,6 +104,8 @@
       <button id="btn-share" title="把当前城市压缩成一段分享码，粘贴给朋友即可导入">🔗 分享码</button>
       <button id="btn-msg" title="消息中心：回看最近的提示 / 事件 / 成就消息（v2.8）">🔔 消息中心</button>
       <button id="btn-keys" title="查看全部键盘快捷键与鼠标 / 触屏操作（快捷键 ?）">⌨ 快捷键</button>
+      <button id="btn-routes" title="公交 / 地铁线路管理：查看每条线路客流并与「加车 / 删除」面板联动（v2.9）">🚌 线路管理</button>
+      <button id="btn-archive" title="城市档案：8 项统计 + 60 个月人口 / 资金 / 满意度曲线（v2.9）">📈 城市档案</button>
     </div>
     <button id="btn-share-in" class="menu-wide" title="粘贴朋友发来的城市分享码，导入这座城">📋 粘贴分享码导入</button>
     <button id="btn-new" class="menu-wide" title="重新开始一个新城市（不清除已有的存档槽）">🔄 新游戏</button>
@@ -131,11 +133,24 @@
     <div class="vol-row"><span>🌳 环境音</span><input type="range" id="vol-amb" min="0" max="100" value="100" /><em id="vol-amb-v">100</em></div>
     <div class="vol-row"><span>🖱 界面音</span><input type="range" id="vol-ui" min="0" max="100" value="100" /><em id="vol-ui-v">100</em></div>
     <div class="vol-row"><span>🎵 音乐</span><input type="range" id="vol-music" min="0" max="100" value="70" /><em id="vol-music-v">70</em></div>
-    <div class="menu-sec">建筑风格（v2.8：只换材质色调与屋顶配色，可随时切换）</div>
+    <div class="menu-sec">建筑风格（v2.8 / v2.9：只换材质色调与屋顶配色，可随时切换）</div>
     <div class="ui-seg" id="theme-seg">
       <button data-theme="modern" title="现代玻璃：明亮反光、冷白玻璃幕墙感">🏙 现代</button>
       <button data-theme="europe" title="暖色欧式：奶油色外墙 + 赤陶屋顶">🏛 欧式</button>
       <button data-theme="industrial" title="工业砖混：红砖色调 + 灰褐屋顶">🏭 工业</button>
+      <button data-theme="neon" title="未来霓虹（v2.9）：冷蓝玻璃 + 紫蓝屋顶，窗灯在夜里更亮">🌃 未来霓虹</button>
+    </div>
+    <div class="menu-sec">新游戏难度（v2.9：仅对「新游戏 / 市长挑战」生效）</div>
+    <div class="ui-seg" id="diff-seg">
+      <button data-diff="easy" title="轻松：开局资金 ×1.5、需求 +20%、灾害与事件概率减半，适合休闲造城">🌱 轻松</button>
+      <button data-diff="normal" title="标准：原版平衡参数">⚖ 标准</button>
+      <button data-diff="hard" title="硬核：开局资金 ×0.65、需求 -15%、灾害与事件概率 ×1.6，更考验规划能力">🔥 硬核</button>
+    </div>
+    <div class="menu-sec">无障碍（v2.9）</div>
+    <div class="menu-grid">
+      <button id="btn-cvd" title="色弱配色：数据图层改用「蓝 / 黄 / 紫红 / 白」高对比配色，对红绿色弱更友好">🎨 色弱配色：关</button>
+      <button id="btn-rmotion" title="减少动画：关闭长楼弹跳与施工扬尘，适合晕动症或低性能设备">🎞 减少动画：关</button>
+      <button id="btn-install" title="把游戏安装到桌面 / 主屏幕，像原生应用一样离线启动（需浏览器支持 PWA）">📲 安装到主屏幕</button>
     </div>
     <div class="menu-sec">界面模式（PC / 手机 自由切换）</div>
     <div class="ui-seg" id="ui-seg">
@@ -220,6 +235,18 @@
     <div id="keys-body"></div>
   </div>
 
+  <!-- 线路管理弹窗（v2.9） -->
+  <div id="routes" class="modal hidden">
+    <div class="modal-head"><span>🚌 公交与地铁线路管理</span><button id="btn-close-routes">✕</button></div>
+    <div id="routes-body"></div>
+  </div>
+
+  <!-- 城市档案弹窗（v2.9） -->
+  <div id="archive" class="modal hidden">
+    <div class="modal-head"><span>📈 城市档案</span><button id="btn-close-archive">✕</button></div>
+    <div id="archive-body"></div>
+  </div>
+
   <!-- 数据图层悬停读数 tooltip（v2.8） -->
   <div id="dv-tip" class="hidden"></div>
 
@@ -246,19 +273,19 @@
       <span class="rci-name"><i class="dot r"></i>住宅</span>
       <div class="bar"><i id="bar-r" class="r"></i></div>
       <em id="val-r" class="rci-val">0</em>
-      <span class="tax-ctl"><button class="taxbtn" data-tax="r" data-d="-1" title="降税">−</button><em id="tax-r">9%</em><button class="taxbtn" data-tax="r" data-d="1" title="加税">+</button></span>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="r" data-d="-1" title="降税">−</button><input class="tax-in" id="tax-r" data-tax="r" type="number" min="0" max="20" step="1" value="9" title="直接输入 0–20 的税率"><button class="taxbtn" data-tax="r" data-d="1" title="加税">+</button></span>
     </div>
     <div class="rci-row" title="商业需求：需求值高时商业区才会长出建筑">
       <span class="rci-name"><i class="dot c"></i>商业</span>
       <div class="bar"><i id="bar-c" class="c"></i></div>
       <em id="val-c" class="rci-val">0</em>
-      <span class="tax-ctl"><button class="taxbtn" data-tax="c" data-d="-1" title="降税">−</button><em id="tax-c">9%</em><button class="taxbtn" data-tax="c" data-d="1" title="加税">+</button></span>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="c" data-d="-1" title="降税">−</button><input class="tax-in" id="tax-c" data-tax="c" type="number" min="0" max="20" step="1" value="9" title="直接输入 0–20 的税率"><button class="taxbtn" data-tax="c" data-d="1" title="加税">+</button></span>
     </div>
     <div class="rci-row" title="工业需求：需求值高时工业区才会长出建筑">
       <span class="rci-name"><i class="dot i"></i>工业</span>
       <div class="bar"><i id="bar-i" class="i"></i></div>
       <em id="val-i" class="rci-val">0</em>
-      <span class="tax-ctl"><button class="taxbtn" data-tax="i" data-d="-1" title="降税">−</button><em id="tax-i">9%</em><button class="taxbtn" data-tax="i" data-d="1" title="加税">+</button></span>
+      <span class="tax-ctl"><button class="taxbtn" data-tax="i" data-d="-1" title="降税">−</button><input class="tax-in" id="tax-i" data-tax="i" type="number" min="0" max="20" step="1" value="9" title="直接输入 0–20 的税率"><button class="taxbtn" data-tax="i" data-d="1" title="加税">+</button></span>
     </div>
     <div class="rci-row" title="办公需求：有教育 / 地铁覆盖时更旺，办公区需要商业税率">
       <span class="rci-name"><i class="dot o"></i>办公</span>

@@ -28,7 +28,9 @@ export function rushFactor(s) {
   const g = (c, w) => Math.exp(-((h - c) * (h - c)) / (2 * w * w));
   const night = 1 - 0.62 * smooth(21.5, 23.5, h) * (1 - smooth(4.0, 5.5, h));
   const f = 0.52 + 0.9 * g(7.6, 1.25) + 1.0 * g(17.8, 1.45);
-  return clamp(f * night, 0.3, 1.75);
+  // v2.9：限行政策（oddEven）把高峰车流削掉约 18%
+  const oddF = s && s.policies && s.policies.oddEven ? 0.82 : 1;
+  return clamp(f * night * oddF, 0.3, 1.75);
 }
 
 // 单行道方向：横向优先向东，否则向南（与渲染层车辆寻路一致）

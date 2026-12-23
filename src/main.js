@@ -1,11 +1,11 @@
 // v2.7：首屏拆包——three 与渲染层（view.js）改为在 boot() 里动态 import，主包只含玩法 / 界面逻辑，首屏更快
-import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost } from './core/config.js';
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost, DIFFICULTY, cvdHex } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, computeCap, roadServices } from './core/city.js';
 import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag, computeBusEconomy } from './core/sim.js';
 import { CHALLENGES, getChallenge, loadChallengeRecords, saveChallengeRecord, starsFor, buildChallengeStart, evalChallenge } from './core/challenge.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor, worstJamCell } from './core/traffic.js';
-import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot } from './core/save.js';
+import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot, consumeLoadNote, listSnaps } from './core/save.js';
 import { createAudio } from './core/audio.js';
 import { questState } from './core/quests.js';
 import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
@@ -163,7 +163,7 @@ function bindDvTip() {
 }
 
 // ---------- v2.8：建筑外观主题（现代玻璃 / 暖色欧式 / 工业砖混） ----------
-const THEME_NAMES = { modern: '现代玻璃', europe: '暖色欧式', industrial: '工业砖混' };
+const THEME_NAMES = { modern: '现代玻璃', europe: '暖色欧式', industrial: '工业砖混', neon: '未来霓虹' };
 let themePref = readPref('skylines-theme', 'modern');
 if (!THEME_NAMES[themePref]) themePref = 'modern';
 function refreshThemeSeg() {
@@ -185,13 +185,71 @@ for (const b of document.querySelectorAll('#theme-seg button')) {
 }
 refreshThemeSeg();
 
+// ---------- v2.9：难度选择 / 色弱配色 / 减少动画 / PWA 安装 ----------
+let diffPref = readPref('skylines-difficulty', 'normal');
+if (!DIFFICULTY[diffPref]) diffPref = 'normal';
+let cvdPref = readPref('skylines-cvd', '0') === '1';
+let rmPref = readPref('skylines-rmotion', 'auto'); // auto（跟随系统）/ on / off
+const sysReduce = (() => { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { return false; } })();
+const motionReduced = () => rmPref === 'on' || (rmPref === 'auto' && sysReduce);
+function refreshDiffSeg() { for (const b of document.querySelectorAll('#diff-seg button')) b.classList.toggle('active', b.dataset.diff === diffPref); }
+for (const b of document.querySelectorAll('#diff-seg button')) {
+  b.addEventListener('click', () => {
+    diffPref = DIFFICULTY[b.dataset.diff] ? b.dataset.diff : 'normal';
+    writePref('skylines-difficulty', diffPref);
+    refreshDiffSeg();
+    b.blur();
+    const d = DIFFICULTY[diffPref];
+    if (hud) hud.toast(`新游戏难度：${d.icon} ${d.name}（${d.desc}）· 下次「新游戏 / 市长挑战」生效`, 2800);
+  });
+}
+refreshDiffSeg();
+function refreshA11yBtns() {
+  const b1 = document.getElementById('btn-cvd'); if (b1) b1.textContent = `🎨 色弱配色：${cvdPref ? '开' : '关'}`;
+  const b2 = document.getElementById('btn-rmotion'); if (b2) b2.textContent = motionReduced() ? '🎞 减少动画：开' : '🎞 减少动画：关';
+}
+function applyA11y() {
+  refreshA11yBtns();
+  if (hud && hud.setCvd) hud.setCvd(cvdPref);
+  if (view) {
+    if (view.setCvd) view.setCvd(cvdPref);
+    if (view.setReducedMotion) view.setReducedMotion(motionReduced());
+  }
+}
+document.getElementById('btn-cvd')?.addEventListener('click', (e) => {
+  cvdPref = !cvdPref; writePref('skylines-cvd', cvdPref ? '1' : '0'); applyA11y(); hideDvTip();
+  if (hud) hud.toast(cvdPref ? '🎨 色弱配色已开启：图层改用蓝青 / 品红 / 亮黄高对比配色' : '色弱配色已关闭', 2400);
+  e.currentTarget.blur();
+});
+document.getElementById('btn-rmotion')?.addEventListener('click', (e) => {
+  rmPref = motionReduced() ? 'off' : 'on'; writePref('skylines-rmotion', rmPref); applyA11y();
+  if (hud) hud.toast(motionReduced() ? '🎞 减少动画已开启：关闭长楼弹跳与施工扬尘' : '动画效果已恢复', 2200);
+  e.currentTarget.blur();
+});
+// PWA 安装（beforeinstallprompt）
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  const b = document.getElementById('btn-install');
+  if (b) { b.disabled = false; b.title = '把游戏安装到桌面 / 主屏幕，像原生应用一样离线启动'; }
+});
+document.getElementById('btn-install')?.addEventListener('click', async (e) => {
+  const b = e.currentTarget;
+  if (!installPrompt) { if (hud) hud.toast('当前浏览器未提供安装入口：可在浏览器地址栏右侧点「安装」，或手机上「添加到主屏幕」', 3200); b.blur(); return; }
+  try { installPrompt.prompt(); await installPrompt.userChoice; } catch (_) {}
+  installPrompt = null;
+  b.blur();
+});
+window.addEventListener('appinstalled', () => { if (hud) hud.toast('📲 已安装到桌面 / 主屏幕，可以离线启动啦', 2600); });
+
 // ---------- v2.8：市长挑战关卡（固定种子地图 + 限时目标 + 星级） ----------
 let challengeCheckDay = -1;
 function startChallenge(id) {
   const ch = getChallenge(id);
   if (!ch) return;
   pushUndo();
-  const ns = createState();
+  const ns = createState(diffPref);
   buildChallengeStart(ns, ch);
   ns.money = ch.money;
   ns.challenge = { id: ch.id, startDay: 0, deadline: ch.days, done: false, failed: false, stars: 0 };
@@ -337,7 +395,7 @@ hud = createHud({
   onPolicy: (key) => {
     if (!state.policies) state.policies = {};
     state.policies[key] = !state.policies[key];
-    const names = { busSub: '公交补贴', indLimit: '重污染工业限制', congFee: '拥堵费', ecoZone: '环保限行', quakeProof: '抗震设防' };
+    const names = { busSub: '公交补贴', indLimit: '重污染工业限制', congFee: '拥堵费', ecoZone: '环保限行', quakeProof: '抗震设防', oddEven: '尾号限行', wasteSort: '垃圾分类', nightLight: '夜景灯光' };
     hud.toast(`${state.policies[key] ? '✅ 已开启' : '已关闭'}政策：${names[key] || key}`);
     try { updateEnvironment(state); } catch (_) {}
     hud.renderPolicy(state);
@@ -392,7 +450,24 @@ hud = createHud({
     const inf = buildInfoAt(pos[0], pos[1]);
     if (inf) { infoSel = { x: pos[0], z: pos[1] }; infoRefreshAt = 0; hud.showBuildingInfo(inf); }
   },
+  // ---- v2.9 ----
+  onRoutesAct: (act, i) => {
+    if (!Number.isInteger(i) || i < 0) return;
+    if (act !== 'add' && act !== 'del') return;
+    handleBusRoutePick(act + ':' + i);
+    hud.renderRoutes(state);
+    hud.update(state, tool);
+  },
+  getBusEco: () => computeBusEconomy(state),
+  onQuestGo: (t) => {
+    if (!toolBtnsMap[t]) return;
+    if (t === 'power' && !opt.power) opt.power = 'power1';
+    if (t === 'water' && !opt.water) opt.water = 'water1';
+    setTool(t);
+    hud.toast(`🎯 已切到「${toolBtnsMap[t]}」工具，按任务提示操作即可`, 2400);
+  },
 });
+const toolBtnsMap = { road: '道路', power: '电力', water: '供水', zone1: '住宅', zone2: '商业' };
 
 // ---------- 界面模式（v1.9）：主菜单里自由切换 PC / 手机界面 ----------
 function refreshUiSeg() {
@@ -553,7 +628,20 @@ window.__skylines = {
   msgLog: () => hud.msgLog ? hud.msgLog() : [],
   budget: (k, v) => { if (!state.budgetAdj) state.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 }; if (v !== undefined) state.budgetAdj[k] = clamp(Number(v), 50, 150); return { ...state.budgetAdj }; },
   busEco: () => computeBusEconomy(state),
-  dvReadout: (x, z) => (view && view.dvReadout ? view.dvReadout(x, z, state) : null),
+  dvReadout: (x, z) => { const r = view && view.dvReadout ? view.dvReadout(x, z, state) : null; return r && cvdPref && r.color ? { ...r, color: cvdHex(r.color) } : r; },
+  // v2.9 调试 / 自检入口
+  appVersion: () => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''),
+  difficulty: (v) => { if (v) { diffPref = DIFFICULTY[v] ? v : 'normal'; writePref('skylines-difficulty', diffPref); refreshDiffSeg(); } return { pref: diffPref, current: state.difficulty || 'normal', preset: DIFFICULTY[state.difficulty || 'normal'] }; },
+  newGame: (d) => { if (d) diffPref = DIFFICULTY[d] ? d : 'normal'; terraReset(); state = createState(diffPref); resyncAll(); hud.update(state, tool); return { money: state.money, difficulty: state.difficulty }; },
+  cvd: (on) => { if (typeof on === 'boolean') { cvdPref = on; writePref('skylines-cvd', cvdPref ? '1' : '0'); applyA11y(); hideDvTip(); } return cvdPref; },
+  reducedMotion: (v) => { if (v) { rmPref = v; writePref('skylines-rmotion', rmPref); applyA11y(); } return { pref: rmPref, active: motionReduced() }; },
+  snaps: () => listSnaps(),
+  saveNow: () => saveLocal(state),
+  loadNow: () => loadLocal(state),
+  showRoutes: () => { hud.showRoutes(); return hud.isRoutesOpen(); },
+  routesAct: (act, i) => { handleBusRoutePick(act + ':' + i); hud.renderRoutes(state); hud.update(state, tool); return computeBusEconomy(state); },
+  showArchive: () => { hud.showArchive(); return hud.isArchiveOpen(); },
+  policies: () => ({ ...state.policies }),
 };
 
 // ---------- 撤销栈 ----------
@@ -1392,10 +1480,11 @@ document.getElementById('btn-new').addEventListener('click', (e) => {
   if (!window.confirm('确定要重新开始吗？当前进度不会自动保留（建议先导出）。')) return;
   pushUndo();
   terraReset();                       // v2.3：新游戏清空地形改造
-  state = createState();
+  state = createState(diffPref);
   resyncAll();
   refreshDiag();
-  hud.toast('新的城市开始了（已解锁中心 2×2 地块，用 🗺 扩地解锁更多）', 2600);
+  const dInfo = DIFFICULTY[diffPref];
+  hud.toast(`新的城市开始了（难度：${dInfo.icon} ${dInfo.name} · 已解锁中心 2×2 地块，用 🗺 扩地解锁更多）`, 3000);
   hud.update(state, tool);
   hud.hideMenu();
 });
@@ -1621,12 +1710,14 @@ function currentAmbience() {
       else district = 'park';
     }
   }
-  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day) };
+  const chLeft = state.challenge && !state.challenge.done && !state.challenge.failed ? Math.max(0, state.challenge.deadline - state.day) : -1;
+  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day), challengeLeft: chLeft };
 }
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
 let nextRenderAt = 0;   // v2.7：帧率上限的「节奏时钟」（高刷屏 120/144Hz 上不再因 rAF 抖动多跳帧）
+let contextLost = false; // v2.9：WebGL 上下文丢失（显存不足 / 驱动重置）容错
 let hudAcc = 0, autoAcc = 0, ambAcc = 0;
 let fpsFrames = 0, fpsT = 0, lowStreak = 0, lowWarned = false, lastFps = 0;
 // v1.7 自适应画质（仅「自动」模式）：连续两个 0.6s 窗口低于阈值 → 自动降一档；长时间高于阈值 → 自动升回
@@ -1644,6 +1735,9 @@ let hitchSeen = false, hitchWins = 0;
 
 function frame() {
   requestAnimationFrame(frame);
+  // v2.9：页面隐藏时暂停模拟与渲染（省电、避免后台回来时时间跳一大截）；WebGL 上下文丢失期间直接跳过，等 restored 后恢复
+  if (document.hidden) { lastFrame = performance.now(); return; }
+  if (contextLost) { lastFrame = performance.now(); return; }
   const now = performance.now();
   // 帧率上限（v2.7 重做）：用累积节奏时钟 nextRenderAt，而不是「距上一帧不足间隔就跳过」——
   // 后者在 120/144Hz 高刷屏上 rAF 间隔天然抖动，动辄多跳一帧，设 60 上限实际只有 40 帧且节奏不匀。
@@ -1817,7 +1911,35 @@ function registerPWA() {
   const ok = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (!ok) return;
   try {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    const hadCtrl = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    // v2.9：新版本发布后自动提示并刷新（首次安装时 hadCtrl=false，不会误刷新）
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadCtrl || reloaded) return;
+      reloaded = true;
+      if (hud) hud.toast('✨ 检测到新版本，正在刷新更新…', 2200);
+      setTimeout(() => { try { location.reload(); } catch (_) {} }, 900);
+    });
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+      const check = () => {
+        try { reg.update(); } catch (_) {}
+        const nw = reg.installing || reg.waiting;
+        if (nw && hadCtrl) {
+          if (hud) hud.toast('✨ 发现新版本，正在后台下载更新…', 2600);
+        }
+      };
+      if (reg.waiting && hadCtrl && hud) hud.toast('✨ 新版本已就绪，刷新页面即可使用最新版本', 4200);
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && hadCtrl && hud) hud.toast('✨ 新版本已下载，即将自动刷新更新…', 2400);
+        });
+      });
+      // 回到前台 / 每 30 分钟检查一次更新
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+      setInterval(check, 30 * 60 * 1000);
+    }).catch(() => {});
   } catch (_) {}
 }
 
@@ -1842,6 +1964,19 @@ async function boot() {
     const { createView } = await import('./render/view.js');
     view = createView(document.getElementById('viewport'));
     canvas = view.renderer.domElement;
+    // v2.9：WebGL 上下文丢失容错（防止显存紧张 / 驱动重置后整页黑屏卡死）
+    canvas.addEventListener('webglcontextlost', (e) => {
+      try { e.preventDefault(); } catch (_) {}
+      contextLost = true;
+      if (hud) hud.toast('⚠️ 渲染上下文丢失（显存不足或驱动重置），正在等待显卡恢复…若长时间无反应请刷新页面', 6000);
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+      contextLost = false;
+      lastFrame = performance.now(); nextRenderAt = 0;
+      try { resyncAll(); } catch (_) {}
+      if (hud) hud.toast('✅ 渲染已恢复', 2400);
+    }, false);
+    applyA11y();
 
     setLd(0.45, '正在生成城市模型、贴图与管线…');
     await nextFrame();
@@ -1872,7 +2007,9 @@ async function boot() {
     setLd(0.9, '正在载入存档…');
     await nextFrame();
     if (hasLocal() && loadLocal(state)) {
-      setTimeout(() => hud.toast('已载入上次的进度'), 500);
+      const note = consumeLoadNote();
+      if (note) setTimeout(() => hud.toast('🛟 ' + note + '（原存档已损坏，已自动恢复快照）', 5200), 500);
+      else setTimeout(() => hud.toast('已载入上次的进度'), 500);
     }
     bindCanvasEvents();
     bindDvTip();

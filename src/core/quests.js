@@ -2,11 +2,11 @@
 import { PLANT_SPECS } from './config.js';
 
 export const QUESTS = [
-  { id: 'road', icon: '🛣️', title: '修第一条路', desc: '选底部「道路」，在地面拖一段路', reward: 800, check: (s) => (s.roadCount || 0) >= 1 },
-  { id: 'power', icon: '⚡', title: '建一座电厂', desc: '选「电力」建一座燃气电厂（紧挨道路）', reward: 1500, check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'power') },
-  { id: 'water', icon: '💧', title: '建一座水站', desc: '选「供水」建小型水站（要建在河边 3 格内）', reward: 1500, check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'water') },
-  { id: 'home', icon: '🏠', title: '规划住宅区', desc: '选「住宅」在通电通水的路边划区，等它长出第一栋楼', reward: 1200, check: (s) => (s.buildings || []).some((b) => b.type === 1) },
-  { id: 'jobs', icon: '🏬', title: '规划商业区', desc: '再划一片商业区，让居民有地方上班和消费', reward: 1500, check: (s) => (s.buildings || []).some((b) => b.type === 2) },
+  { id: 'road', icon: '🛣️', title: '修第一条路', desc: '选底部「道路」，在地面拖一段路', reward: 800, tool: 'road', check: (s) => (s.roadCount || 0) >= 1 },
+  { id: 'power', icon: '⚡', title: '建一座电厂', desc: '选「电力」建一座燃气电厂（紧挨道路）', reward: 1500, tool: 'power', check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'power') },
+  { id: 'water', icon: '💧', title: '建一座水站', desc: '选「供水」建小型水站（要建在河边 3 格内）', reward: 1500, tool: 'water', check: (s) => (s.plants || []).some((p) => PLANT_SPECS[p.spec] && PLANT_SPECS[p.spec].kind === 'water') },
+  { id: 'home', icon: '🏠', title: '规划住宅区', desc: '选「住宅」在通电通水的路边划区，等它长出第一栋楼', reward: 1200, tool: 'zone1', check: (s) => (s.buildings || []).some((b) => b.type === 1) },
+  { id: 'jobs', icon: '🏬', title: '规划商业区', desc: '再划一片商业区，让居民有地方上班和消费', reward: 1500, tool: 'zone2', check: (s) => (s.buildings || []).some((b) => b.type === 2) },
   { id: 'month', icon: '📊', title: '等一次月度结算', desc: '让时间跑到月底，看看财政月报', reward: 2500, check: (s) => (s.ledger && s.ledger.length >= 1) },
   { id: 'village', icon: '🏆', title: '人口达到 150', desc: '把城市发展到「小村庄」级别', reward: 4000, check: (s) => (s.maxPop || 0) >= 150 },
 ];

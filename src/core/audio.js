@@ -14,9 +14,9 @@ export function createAudio(opts = {}) {
   let nodes = null;
   let timer = null;
   // 当前环境参数（由 setAmbience 更新，调度器读取）
-  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3, district: '', season: 1 };
+  const amb = { dayF: 1, nightF: 0, rainF: 0, traffic: 0.3, district: '', season: 1, challengeLeft: -1 };
   let lastCk = 0;
-  let nextBird = 0, nextDrop = 0;
+  let nextBird = 0, nextDrop = 0, nextDrip = 0;
   const nextCrick = [0, 0];
   let whiteBuf = null;
   const MASTER = 0.82;
@@ -190,7 +190,7 @@ export function createAudio(opts = {}) {
     if (!ctx || !nodes) return;
     const now = ctx.currentTime || 0;
     if (muted) {
-      nextBird = now + 1.6; nextDrop = now + 0.6;
+      nextBird = now + 1.6; nextDrop = now + 0.6; nextDrip = now + 0.9;
       nextCrick[0] = now + 0.8; nextCrick[1] = now + 1.4;
       nextMusic = now + 1.2;
       return;
@@ -230,6 +230,14 @@ export function createAudio(opts = {}) {
         nextDrop += rnd(0.05, 0.18) / Math.max(0.35, rainF);
       }
     } else nextDrop = now + 0.5;
+    // v2.9：雨势较大时的「屋檐滴水」——比雨点更低沉的零星「嘀嗒」，一层一层落到石阶上
+    if (rainF > 0.4) {
+      if (nextDrip < now - 0.6) nextDrip = now + 0.25;
+      while (nextDrip < now + 1.0) {
+        scheduleDrip(nextDrip, rainF);
+        nextDrip += rnd(0.34, 1.05) / Math.max(0.5, rainF);
+      }
+    } else nextDrip = now + 0.7;
     // v2.8：背景音乐——按小节提前 1.5 秒排程，避免 setTimeout 抖动造成断拍
     if (nextMusic < now - 0.8) nextMusic = now + 0.5;
     while (nextMusic < now + 1.5) {
@@ -312,19 +320,54 @@ export function createAudio(opts = {}) {
       o2.start(t); o2.stop(t + dur + 0.03);
     } catch (_) {}
   }
+  // v2.9 动态分层：挑战倒计时的轻木鱼脉冲（很轻的「嗒」，只做律动不抢戏）
+  function musicPulse(t, gain, freq = 210) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.62, t + 0.07);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      o.connect(g); g.connect(musicBus);
+      o.start(t); o.stop(t + 0.14);
+    } catch (_) {}
+  }
   function scheduleMusicBar(t0, idx) {
     const ch = PROG[idx % PROG.length];
     const night = amb.nightF > 0.5;
+    const season = amb.season | 0; // 0 春 / 1 夏 / 2 秋 / 3 冬
+    const cl = amb.challengeLeft | 0; // 挑战剩余天数（-1 = 非挑战）
+    const chOn = cl >= 0;
+    const urgent = chOn && cl <= 10;
+    const critical = chOn && cl <= 3;
+    // 冬季：Pad 更轻、更空，贝尔概率降低；夏季：贝尔更亮更密
+    const seasonPad = season === 3 ? 0.82 : season === 0 ? 0.94 : 1;
     ch.pad.forEach((n, i) => {
       const pan = (i % 2 ? 1 : -1) * (0.18 + 0.08 * i);
-      musicPad(MIDI(n), t0 + i * 0.06, MUSIC_BAR * 1.12, 0.03 * (night ? 0.85 : 1), pan);
+      musicPad(MIDI(n), t0 + i * 0.06, MUSIC_BAR * 1.12, 0.03 * (night ? 0.85 : 1) * seasonPad, pan);
     });
-    musicBass(MIDI(ch.bass + 12), t0 + 0.04, MUSIC_BAR * 0.92, 0.06);
-    if (Math.random() < (night ? 0.4 : 0.68)) {
+    // 冬季低音稍弱且拉长；挑战期低音略加重，带一点推进感
+    musicBass(MIDI(ch.bass + 12), t0 + 0.04, MUSIC_BAR * (season === 3 ? 1.0 : 0.92), 0.06 * (season === 3 ? 0.8 : 1) * (urgent ? 1.18 : 1));
+    let bellChance = night ? 0.4 : 0.68;
+    if (season === 3) bellChance *= 0.55;
+    else if (season === 1) bellChance = Math.min(0.92, bellChance + 0.1);
+    if (urgent) bellChance = Math.min(0.95, bellChance + 0.14);
+    if (Math.random() < bellChance) {
       const n = ch.top[Math.floor(Math.random() * ch.top.length)];
       musicBell(MIDI(n), t0 + 0.6 + Math.random() * 0.5, 1.5, 0.022, (Math.random() * 2 - 1) * 0.35);
-      if (!night && Math.random() < 0.42) musicBell(MIDI(ch.top[Math.floor(Math.random() * ch.top.length)] + 12), t0 + 1.7 + Math.random() * 0.4, 1.3, 0.014, (Math.random() * 2 - 1) * 0.4);
+      const hiChance = (night ? 0 : 0.42) + (season === 1 ? 0.14 : 0) - (season === 3 ? 0.3 : 0) + (urgent ? 0.1 : 0);
+      if (!night && Math.random() < hiChance) musicBell(MIDI(ch.top[Math.floor(Math.random() * ch.top.length)] + 12), t0 + 1.7 + Math.random() * 0.4, 1.3, 0.014, (Math.random() * 2 - 1) * 0.4);
     }
+    // 挑战剩余 ≤10 天：每拍加一记极轻的脉冲（4 拍/小节），≤3 天时延迟切分更紧
+    if (urgent) {
+      const beats = critical ? [0, 0.8, 1.2, 1.6, 2.4, 2.8] : [0, 0.8, 1.6, 2.4];
+      for (const b of beats) musicPulse(t0 + b, critical ? 0.022 : 0.016, critical ? 240 : 200);
+    }
+    // 雨天：音乐整体退半步，给屋檐滴水留出空间（在 setAmbience 已压音乐总线，这里再轻微减一点贝尔密度）
   }
 
   // 单声鸟鸣音符：正弦滑音 + 平滑包络，按声像送到环境总线
@@ -426,6 +469,28 @@ export function createAudio(opts = {}) {
       o.start(t); o.stop(t + 0.07);
     } catch (_) {}
   }
+  // v2.9：屋檐滴水——比雨点更低沉、更圆润的「嘀—嗒」，带一点回声尾音
+  function scheduleDrip(t, rainF) {
+    if (!ctx || muted) return;
+    try {
+      const ac = ctx;
+      const f = rnd(620, 980);
+      for (const [mul, amp, dc] of [[1, 0.016, 0.11], [0.5, 0.006, 0.18]]) {
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f * mul * 1.25, t);
+        o.frequency.exponentialRampToValueAtTime(f * mul * 0.62, t + dc * 0.8);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(amp * rainF, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dc);
+        if (ac.createStereoPanner) {
+          const p = ac.createStereoPanner(); p.pan.value = rnd(-0.55, 0.55);
+          o.connect(g); g.connect(p); p.connect(ambBus);
+        } else { o.connect(g); g.connect(ambBus); }
+        o.start(t); o.stop(t + dc + 0.03);
+      }
+    } catch (_) {}
+  }
 
   function resume() {
     build();
@@ -467,6 +532,7 @@ export function createAudio(opts = {}) {
     amb.dayF = dayF; amb.nightF = nightF; amb.rainF = rainF; amb.traffic = traffic;
     amb.district = a.district || '';
     if (a.season !== undefined) amb.season = a.season | 0;
+    amb.challengeLeft = a.challengeLeft === undefined ? -1 : a.challengeLeft | 0;
     const t = ctx.currentTime;
     const ramp = (p, v) => { try { p.setTargetAtTime(v, t, 0.8); } catch (_) { p.value = v; } };
     // v2.4：镜头所在区域的环境音层次——工业区车流更重、住宅区更安静、公园/湖边风与自然声更明显

@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE } from '../core/config.js';
+import { N, CELL, WORLD, ZONE_INFO, inBounds, idx, clamp, RIVER, riverCenter, riverDepth, waterDepth, hillHeight, terrainY, isWaterCell, terrainMap, ROAD_INFO, ELEVATED_Y, TUNNEL_Y, DENS_INFO, PLANT_SPECS, plantKind, codeType, codeDens, isOneWayType, isElevType, isGroundType, isTunnelType, isRoundType, terraRaw, TERRA_STEP, TILES, TILE, cvdRGB, cvdHex } from '../core/config.js';
 import { rushFactor, jamOfLoad } from '../core/traffic.js';
 import { makeGrassTexture, makeGrassNormalTexture, makeAsphaltTexture, makeConcreteTexture, makeWaterNormalTexture, makeIconTexture, makeArrowTexture, makeRoofTileTexture, makeNoiseTexture } from './textures.js';
 import { createBuildingKit, BUILDING_VARIANTS } from './buildings.js';
@@ -1656,6 +1656,8 @@ export function createView(container) {
     modern: { wall: 0xffffff, roof: 0xffffff, trim: 0xffffff, pad: 0xc4c0b5, env: 1.08 },
     europe: { wall: 0xffe2bd, roof: 0xffa678, trim: 0xf2e2c6, pad: 0xcbb99e, env: 0.82 },
     industrial: { wall: 0xe3cdbd, roof: 0x9c8f84, trim: 0xc7beb0, pad: 0x9d968a, env: 0.66 },
+    // v2.9：第四套「未来霓虹」——冷蓝玻璃 + 紫蓝屋顶点缀，窗灯/霓虹在夜里更亮（lamp 系数）
+    neon: { wall: 0xbcd2ff, roof: 0x7c8be0, trim: 0xb7c6ff, pad: 0x7781b0, env: 1.32, lamp: 1.85 },
   };
   let themeName = 'modern';
   function setTheme(name) {
@@ -1669,6 +1671,16 @@ export function createView(container) {
   }
   let dataViewMode = 'none';
   let dvAcc = 0;
+  let cvdMode = false; // v2.9：色弱友好配色开关
+  let reducedMotion = false; // v2.9：减少动画
+  function setCvd(on) { cvdMode = !!on; dvAcc = 0; }
+  function setReducedMotion(on) {
+    reducedMotion = !!on;
+    if (reducedMotion) {
+      try { bAnim.length = 0; } catch (_) {}
+      try { updateBuildingAnims && updateBuildingAnims(); } catch (_) {}
+    }
+  }
   // 管网 / 设施图层打开时，把建筑变成"半透明幽灵"，露出地面上的彩色管线与建筑供电/供水状态色块（CS2 风格示意图）
   let ghostMode = false;
   function setGhostBuildings(on) {
@@ -1685,7 +1697,7 @@ export function createView(container) {
     if (cloudMesh) cloudMesh.visible = false;
   }
   // v2.8：数据图层悬停读数——返回当前图层在某格的精确数值 / 状态
-  function dvReadout(x, z, s) {
+  function dvReadoutRaw(x, z, s) {
     if (dataViewMode === 'none' || !s || !inBounds(x, z)) return null;
     const i = z * N + x;
     const m = dataViewMode;
@@ -1750,6 +1762,12 @@ export function createView(container) {
     }
     return null;
   }
+  // v2.9：色弱模式下读数色点走同一套映射，和图层颜色保持一致
+  function dvReadout(x, z, s) {
+    const o = dvReadoutRaw(x, z, s);
+    if (o && cvdMode && o.color) return { ...o, color: cvdHex(o.color) };
+    return o;
+  }
   function updateDataView(s, dt) {
     if (dataViewMode === 'none') return;
     dvAcc += dt || 0;
@@ -1806,7 +1824,7 @@ export function createView(container) {
           if (bi >= 0) {
             const bd = s.buildings[bi];
             const ok = bd && bd[prop];
-            c.fillStyle = ok ? 'rgba(64,200,104,0.86)' : 'rgba(238,52,52,0.92)';
+            c.fillStyle = ok ? (cvdMode ? 'rgba(74,160,255,0.9)' : 'rgba(64,200,104,0.86)') : (cvdMode ? 'rgba(255,70,200,0.92)' : 'rgba(238,52,52,0.92)');
             c.fillRect(px + 1, pz + 1, S - 2, S - 2);
             c.strokeStyle = ok ? 'rgba(225,255,235,0.95)' : 'rgba(255,222,120,0.98)';
             c.lineWidth = 1;
@@ -1910,7 +1928,8 @@ export function createView(container) {
         }
         if (a > 0) {
           const p = i * 4;
-          PX[p] = r | 0; PX[p + 1] = g | 0; PX[p + 2] = b | 0; PX[p + 3] = a;
+          if (cvdMode) { const cm = cvdRGB(r | 0, g | 0, b | 0); PX[p] = cm[0]; PX[p + 1] = cm[1]; PX[p + 2] = cm[2]; PX[p + 3] = a; }
+          else { PX[p] = r | 0; PX[p + 1] = g | 0; PX[p + 2] = b | 0; PX[p + 3] = a; }
         }
       }
     }
@@ -2781,7 +2800,8 @@ export function createView(container) {
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     // v2.7：被拆 / 被烧毁的建筑 → 原地扬尘；新增 / 升级的建筑 → 排队播放生长弹跳
-    if (prevMap.size && !isLoadLike) {
+    // v2.9：减少动画（prefers-reduced-motion 或手动开启）：跳过扬尘 / 长楼弹跳，新建筑直接落位
+    if (prevMap.size && !isLoadLike && !reducedMotion) {
       let removed = 0;
       for (const key of prevMap.keys()) if (!nextMap.has(key)) {
         removed++;
@@ -2795,7 +2815,7 @@ export function createView(container) {
     bPrev.clear();
     for (const [key, lv] of nextMap) bPrev.set(key, lv);
     bAnim.length = 0;
-    for (const a of animNew) if (a.targets && a.targets.length) bAnim.push(a);
+    if (!reducedMotion) for (const a of animNew) if (a.targets && a.targets.length) bAnim.push(a);
     updateBuildingAnims();
   }
 
@@ -4426,10 +4446,11 @@ export function createView(container) {
     // 夜景：亮灯窗户 + 路灯 + 泛光（v1.8：窗灯随机亮灭 + 玻璃反射随昼夜 / 天气 / 季节变化）
     const glassEnv = (0.55 + 0.55 * day) * (1 + 0.6 * rainF) * (1 + 0.12 * (1 - day)) * (1 - 0.1 * winterF);
     const lightT = performance.now() / 1000;
+    const thT = THEME_TINTS[themeName] || THEME_TINTS.modern;
     for (const m of wallMats) {
-      // v2.7：窗灯亮度乘上「入住率系数」litFCur（空城 / 空楼暗淡，住满后灯火通明）
-      m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF) * litFCur;
-      m.envMapIntensity = glassEnv * (THEME_TINTS[themeName] || THEME_TINTS.modern).env;
+      // v2.7：窗灯亮度乘上「入住率系数」litFCur（空城 / 空楼暗淡，住满后灯火通明）；v2.9：主题可放大灯光（未来霓虹）
+      m.emissiveIntensity = lampF * 1.15 * (1 - 0.15 * rainF) * litFCur * (thT.lamp || 1);
+      m.envMapIntensity = glassEnv * thT.env;
       if (m.userData.uLightT) m.userData.uLightT.value = lightT;
     }
     // 黄昏 / 黎明暖色调：给整幅画面叠一层金橙色，夜里退回中性偏冷
@@ -4800,6 +4821,7 @@ export function createView(container) {
     get perf() { return perfLevel; },
     get effPerf() { return effPreset; },
     get dataView() { return dataViewMode; },
+    setCvd, setReducedMotion,
     // v2.7：读档 / 导入 / 新游戏后调用：清空建筑对比表，避免整城重刷时误播长楼 / 扬尘动画
     skipBuildAnim() { bPrev.clear(); bAnim.length = 0; },
     // v2.7 自检入口：正在播放的生长动画数量 / 某栋楼当前 Y 缩放 / 活跃扬尘粒子数

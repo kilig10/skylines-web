@@ -6,6 +6,46 @@ import { updateFerryRoutes, updateMetroRoutes } from './sim.js';
 const KEY = 'skylines-web-autosave-v1';
 export const SLOTS = 5;
 const slotKey = (n) => `skylines-web-slot-${n}`;
+// ---- v2.9 存档安全：schemaVersion + 自动快照 3 份轮转 + 坏档自动回退 ----
+export const SCHEMA_VERSION = 2;
+export const SNAPS = 3;
+const SNAP_KEY = (i) => `skylines-web-snap-${i}`;
+const SNAP_IDX = 'skylines-web-snap-idx';
+let lastLoadNote = '';
+export function consumeLoadNote() { const n = lastLoadNote; lastLoadNote = ''; return n; }
+export function listSnaps() {
+  const out = [];
+  for (let i = 0; i < SNAPS; i++) {
+    try {
+      const raw = localStorage.getItem(SNAP_KEY(i));
+      if (!raw) { out.push(null); continue; }
+      const o = JSON.parse(raw);
+      const d = o && o.data;
+      out.push(d ? { i, t: o.t || 0, schemaVersion: o.schemaVersion || 1, day: d.day || 0, pop: Math.round(d.pop || 0), money: Math.round(d.money || 0) } : null);
+    } catch (_) { out.push(null); }
+  }
+  return out;
+}
+function restoreFromSnaps(s) {
+  const cand = [];
+  for (let i = 0; i < SNAPS; i++) {
+    try {
+      const raw = localStorage.getItem(SNAP_KEY(i));
+      if (!raw) continue;
+      const o = JSON.parse(raw);
+      if (o && o.data) cand.push({ i, t: o.t || 0, data: o.data });
+    } catch (_) {}
+  }
+  cand.sort((a, b) => b.t - a.t);
+  for (const c of cand) {
+    try {
+      applyData(s, c.data);
+      lastLoadNote = `主存档损坏，已自动回退到快照 #${c.i + 1}（第 ${c.data.day || 0} 天）`;
+      return c;
+    } catch (_) {}
+  }
+  return null;
+}
 
 // ---- v2.2 存档压缩：roads / zones 每张 25 万格的数组按「值 + 连续个数(≤255)」做游程编码再转 base64 ----
 // 空地图的 zones 从 50 万字符压到 ~2.6KB，城市存档一般也只有几 KB~几十 KB，localStorage 5MB 配额足够放下自动存档 + 5 个手动槽。
@@ -41,6 +81,9 @@ export function rleDec(str) {
 export function serialize(s) {
   return {
     v: 1,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    difficulty: s.difficulty || 'normal',
     size: N, // v2.2：写明地图尺寸，读取时按尺寸自动迁移旧存档（96 / 144 → 500）
     enc: 'rle',
     roads: rleEnc(s.roads),
@@ -50,7 +93,7 @@ export function serialize(s) {
     terra: rleEnc(terraRaw()),                 // 地形改造叠层（128 = 原样）
     unlocked: Array.from(s.unlocked || [], (v, i) => (v ? i : -1)).filter((i) => i >= 0), // 已解锁区块编号
     loan: { amount: (s.loan && s.loan.amount) || 0 },
-    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(s.policies || {}) },
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, ...(s.policies || {}) },
     // ---- v2.8 ----
     budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100, ...(s.budgetAdj || {}) },
     challenge: s.challenge ? { ...s.challenge } : null,
@@ -184,7 +227,8 @@ export function applyData(s, data) {
     s.unlocked = un;
   }
   s.loan = { amount: clamp(Number((data.loan && data.loan.amount) || 0), 0, 200000) };
-  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.difficulty = ['easy', 'normal', 'hard'].includes(data.difficulty) ? data.difficulty : 'normal';
   s.ach = Array.isArray(data.ach) ? data.ach.slice() : [];
   // v2.8：预算拨款 / 市长挑战（旧存档给默认值）；四季与天气缓存清零，下一帧重算
   s.budgetAdj = { health: 100, edu: 100, fire: 100, police: 100, park: 100 };
@@ -240,7 +284,7 @@ export function applyData(s, data) {
   s.paused = !!data.paused;
   s.maxPop = Number(data.maxPop) || Math.round(s.pop || 0);
   s.milestones = Array.isArray(data.milestones) ? data.milestones.slice() : [];
-  s.ledger = Array.isArray(data.ledger) ? data.ledger.slice(-12) : [];
+  s.ledger = Array.isArray(data.ledger) ? data.ledger.slice(-60) : [];
   s.budget = data.budget || null;
   s.lastEvent = null;
   // v1.8：新手引导 / 公交线路 / 随机事件（旧存档给默认值）
@@ -271,7 +315,17 @@ export function applyData(s, data) {
 
 export function saveLocal(s) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(serialize(s)));
+    const json = JSON.stringify(serialize(s));
+    // v2.9：覆盖主存档前，把上一份完好的主存档轮转进 3 个快照位（配额不足 / 解析失败时静默跳过，不影响主存档）
+    try {
+      const prev = localStorage.getItem(KEY);
+      if (prev && prev !== json) {
+        const idx = (parseInt(localStorage.getItem(SNAP_IDX) || '0', 10) || 0) % SNAPS;
+        localStorage.setItem(SNAP_KEY(idx), JSON.stringify({ t: Date.now(), schemaVersion: SCHEMA_VERSION, data: JSON.parse(prev) }));
+        localStorage.setItem(SNAP_IDX, String((idx + 1) % SNAPS));
+      }
+    } catch (_) {}
+    localStorage.setItem(KEY, json);
     return true;
   } catch (e) {
     return false;
@@ -279,15 +333,23 @@ export function saveLocal(s) {
 }
 
 export function loadLocal(s) {
+  lastLoadNote = '';
+  let mainErr = null;
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return false;
-    applyData(s, JSON.parse(raw));
+    if (raw) {
+      try { applyData(s, JSON.parse(raw)); return true; }
+      catch (e) { mainErr = e; }
+    }
+  } catch (e) { mainErr = e; }
+  // v2.9：主存档损坏 → 自动回退到最近一份可用快照
+  const snap = restoreFromSnaps(s);
+  if (snap) {
+    try { localStorage.setItem(KEY, JSON.stringify(snap.data)); } catch (_) {}
     return true;
-  } catch (e) {
-    try { console.warn('[save] loadLocal failed:', e && (e.stack || e.message || e)); } catch (_) {}
-    return false;
   }
+  if (mainErr) { try { console.warn('[save] loadLocal failed:', mainErr && (mainErr.stack || mainErr.message || mainErr)); } catch (_) {} }
+  return false;
 }
 
 export function hasLocal() {

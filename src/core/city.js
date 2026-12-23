@@ -2,7 +2,7 @@ import {
   N, idx, inBounds, COST, START_MONEY, ZONE_R, ZONE_C, ZONE_I, ZONE_O, CAP_R, CAP_C, CAP_I, CAP_O, clamp,
   POWER_USE, WATER_USE, GARBAGE_USE, PLANT_SPECS, plantKind, isBankCell, isWaterCell, isHillCell,
   ROAD_INFO, DENS_INFO, codeType, codeDens, ECO, isOneWayType, isElevType, isGroundType,
-  isTunnelType, isRoundType, TILES, START_TILES, tileOfCell, tileCost,
+  isTunnelType, isRoundType, TILES, START_TILES, tileOfCell, tileCost, DIFFICULTY,
 } from './config.js';
 import { updateTraffic } from './traffic.js';
 
@@ -61,9 +61,11 @@ export function groundRoadAt(s, x, z) {
   return 0;
 }
 
-export function createState() {
+export function createState(difficulty = 'normal') {
+  const diff = DIFFICULTY[difficulty] ? difficulty : 'normal';
   const s = {
     v: 1,
+    difficulty: diff,              // v2.9：难度预设名（easy / normal / hard）
     roads: new Uint8Array(N * N),  // 0 无路；1 双车道 2 单行道 3 六车道 4 高架桥
     under: {},                     // v2.3 高架立交：被高架压住的地面道路 { 格号: 道路类型 }
     zones: new Uint8Array(N * N),  // 0 无；1..9 = (类型-1)*3 + 密度 + 1
@@ -72,7 +74,7 @@ export function createState() {
     plants: [],                    // 厂站：{ x, z, spec }
     uGrid: new Int32Array(N * N).fill(-1),
     taxes: { r: ECO.baseTax, c: ECO.baseTax, i: ECO.baseTax },
-    money: START_MONEY,
+    money: Math.round(START_MONEY * DIFFICULTY[diff].money),
     day: 0,
     pop: 0,
     jobsFilled: 0,
@@ -98,7 +100,7 @@ export function createState() {
     // ---- v2.3 新增 ----
     unlocked: makeStartUnlocked(), // 区域解锁：10×10 区块，初始中心 2×2 已开
     loan: { amount: 0 },           // 银行贷款余额（月息 1.5%）
-    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false }, // 政策法令开关
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false }, // 政策法令开关
     wind: { x: 1, z: 0, deg: 0 },  // 当前风向（单位向量，deg = 风吹向的角度）
     ferryRoutes: [],               // 自动渡轮航线 [[{x,z},{x,z}]...]
     dirtyTerrain: false,
@@ -449,6 +451,8 @@ export function computeStats(s) {
   const net = s._net;
   const bs = s.buildings;
   let pDem = 0, wDem = 0, sDem = 0, gDem = 0;
+  // v2.9：垃圾分类政策 → 垃圾产生量 −28%
+  const gSortF = s.policies && s.policies.wasteSort ? 0.72 : 1;
   // v1.8：随机事件可能让用电需求上升（热浪 / 寒潮），先把倍数乘进来
   // v2.8：四季用电倍率（冬季取暖 ×1.25 / 夏季空调 ×1.12）叠加在事件倍率上
   const pMul = (s.powerMul || 1) * (s._seasonPowerMul || 1);
@@ -457,7 +461,7 @@ export function computeStats(s) {
     pDem += use(POWER_USE, b.type, b.level) * pMul;
     wDem += use(WATER_USE, b.type, b.level);
     sDem += use(WATER_USE, b.type, b.level);
-    gDem += use(GARBAGE_USE, b.type, b.level);
+    gDem += use(GARBAGE_USE, b.type, b.level) * gSortF;
   }
   let resCap = 0, cJobs = 0, iJobs = 0, oJobs = 0;
   let powered = 0, watered = 0, sewered = 0, garbaged = 0;
@@ -481,7 +485,7 @@ export function computeStats(s) {
     const pu = use(POWER_USE, b.type, b.level) * pMul;
     const wu = use(WATER_USE, b.type, b.level);
     const su = use(WATER_USE, b.type, b.level);
-    const gu = use(GARBAGE_USE, b.type, b.level);
+    const gu = use(GARBAGE_USE, b.type, b.level) * gSortF;
     const okP = reach(b, 'power') && pCum + pu <= caps.power + 1e-6; if (okP) pCum += pu;
     const okW = reach(b, 'water') && wCum + wu <= caps.water + 1e-6; if (okW) wCum += wu;
     const okS = reach(b, 'sewage') && sCum + su <= caps.sewage + 1e-6; if (okS) sCum += su;

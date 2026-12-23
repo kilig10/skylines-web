@@ -1,6 +1,6 @@
 import { getDate } from '../core/sim.js';
 import { rushFactor, hourOf } from '../core/traffic.js';
-import { MILESTONES, N } from '../core/config.js';
+import { MILESTONES, N, DIFFICULTY, diffOf, cvdHex } from '../core/config.js';
 import { QUESTS, questState } from '../core/quests.js';
 import { EVENTS, activeEvents } from '../core/events.js';
 import { ACHIEVEMENTS, achState } from '../core/achievements.js';
@@ -27,7 +27,7 @@ const fmtY = (n) => {
   return (v < 0 ? '-¥' : '¥') + s;
 };
 
-export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix, onInfoClose, onBudget, onChallengeStart, onChallengeExit, onIssue, onTheme, onMsgGoto } = {}) {
+export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUndo, onReport, onSlotSave, onSlotLoad, onSlotDelete, onQuestHide, onFpsCap, onPolicy, onLoan, onRelief, onShare, onShareImport, onJam, onOneWay, onGrowFix, onInfoClose, onBudget, onChallengeStart, onChallengeExit, onIssue, onTheme, onMsgGoto, onRoutesAct, getBusEco, onCvd, onMotion, onInstall, onQuestGo } = {}) {
   const moneyEl = $('money'), popEl = $('pop'), jobsEl = $('jobs'), happyEl = $('happy');
   const dateEl = $('date'), budgetEl = $('budget'), tierEl = $('tier');
   const powerEl = $('power'), waterEl = $('water'), sewageEl = $('sewage'), trafficEl = $('traffic');
@@ -70,9 +70,22 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   const questEl = $('quest'), questLine = $('quest-line'), questBody = $('quest-body');
   const qIco = $('q-ico'), qText = $('q-text'), qProg = $('q-prog'), qArrow = $('q-arrow');
   let questOpen = false;
+  // v2.9：任务引导升级——当前任务对应的工具按钮高亮 + 任务条上一键切到该工具
+  const QUEST_TOOL_NAME = { road: '道路', power: '电力', water: '供水', zone1: '住宅', zone2: '商业', zone3: '工业', zone4: '办公' };
+  let qGoBtn = null;
+  if (questEl) {
+    qGoBtn = document.createElement('button');
+    qGoBtn.id = 'q-go'; qGoBtn.className = 'q-go hidden';
+    qGoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const t = qGoBtn.dataset.tool;
+      if (t && onQuestGo) onQuestGo(t);
+    });
+    questEl.appendChild(qGoBtn);
+  }
   function renderQuests(s) {
     if (!questEl || !s) return;
-    if (s.questHidden) { questEl.style.display = 'none'; return; }
+    if (s.questHidden) { questEl.style.display = 'none'; for (const b of toolBtns) b.classList.remove('q-glow'); return; }
     questEl.style.display = '';
     // 紧跟左上城市概况面板下方（顶栏换行变高时也不重叠）
     const tb = $('topbar');
@@ -89,6 +102,17 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       qText.textContent = cur.title + (cur.desc ? ' — ' + cur.desc : '');
       qProg.textContent = `${qs.done.length}/${qs.total}`;
       questEl.classList.remove('done');
+    }
+    // v2.9：高亮当前任务对应的工具栏按钮 + 显示一键切换按钮
+    const wantTool = (!qs.allDone && cur && cur.tool) ? cur.tool : '';
+    for (const b of toolBtns) b.classList.toggle('q-glow', !!wantTool && b.dataset.tool === wantTool);
+    if (qGoBtn) {
+      if (wantTool && onQuestGo) {
+        qGoBtn.classList.remove('hidden');
+        qGoBtn.dataset.tool = wantTool;
+        qGoBtn.textContent = `▶ 去${QUEST_TOOL_NAME[wantTool] || '工具'}`;
+        qGoBtn.title = `一键切换到「${QUEST_TOOL_NAME[wantTool] || wantTool}」工具`;
+      } else qGoBtn.classList.add('hidden');
     }
     if (!questOpen) return;
     let h = '';
@@ -232,6 +256,10 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     { key: 'congFee', name: '🚗 拥堵费', desc: '按拥堵程度每月收拥堵费（最高约 ¥6,000），满意度 −4' },
     { key: 'ecoZone', name: '🌿 环保限行', desc: '每月支出 ¥800：道路尾气 ×0.55、道路噪音 ×0.8，满意度 +2' },
     { key: 'quakeProof', name: '🏗 抗震设防', desc: '每月支出 ¥700：地震对交通影响大幅减轻（+6% 而非 +20%）、震后满意度损失减半，洪涝损毁概率减半' },
+    // v2.9：三项新政策
+    { key: 'oddEven', name: '🚦 尾号限行', desc: '每月支出 ¥600：早晚高峰车流 −18%（拥堵明显缓解），满意度 −1' },
+    { key: 'wasteSort', name: '♻️ 垃圾分类', desc: '每月支出 ¥500：垃圾产生量 −28%（垃圾场更耐用、不易满载），满意度 +2' },
+    { key: 'nightLight', name: '🌃 夜景灯光', desc: '每月支出 ¥450：地标 / 渡轮 / 地铁夜间旅游收入 +15%，满意度 +2' },
   ];
   const BUDGET_DEFS = [
     { key: 'health', name: '🏥 医疗', unit: '医院 / 医疗中心' },
@@ -318,6 +346,102 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   $('btn-close-ach')?.addEventListener('click', (e) => { hideAch(); e.currentTarget.blur(); });
   if (achEl) achEl.addEventListener('pointerdown', (e) => { if (e.target === achEl) hideAch(); });
   $('btn-ach')?.addEventListener('click', (e) => { hideMenu(); showAch(); e.currentTarget.blur(); });
+
+  // ---------------- v2.9：公交 / 地铁线路管理面板 ----------------
+  const routesEl = $('routes'), routesBody = $('routes-body');
+  function renderRoutes(s) {
+    if (!routesBody || !s) return;
+    let eco = null;
+    try { eco = getBusEco ? getBusEco() : null; } catch (_) {}
+    const routes = s.busRoutes || [];
+    let h = `<div class="rep-note">公交线路可「加开班次」（每档运力 +35%、运营费 +¥220/月，最多 3 档）或整条删除；地铁线路由两座相距 10~46 格的地铁站自动配对成线并产生票款。</div>`;
+    h += `<div class="menu-sec">🚌 公交线路（${routes.length} 条）</div>`;
+    if (!routes.length) h += `<div class="rep-note">还没有公交线路：底部工具栏 → 🚌 公交线路 → 在公交覆盖的道路上点 ≥2 个站点 → 点「完成线路」。</div>`;
+    routes.forEach((r, i) => {
+      const ln = eco ? eco.lines[i] : null;
+      const crowd = ln ? Math.round(ln.crowd * 100) : 0;
+      const meta = ln
+        ? `客流 ${ln.riders}/${ln.cap}（满载 ${crowd}%${ln.crowded ? ' ⚠️拥挤' : ''}）· 票款 ¥${ln.inc}/月 · 加开 ${ln.extra || 0}/3 档`
+        : '等待月底客流统计';
+      h += `<div class="route-row"><div class="route-txt"><b>线路 ${i + 1} · ${r.stops.length} 站</b><span class="slot-meta">${meta}</span></div>` +
+        `<div class="slot-btns"><button class="slot-btn primary" data-ra="add" data-ri="${i}" ${ln && (ln.extra || 0) >= 3 ? 'disabled' : ''}>➕ 加车</button>` +
+        `<button class="slot-btn danger" data-ra="del" data-ri="${i}">🗑 删除</button></div></div>`;
+    });
+    if (eco && routes.length) h += `<div class="rep-note">公交合计：月客流 ${eco.totalRiders} 人次 · 票款 ¥${Math.round(eco.totalInc)}/月 · 加车运营费 ¥${Math.round(eco.opsCost || 0)}/月${eco.crowded ? ` · ${eco.crowded} 条线路拥挤` : ''}</div>`;
+    h += `<div class="menu-sec">🚇 地铁线路（${(s.metroRoutes || []).length} 条）</div>`;
+    if (!(s.metroRoutes || []).length) h += `<div class="rep-note">还没有地铁线：建两座相距 10~46 格的地铁站即自动成线；换乘站还能带来额外票款加成。</div>`;
+    (s.metroRoutes || []).forEach((r, i) => {
+      h += `<div class="route-row"><div class="route-txt"><b>地铁线 ${i + 1}</b><span class="slot-meta">（${r.a.x},${r.a.z}）↔（${r.b.x},${r.b.z}）· 长度 ${Math.round(r.len || 0)} 格</span></div></div>`;
+    });
+    if (s.metroTransfers) h += `<div class="rep-note">换乘站：${s.metroTransfers} 处（每处 +¥320 换乘加成）</div>`;
+    routesBody.innerHTML = h;
+  }
+  if (routesBody) routesBody.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-ra]');
+    if (!b) return;
+    if (onRoutesAct) onRoutesAct(b.dataset.ra, Number(b.dataset.ri));
+    renderRoutes(lastState);
+    b.blur();
+  });
+  function showRoutes() { if (!routesEl) return; renderRoutes(lastState); routesEl.classList.remove('hidden'); }
+  function hideRoutes() { if (routesEl) routesEl.classList.add('hidden'); }
+  function isRoutesOpen() { return !!routesEl && !routesEl.classList.contains('hidden'); }
+  $('btn-close-routes')?.addEventListener('click', (e) => { hideRoutes(); e.currentTarget.blur(); });
+  if (routesEl) routesEl.addEventListener('pointerdown', (e) => { if (e.target === routesEl) hideRoutes(); });
+  $('btn-routes')?.addEventListener('click', (e) => { hideMenu(); showRoutes(); e.currentTarget.blur(); });
+
+  // ---------------- v2.9：城市档案（统计 + 60 个月曲线） ----------------
+  const archiveEl = $('archive'), archiveBody = $('archive-body');
+  function renderArchive(s) {
+    if (!archiveBody || !s) return;
+    const led = (s.ledger || []).slice(-60);
+    const diff = diffOf(s);
+    const gd = getDate(s);
+    const rows = [
+      ['🏙 当前人口', fmt(s.pop || 0)],
+      ['📈 历史最高人口', fmt(s.maxPop || s.pop || 0)],
+      ['💰 当前资金', fmtY(s.money || 0)],
+      ['😊 市民满意度', `${s.happiness || 0}%`],
+      ['🏗 建筑总数', fmt((s.buildings || []).length)],
+      ['🏭 设施总数', fmt((s.plants || []).length)],
+      ['🛣 道路里程', `${fmt(s.roadCount || 0)} 格`],
+      ['🚌 公交 / 地铁线路', `${(s.busRoutes || []).length} / ${(s.metroRoutes || []).length} 条`],
+      ['🎯 当前难度', `${diff.icon} ${diff.name}`],
+      ['🗓 建城时间', `${s.day} 天（${gd.year} 年 ${gd.month} 月）`],
+      ['🧱 地形改造', `${s.terraCount || 0} 次`],
+      ['🏆 城市等级', tierOf(s.maxPop || s.pop || 0)],
+    ];
+    let h = `<div class="rep-note">城市档案：最近 <b>${led.length}</b> 个月（最多 60 个月）的历史记录，每月结算时自动追加一条。</div>`;
+    h += `<div class="arch-grid">` + rows.map(([k, v]) => `<div class="arch-cell"><span>${k}</span><b>${v}</b></div>`).join('') + `</div>`;
+    if (led.length >= 2) {
+      const W = 440, H = 128, pl = 8, pr = 8, pt = 12, pb = 10;
+      const X = (i) => pl + (W - pl - pr) * (i / (led.length - 1));
+      const line = (key, color, def) => {
+        const vals = led.map((r) => (r[key] === undefined ? def : r[key]));
+        const mn = Math.min(...vals), mx = Math.max(...vals);
+        const Y = (v) => pt + (H - pt - pb) * (1 - (mx === mn ? 0.5 : (v - mn) / (mx - mn)));
+        const pts = vals.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+        return { pts, mn, mx, color, last: vals[vals.length - 1] };
+      };
+      const L = [line('pop', '#7ee08a', 0), line('money', '#f2c14e', 0), line('happy', '#f472b6', 50)];
+      let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="60个月人口资金满意度曲线">`;
+      for (const l of L) svg += `<polyline points="${l.pts}" fill="none" stroke="${l.color}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+      svg += `</svg>`;
+      const d0 = getDate({ day: led[0].day }), d1 = getDate({ day: led[led.length - 1].day });
+      h += `<div class="rep-chart"><h4>${led.length} 个月走势 <span class="lg" style="color:#7ee08a">● 人口</span><span class="lg" style="color:#f2c14e">● 资金</span><span class="lg" style="color:#f472b6">● 满意度</span></h4>${svg}` +
+        `<div class="rep-axis"><span>${d0.year}-${String(d0.month).padStart(2, '0')}</span><span>人口 ${fmt(L[0].mn)}→${fmt(L[0].mx)} · 满意度 ${Math.round(L[2].mn)}%→${Math.round(L[2].mx)}%</span><span>${d1.year}-${String(d1.month).padStart(2, '0')}</span></div></div>`;
+      h += `<div class="rep-note">最新：人口 ${fmt(L[0].last)} · 资金 ${fmtY(L[1].last)} · 满意度 ${Math.round(L[2].last)}%</div>`;
+    } else {
+      h += `<div class="rep-note">还没有足够的月度记录：城市运行满 2 个月后，这里会出现人口 / 资金 / 满意度曲线。</div>`;
+    }
+    archiveBody.innerHTML = h;
+  }
+  function showArchive() { if (!archiveEl) return; renderArchive(lastState); archiveEl.classList.remove('hidden'); }
+  function hideArchive() { if (archiveEl) archiveEl.classList.add('hidden'); }
+  function isArchiveOpen() { return !!archiveEl && !archiveEl.classList.contains('hidden'); }
+  $('btn-close-archive')?.addEventListener('click', (e) => { hideArchive(); e.currentTarget.blur(); });
+  if (archiveEl) archiveEl.addEventListener('pointerdown', (e) => { if (e.target === archiveEl) hideArchive(); });
+  $('btn-archive')?.addEventListener('click', (e) => { hideMenu(); showArchive(); e.currentTarget.blur(); });
   $('btn-jam')?.addEventListener('click', (e) => { hideMenu(); if (onJam) onJam(); e.currentTarget.blur(); });
   $('btn-oneway')?.addEventListener('click', (e) => { if (onOneWay) onOneWay(); e.currentTarget.blur(); });
   $('btn-share')?.addEventListener('click', (e) => { hideMenu(); if (onShare) onShare(); e.currentTarget.blur(); });
@@ -450,6 +574,8 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     if (text === lastToast && now - lastToastAt < 900) return;
     lastToast = text; lastToastAt = now;
     toastEl.textContent = text;
+    // v2.9：手机端错误 / 警告提示轻微震动（支持的设备才生效）
+    if (isMobileUI()) { try { if (navigator.vibrate && /⚠️|❌|不足|不能|无法|失败|没有/.test(text)) navigator.vibrate(28); } catch (_) {} }
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
@@ -516,6 +642,21 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       btn.blur();
     });
   }
+  // v2.9：税率数字输入框（0–20 直接输入）
+  for (const inp of document.querySelectorAll('.tax-in')) {
+    inp.addEventListener('pointerdown', (e) => e.stopPropagation());
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    inp.addEventListener('change', () => {
+      let v = Number(inp.value);
+      if (!Number.isFinite(v)) v = 9;
+      v = Math.max(0, Math.min(20, Math.round(v)));
+      const cur = lastState && lastState.taxes ? Number(lastState.taxes[inp.dataset.tax]) || 0 : v;
+      if (onTax && v !== cur) onTax(inp.dataset.tax, v - cur);
+      inp.value = v;
+      inp.blur();
+    });
+    inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
+  }
 
   // 数据图层按钮（窄屏 / 手机界面：列表默认收起，从「🗺 图层」入口打开，选中后自动收起）
   const dvToggle = $('dv-toggle');
@@ -560,13 +701,15 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     document.body.classList.toggle('sheet-open', anyModalSheetOpen());
     document.body.classList.toggle('sub-open', subbarOpen);
   }
+  let cvdOn = false; // v2.9：色弱配色（图例色点与图层走同一映射）
   function refreshLegend(mode) {
     if (!dvLegend) return;
     const items = DV_LEGEND[mode];
     if (!items) { dvLegend.style.display = 'none'; return; }
-    dvLegend.innerHTML = (DV_LABEL[mode] || '') + items.map(([c, t]) => `<span class="lg"><i style="background:${c}"></i>${t}</span>`).join('');
+    dvLegend.innerHTML = (DV_LABEL[mode] || '') + items.map(([c, t]) => `<span class="lg"><i style="background:${cvdOn ? cvdHex(c) : c}"></i>${t}</span>`).join('');
     dvLegend.style.display = 'flex';
   }
+  function setCvdHud(on) { cvdOn = !!on; refreshLegend(curDvMode); }
   function refreshDvToggle() {
     const open = !!dataviewEl && dataviewEl.classList.contains('open');
     if (dvToggle) {
@@ -611,6 +754,32 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     syncSheetState();
   }
   function isSheetOpen() { return anyModalSheetOpen() || subbarOpen; }
+
+  // v2.9：手机端底部抽屉「下滑关闭」——按住抽屉标题栏向下拖动超过 48px 即收起
+  for (const sheet of [dataviewEl, demandEl, subbarEl]) {
+    if (!sheet) continue;
+    let sy = null, sdy = 0;
+    sheet.addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('.m-sheet-head, .sub-head')) return;
+      if (e.target.closest('button')) return;
+      sy = e.clientY; sdy = 0;
+      try { sheet.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    sheet.addEventListener('pointermove', (e) => {
+      if (sy === null) return;
+      sdy = e.clientY - sy;
+      if (sdy > 0) sheet.style.transform = `translateY(${Math.min(80, sdy)}px)`;
+    });
+    const endSwipe = () => {
+      if (sy === null) return;
+      sheet.style.transform = '';
+      const close = sdy > 48;
+      sy = null; sdy = 0;
+      if (close) closeSheets();
+    };
+    sheet.addEventListener('pointerup', endSwipe);
+    sheet.addEventListener('pointercancel', endSwipe);
+  }
 
   if (dvToggle && dataviewEl) {
     dvToggle.addEventListener('click', (e) => { e.stopPropagation(); setDvOpen(!dataviewEl.classList.contains('open')); dvToggle.blur(); });
@@ -967,7 +1136,11 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       const v = Math.round(s.demand[k] || 0);
       if (bars[k]) bars[k].style.width = v + '%';
       if (vals[k]) vals[k].textContent = v;
-      if (taxVals[k]) taxVals[k].textContent = s.taxes[k] + '%';
+      if (taxVals[k]) {
+        const el = taxVals[k];
+        if (el.tagName === 'INPUT') { if (document.activeElement !== el) el.value = s.taxes[k]; }
+        else el.textContent = s.taxes[k] + '%';
+      }
     }
     const taxO = $('tax-o');
     if (taxO) taxO.textContent = s.taxes.c + '%';
@@ -988,5 +1161,5 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === tool);
   }
 
-  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo, showChallenge, hideChallenge, isChallengeOpen, renderChallenges, showMsg, hideMsg, isMsgOpen, showKeys, hideKeys, isKeysOpen, msgLog: () => msgLog, msgUnread: () => msgUnread };
+  return { update, toast, renderSubbar, renderReport, showReport, hideReport, isReportOpen, setDataViewActive, hideMenu, isMenuOpen, renderSlots, showSlots, hideSlots, isSlotsOpen, renderPolicy, showPolicy, hidePolicy, isPolicyOpen, renderAch, showAch, hideAch, isAchOpen, renderQuests, setSubbarOpen, setDvOpen, setDemandOpen, closeSheets, isSheetOpen, isSubbarOpen: () => subbarOpen, showBuildingInfo, hideBuildingInfo, showChallenge, hideChallenge, isChallengeOpen, renderChallenges, showMsg, hideMsg, isMsgOpen, showKeys, hideKeys, isKeysOpen, showRoutes, hideRoutes, isRoutesOpen, renderRoutes, showArchive, hideArchive, isArchiveOpen, renderArchive, setCvd: setCvdHud, msgLog: () => msgLog, msgUnread: () => msgUnread };
 }
