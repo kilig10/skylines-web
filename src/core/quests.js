@@ -9,6 +9,10 @@ export const QUESTS = [
   { id: 'jobs', icon: '🏬', title: '规划商业区', desc: '再划一片商业区，让居民有地方上班和消费', reward: 1500, tool: 'zone2', check: (s) => (s.buildings || []).some((b) => b.type === 2) },
   { id: 'month', icon: '📊', title: '等一次月度结算', desc: '让时间跑到月底，看看财政月报', reward: 2500, check: (s) => (s.ledger && s.ledger.length >= 1) },
   { id: 'village', icon: '🏆', title: '人口达到 150', desc: '把城市发展到「小村庄」级别', reward: 4000, check: (s) => (s.maxPop || 0) >= 150 },
+  // v4.0：对外联系任务链
+  { id: 'highway', icon: '🛣', title: '直通城外', desc: '用「道路」接到城西 / 城北城际高速的任何一格，打通外部城市（地图边缘有橙色箭头指引）', reward: 3500, check: (s) => !!(s.external && s.external.connected) },
+  { id: 'cargo', icon: '🚚', title: '物畅其流', desc: '让货运卡车完成 5 次工厂 → 商店送货（工业区与商业区之间要有连通道路）', reward: 3000, check: (s) => (s.cargoDelivered || 0) >= 5 },
+  { id: 'tourism', icon: '🚌', title: '远方来客', desc: '人口达到 650，外部城市进入「旅游」阶段（旅游大巴与外来游客进城）', reward: 5000, check: (s) => (s.maxPop || 0) >= 650 && !!(s.external && s.external.connected) },
 ];
 
 export function questState(s) {

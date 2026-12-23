@@ -529,6 +529,7 @@ export function createAudio(opts = {}) {
     if (!ctx || !nodes) return;
     const dayF = clamp01(a.dayF || 0), nightF = clamp01(a.nightF || 0);
     const rainF = clamp01(a.rainF || 0), traffic = clamp01(a.traffic === undefined ? 0.3 : a.traffic);
+    const highwayF = clamp01(a.highway || 0);
     amb.dayF = dayF; amb.nightF = nightF; amb.rainF = rainF; amb.traffic = traffic;
     amb.district = a.district || '';
     if (a.season !== undefined) amb.season = a.season | 0;
@@ -540,9 +541,9 @@ export function createAudio(opts = {}) {
     const dWind = amb.district === 'water' ? 1.55 : amb.district === 'park' ? 1.18 : 1;
     const dHi = amb.district === 'ind' ? 1.45 : amb.district === 'res' ? 0.7 : 1;
     // 总音量预算：车流 ≤0.17、风 ≤0.05、雨 ≤0.1 —— 都远低于 1.0，实测全天候峰值约 -18 dBFS，不刺耳
-    ramp(nodes.traffic.g.gain, (0.035 + 0.12 * traffic) * dTr + 0.02 * rainF);
-    ramp(nodes.traffic.f.frequency, 200 + 120 * traffic);
-    ramp(nodes.trafficHi.g.gain, (0.008 + 0.032 * traffic) * dHi);
+    ramp(nodes.traffic.g.gain, (0.035 + 0.12 * traffic + 0.085 * highwayF) * dTr + 0.02 * rainF);
+    ramp(nodes.traffic.f.frequency, 200 + 120 * traffic + 90 * highwayF);
+    ramp(nodes.trafficHi.g.gain, (0.008 + 0.032 * traffic + 0.03 * highwayF) * dHi);
     ramp(nodes.wind.g.gain, (0.028 + 0.012 * Math.abs(Math.sin(t * 0.11))) * dWind);
     ramp(nodes.rain.g.gain, 0.048 * rainF);
     ramp(nodes.rain.f.frequency, 980 + 420 * rainF);
@@ -649,8 +650,37 @@ export function createAudio(opts = {}) {
     bell(2093.0, t + 0.075, 0.45, 0.04, -0.16, 0.5);
   }
 
+  function playExtConnect() { // v4.0：打通外部城市——上扬的大调琶音 + 低音铺底，热烈但不刺耳
+    if (!ctx || muted) return;
+    const t = sfxTime();
+    const seq = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    seq.forEach((f, i) => bell(f, t + i * 0.105, 0.9, 0.07, i % 2 ? 0.16 : -0.16, 0.3));
+    bell(261.63, t, 1.7, 0.05, 0, 0.05);
+    bell(392.0, t + 0.42, 1.5, 0.045, 0, 0.05);
+    bell(1568.0, t + 0.62, 1.1, 0.06, 0.22, 0.45);
+  }
+  function playThunder() { // v4.0：雷暴远雷——低通噪声轰隆一声，随距离慢慢滚远（不刺耳）
+    if (!ctx || muted || !nodes) return;
+    try {
+      const t = sfxTime();
+      const dur = 2.6;
+      const src = ac.createBufferSource();
+      src.buffer = makeBrown(ac, dur + 0.4);
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(260, t);
+      lp.frequency.exponentialRampToValueAtTime(70, t + dur * 0.8);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.22 * vol.sfx, t + 0.12);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+      src.connect(lp); lp.connect(g); g.connect(ambBus || master);
+      try { src.start(t, Math.random() * 0.2); } catch (_) { src.start(t); }
+      try { src.stop(t + dur + 0.3); } catch (_) {}
+    } catch (_) {}
+  }
+
   return {
-    resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, build, setVolumes, getVolumes,
+    resume, setMuted, setAmbience, playBuild, playClick, playSuccess, playAlert, playCash, playExtConnect, playThunder, build, setVolumes, getVolumes,
     get muted() { return muted; },
     get ready() { return !!ctx; },
     // 调试 / 自检：返回当前各层增益（离线渲染测试用）

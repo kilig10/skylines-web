@@ -7,6 +7,7 @@ import { ACHIEVEMENTS, achState } from '../core/achievements.js';
 import { SLOTS, listSlots } from '../core/save.js';
 import { CHALLENGES, getChallenge, loadChallengeRecords, evalChallenge } from '../core/challenge.js';
 import { isMobileUI } from './uimode.js';
+import { extStage, EXT_STAGE_NAMES } from '../core/freight.js';
 
 const $ = (id) => document.getElementById(id);
 const SEASON_NAME = { 12: '冬', 1: '冬', 2: '冬', 3: '春', 4: '春', 5: '春', 6: '夏', 7: '夏', 8: '夏', 9: '秋', 10: '秋', 11: '秋' };
@@ -260,6 +261,9 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     { key: 'oddEven', name: '🚦 尾号限行', desc: '每月支出 ¥600：早晚高峰车流 −18%（拥堵明显缓解），满意度 −1' },
     { key: 'wasteSort', name: '♻️ 垃圾分类', desc: '每月支出 ¥500：垃圾产生量 −28%（垃圾场更耐用、不易满载），满意度 +2' },
     { key: 'nightLight', name: '🌃 夜景灯光', desc: '每月支出 ¥450：地标 / 渡轮 / 地铁夜间旅游收入 +15%，满意度 +2' },
+    // v4.0：对外高速与旧城
+    { key: 'extToll', name: '🛣 高速收费站', desc: '免费：每月支出 ¥0 → 对进城车辆收费：边贸收入 +55%，但外来车流 −32%' },
+    { key: 'renew', name: '🏚 旧城翻新', desc: '每月支出 ¥700：老旧楼宇（房龄 10 年以上）逐年翻新，恢复税收，满意度 +2' },
   ];
   const BUDGET_DEFS = [
     { key: 'health', name: '🏥 医疗', unit: '医院 / 医疗中心' },
@@ -665,7 +669,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
   const mLayersBtn = $('m-layers'), mLayersLabel = $('m-layers-label');
   const mStatsBtn = $('m-stats'), mOptsBtn = $('m-opts'), mOptsLabel = $('m-opts-label');
   const DV_LABEL = {
-    none: '🗺 图层', power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水', traffic: '🚗 交通',
+    none: '🗺 图层', power: '⚡ 电力', water: '💧 供水', sewage: '♻️ 污水', traffic: '🚗 交通', external: '🛣 对外交通',
     land: '🌱 地价', poll: '🏭 污染', noise: '🔇 噪音', fire: '🚒 消防', health: '🏥 医疗',
     edu: '🏫 教育', police: '🚓 治安', park: '🌳 公园', bus: '🚌 公交', garbage: '🗑️ 垃圾',
     grow: '🏗 可生长',
@@ -678,6 +682,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     water: [['#40aaff', '供水管线'], ['#40c868', '已供水建筑'], ['#ee3434', '未供水建筑 / 未接通路段'], ['#40aaff', '水＝水厂']],
     sewage: [['#d69648', '污水管线'], ['#40c868', '已接污水厂'], ['#ee3434', '未接污水厂 / 未接通路段'], ['#d69648', '污＝污水厂']],
     traffic: [['#28d23c', '畅通'], ['#ffc828', '缓行'], ['#e63c28', '拥堵']],
+    external: [['#ffb020', '未打通高速'], ['#3cdc50', '已打通高速'], ['#4aa3ff', '城内道路'], ['#ee3434', '商店缺货'], ['#ff8a2a', '工厂堆货']],
     land: [['#e1463e', '地价低'], ['#ffd23c', '中等'], ['#3cdc50', '地价高']],
     poll: [['#32af37', '清洁'], ['#ff8a37', '轻度污染'], ['#b42828', '重污染']],
     noise: [['#375fe1', '安静'], ['#b064c8', '一般'], ['#e84b3c', '嘈杂']],
@@ -867,6 +872,7 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       if (b.incMetro) h += `<div class="rep-line pos"><span>地铁票款${b.metroTransfers ? `（含 ${b.metroTransfers} 处换乘加成）` : ''}</span><span>${fmtY(b.incMetro)}</span></div>`;
       if (b.incBus) h += `<div class="rep-line pos"><span>公交票款${b.busRiders ? `（客流 ${fmt(b.busRiders)} 人次）` : ''}</span><span>${fmtY(b.incBus)}</span></div>`;
       if (b.incFee) h += `<div class="rep-line pos"><span>拥堵费</span><span>${fmtY(b.incFee)}</span></div>`;
+      if (b.incExt) h += `<div class="rep-line pos"><span>边贸 / 过境消费${s.external && s.external.connected ? '' : ''}</span><span>${fmtY(b.incExt)}</span></div>`;
       h += `<div class="rep-line pos rep-total"><span>合计</span><span>${fmtY(b.income)}</span></div></div>`;
       h += `<div class="rep-box"><h4>支出</h4>`;
       h += `<div class="rep-line neg"><span>道路维护</span><span>${fmtY(b.expRoad)}</span></div>`;
@@ -880,6 +886,19 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
       h += `<div class="rep-line rep-total ${b.net >= 0 ? 'pos' : 'neg'}" style="margin-top:8px;font-size:14px"><span>本月净收支</span><span>${b.net >= 0 ? '+' : ''}${fmtY(b.net)}</span></div>`;
     }
     h += `<div class="rep-note">城市等级：<b>${tierOf(mp)}</b>（历史最高人口 ${fmt(mp)}）`;
+    // v4.0：城市运转指标（就业 / 通勤 / 货运 / 老旧楼宇）
+    {
+      const u = b && b.unemployment !== undefined ? Math.round(b.unemployment * 100) : Math.round((s.unemployment || 0) * 100);
+      const vac = b && b.vacancies !== undefined ? b.vacancies : Math.round(s.vacancies || 0);
+      const cm = b && b.commuteMin !== undefined && b.commuteMin > 0 ? b.commuteMin : Math.round(s.commuteAvgMin || 0);
+      const shortN = (b && b.cargoShort) || 0, overN = (b && b.cargoOver) || 0, oldN = (b && b.oldN) || 0;
+      h += `<div class="rep-note" style="margin-top:4px">👥 失业率 <b>${u}%</b> · 岗位空缺 <b>${fmt(vac)}</b> · 平均通勤 <b>${cm} 分钟</b>${shortN ? ` · <span style="color:#ff9a8f">缺货商店 ${shortN} 家（修通工业区—商业区的路，让货车送货）</span>` : ''}${overN ? ` · <span style="color:#ffc36b">堆货工厂 ${overN} 家（多划商业区 / 打通外部货运）</span>` : ''}${oldN ? ` · 老旧楼宇 ${oldN} 栋（可开启「旧城翻新」）` : ''}</div>`;
+      if (s.external && s.external.connected) {
+        const stg = extStage(s);
+        const stgName = EXT_STAGE_NAMES[stg] || '';
+        h += `<div class="rep-note">🛣 外部城市已打通${stgName ? `（阶段：${stgName}${s.policies && s.policies.extToll ? '，收费站生效' : ''}）` : ''}${s.external.rewarded ? ' · 已领首次打通奖励 ¥5,000' : ''}</div>`;
+      }
+    }
     if (nm) h += ` · 下一里程碑「${nm.name}」需要 ${fmt(nm.pop)} 人，奖励 ${fmtY(nm.reward)}`;
     else h += ' · 已达到最高等级！';
     h += `</div>`;
@@ -1037,8 +1056,10 @@ export function createHud({ onTax, onDataView, onQuality, onMute, onPhoto, onUnd
     let sig, html;
     if (nm) {
       const pct = Math.max(0, Math.min(100, Math.round((cur / nm.pop) * 100)));
-      sig = `${nm.name}:${pct}:${nm.pop}`;
-      html = `🎯 下一目标「<b>${nm.name}</b>」：人口 ${fmt(cur)} / ${fmt(nm.pop)}（${pct}%）· 奖励 ${fmtY(nm.reward)}<span class="gl-bar"><i style="width:${pct}%"></i></span>`;
+      const extOn = !!(s.external && s.external.connected);
+      sig = `${nm.name}:${pct}:${nm.pop}:${extOn ? 1 : 0}`;
+      html = `🎯 下一目标「<b>${nm.name}</b>」：人口 ${fmt(cur)} / ${fmt(nm.pop)}（${pct}%）· 奖励 ${fmtY(nm.reward)}<span class="gl-bar"><i style="width:${pct}%"></i></span>`
+        + (extOn ? '' : ` <span class="goal-ext" style="color:#ffbe5c">🛣 支线：用道路接上城际高速，打通外部城市（奖励 ¥5,000）</span>`);
     } else {
       sig = 'max';
       html = '🏆 已达成全部里程碑，继续建设你的大都市吧！';

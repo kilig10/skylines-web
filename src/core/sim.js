@@ -5,6 +5,7 @@ import { updateEnvironment } from './environment.js';
 import { tickEvents, floodCheck, hasEvent, seasonOfDay } from './events.js';
 import { updateQuests } from './quests.js';
 import { updateAchievements } from './achievements.js';
+import { weatherPowerFor, onDayFreight, freightSummary, freightTaxMul, extMonthlyIncome } from './freight.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -182,10 +183,16 @@ function onDay(s) {
     const wet = dd >= 10.0 && dd < 14.4;
     s.weather = wet ? (s.season === 0 ? 'snow' : 'rain') : 'clear';
     s.weatherSlow = wet ? (s.season === 0 ? 1.18 : 1.12) : 1;
+    s.weatherPower = weatherPowerFor(s.day); // v4.0：当天雨势 / 雪势强度
   }
   updateWind(s);
   const st = computeStats(s);
   s.stats = st;
+  {
+    const wf = Math.max(0.001, (s.pop || 0) * 0.55);
+    s.unemployment = (s.pop || 0) > 5 ? clamp(1 - (s.jobsFilled || 0) / wf, 0, 1) : 0;
+    s.vacancies = Math.max(0, st.jobCap - (s.jobsFilled || 0));
+  }
   updateFerryRoutes(s);
   updateMetroRoutes(s);
 
@@ -270,6 +277,7 @@ function onDay(s) {
   }
   growBuildings(s);
   levelUpBuildings(s);
+  onDayFreight(s); // v4.0：货物流转（商店消耗库存 / 工厂出货）+ 建筑老化
   fireRisk(s);
   // 暴雨内涝（v1.8）：临河低洼建筑有概率被淹损毁
   {
@@ -280,6 +288,7 @@ function onDay(s) {
       let n = 0;
       for (const ci of cells) if (removeBuildingAt(s, ci)) n++;
       if (n) {
+        s._evLoss = (s._evLoss || 0) + n * 3200;
         s.lastEvent = { day: s.day, text: `🌊 暴雨内涝：河边 ${n} 栋低洼建筑被淹损毁（远离河岸重建更安全）` };
         s.stats = computeStats(s);
       }
@@ -311,7 +320,7 @@ function onDay(s) {
     + (s.eventHap || 0)                        // 随机事件（热浪 −4 / 庆典 +8 …）
     + Math.min(8, (st.landmarkCount || 0) * 1.5) // 地标提升城市自豪感
     + (pol.busSub ? 3 : 0) + (pol.ecoZone ? 2 : 0) - (pol.congFee ? 4 : 0) // v2.3 政策
-    + (pol.wasteSort ? 2 : 0) + (pol.nightLight ? 2 : 0) - (pol.oddEven ? 1 : 0) // v2.9 新政策：垃圾分类 / 夜景灯光 / 限行
+    + (pol.wasteSort ? 2 : 0) + (pol.nightLight ? 2 : 0) - (pol.oddEven ? 1 : 0) + (pol.renew ? 2 : 0) // v2.9 新政策：垃圾分类 / 夜景灯光 / 限行
     + Math.min(6, (s.ferryRoutes ? s.ferryRoutes.length : 0) * 2)           // 渡轮航线
     + Math.min(6, (s.metroRoutes ? s.metroRoutes.length : 0) * 1.5)       // v2.4 地铁线
     + Math.min(3, (s.metroTransfers || 0) * 1.5)                         // v2.8 地铁换乘加成
@@ -525,7 +534,9 @@ function settleMonth(s, st) {
   const tx = s.taxes, b = ECO.baseTax;
   // 地价税收系数：平均地价高于 50 时最高 +10%，低于时最多 −7.5%
   const landMul = 1 + clamp(((s.env && s.env.land) || 50) - 50, -15, 20) / 200;
-  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul;
+  const fSum = freightSummary(s);
+  const fMul = freightTaxMul(s); // v4.0：缺货 / 堆货 / 老旧楼宇对税收的影响
+  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul * fMul.oldMul;
   // 岗位税按商业 / 办公 / 工业拆开：先统计各自实际提供的岗位数（已供电供水）
   let cCap = 0, oCap = 0, iCap = 0, iTaxCap = 0, exportVal = 0;
   for (const bl of s.buildings) {
@@ -548,9 +559,9 @@ function settleMonth(s, st) {
   const jf = s.jobsFilled || 0;
   const totCap = cCap + oCap + iCap;
   const share = (cap) => (totCap > 0 ? jf * (cap / totCap) : 0);
-  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul;
-  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul; // 办公按商业税率，产值更高
-  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1);
+  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul * fMul.comMul * fMul.oldMul;
+  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul * fMul.oldMul; // 办公按商业税率，产值更高
+  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1) * fMul.indMul * fMul.oldMul;
   // 地标旅游收入（v1.8）：随人口增长放大，庆典期间再 +8%
   let tour = 0;
   for (const p of (s.plants || [])) {
@@ -580,7 +591,7 @@ function settleMonth(s, st) {
   if (pol.nightLight) tour *= 1.15;
   // v3.1：已打通外部城市 → 边贸 / 过境消费收入（随人口与岗位增长，有上限）
   const extInc = (s.external && s.external.connected)
-    ? Math.round(Math.min(6000, 450 + (s.pop || 0) * 0.35 + (s.jobsFilled || 0) * 0.3))
+    ? extMonthlyIncome(s, Math.min(6000, 450 + (s.pop || 0) * 0.35 + (s.jobsFilled || 0) * 0.3))
     : 0;
   const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc + extInc;
   let roadUp = 0;
@@ -603,7 +614,7 @@ function settleMonth(s, st) {
   const budgetDelta = plantUp - plantUpBase;
   const buildUp = s.buildings.length * ECO.buildingUpkeep;
   // v2.3：政策月度成本 + 贷款月息（1.5%）；v2.9 新增限行 / 垃圾分类 / 夜景灯光
-  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0) + (pol.oddEven ? 600 : 0) + (pol.wasteSort ? 500 : 0) + (pol.nightLight ? 450 : 0);
+  const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0) + (pol.oddEven ? 600 : 0) + (pol.wasteSort ? 500 : 0) + (pol.nightLight ? 450 : 0) + (pol.renew ? 700 : 0);
   const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
   const expense = roadUp + buildUp + plantUp + policyUp + interest + busOps;
   s.income = Math.round(income);
@@ -620,6 +631,10 @@ function settleMonth(s, st) {
     income: s.income, expense: s.expense, net: s.income - s.expense, pop: Math.round(s.pop),
     landMul: +landMul.toFixed(3),
     land: (s.env && s.env.land) || 50, poll: (s.env && s.env.poll) || 0, noise: (s.env && s.env.noise) || 0,
+    // v4.0：货运 / 老化 / 就业 / 通勤统计，供月报与城市档案展示
+    cargoShort: fSum.shortN, cargoOver: fSum.overN, cargoStock: +fSum.stockAvg.toFixed(2), oldN: fSum.oldN,
+    unemployment: +(s.unemployment || 0).toFixed(3), vacancies: Math.round(s.vacancies || 0),
+    commuteMin: Math.round(s.commuteAvgMin || 0),
   };
   if (!s.ledger) s.ledger = [];
   // v2.7：历史趋势同时记录资金 / 满意度 / 交通拥堵（月报折线图用）

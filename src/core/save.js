@@ -93,7 +93,11 @@ export function serialize(s) {
     terra: rleEnc(terraRaw()),                 // 地形改造叠层（128 = 原样）
     unlocked: Array.from(s.unlocked || [], (v, i) => (v ? i : -1)).filter((i) => i >= 0), // 已解锁区块编号
     loan: { amount: (s.loan && s.loan.amount) || 0 },
-    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, ...(s.policies || {}) },
+    policies: { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, extToll: false, renew: false, ...(s.policies || {}) },
+    // v4.0：对外 / 货运 / 访客长期统计
+    cargoDelivered: s.cargoDelivered || 0,
+    extVisitorsPeak: s.extVisitorsPeak || 0,
+    commuteAvgMin: s.commuteAvgMin || 0,
     // ---- v2.8 ----
     budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100, ...(s.budgetAdj || {}) },
     challenge: s.challenge ? { ...s.challenge } : null,
@@ -231,7 +235,11 @@ export function applyData(s, data) {
     s.unlocked = un;
   }
   s.loan = { amount: clamp(Number((data.loan && data.loan.amount) || 0), 0, 200000) };
-  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.policies = { busSub: false, indLimit: false, congFee: false, ecoZone: false, quakeProof: false, oddEven: false, wasteSort: false, nightLight: false, extToll: false, renew: false, ...(data.policies && typeof data.policies === 'object' ? data.policies : {}) };
+  s.cargoDelivered = Number(data.cargoDelivered) || 0;
+  s.extVisitorsPeak = Number(data.extVisitorsPeak) || 0;
+  s.commuteAvgMin = Number(data.commuteAvgMin) || 0;
+  s.weatherPower = 1; s.eventWarn = null; s._evLoss = 0; s._freight = null; s._extCellSet = null;
   s.difficulty = ['easy', 'normal', 'hard'].includes(data.difficulty) ? data.difficulty : 'normal';
   s.ach = Array.isArray(data.ach) ? data.ach.slice() : [];
   // v2.8：预算拨款 / 市长挑战（旧存档给默认值）；四季与天气缓存清零，下一帧重算

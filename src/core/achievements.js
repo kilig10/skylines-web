@@ -17,6 +17,11 @@ export const ACHIEVEMENTS = [
   { id: 'a_happy', icon: '😊', name: '幸福之城', desc: '人口 ≥ 300 且满意度达到 90%', reward: 6000, check: (s) => (s.pop || 0) >= 300 && (s.happiness || 0) >= 90 },
   { id: 'a_terrain', icon: '⛰️', name: '移山填湖', desc: '地形改造累计 20 次', reward: 3000, check: (s) => (s.terraCount || 0) >= 20 },
   { id: 'a_year', icon: '🔄', name: '四季轮转', desc: '城市度过完整的一年（360 天）', reward: 8000, check: (s) => (s.day || 0) >= 360 },
+  // v4.0：对外联系 / 货运 / 访客
+  { id: 'a_ext', icon: '🌉', name: '接上高速', desc: '把城市道路接到城际高速上，打通外部城市', reward: 4000, check: (s) => !!(s.external && s.external.connected) },
+  { id: 'a_trade', icon: '🚛', name: '边贸繁荣', desc: '月度边贸收入达到 ¥3,000', reward: 6000, check: (s) => ((s.budget && s.budget.incExt) || 0) >= 3000 },
+  { id: 'a_visitors', icon: '🧳', name: '城外来客', desc: '同一时刻有 20 辆城外通勤 / 游客车在你城里行驶', reward: 5000, check: (s) => (s.extVisitorsPeak || 0) >= 20 },
+  { id: 'a_cargo', icon: '📦', name: '物畅其流', desc: '货运卡车累计送达 40 次货物', reward: 4000, check: (s) => (s.cargoDelivered || 0) >= 40 },
 ];
 
 export function achState(s) {

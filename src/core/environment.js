@@ -83,8 +83,20 @@ export function updateEnvironment(s, stIn) {
   const list = ensureRoadList(s);
 
   // 0) 活跃包围盒：道路 + 建筑 + 设施的外接矩形，外扩 ENV_PAD 格
+  // v4.0 性能：v3.1 的城际高速（省里养护、单向、不归玩家）不参与环境模拟——否则包围盒会被从城区一直拉到地图边缘（约 9 倍面积）
+  let extSet = s._extCellSet;
+  if (!extSet || extSet._stubs !== (s.external && s.external.stubs)) {
+    extSet = null;
+    if (s.external && s.external.stubs && s.external.stubs.length) {
+      extSet = new Set();
+      for (const st of s.external.stubs) for (const c of st.cells) extSet.add(c[0] + c[1] * N);
+    }
+    s._extCellSet = extSet || new Set();
+    s._extCellSet._stubs = s.external && s.external.stubs;
+  }
+  const extSkip = s._extCellSet;
   let minx = N, maxx = -1, minz = N, maxz = -1;
-  for (let k = 0; k < list.length; k++) { const i = list[k]; const x = i % N, z = (i / N) | 0; if (x < minx) minx = x; if (x > maxx) maxx = x; if (z < minz) minz = z; if (z > maxz) maxz = z; }
+  for (let k = 0; k < list.length; k++) { const i = list[k]; if (extSkip.has(i)) continue; const x = i % N, z = (i / N) | 0; if (x < minx) minx = x; if (x > maxx) maxx = x; if (z < minz) minz = z; if (z > maxz) maxz = z; }
   for (let k = 0; k < bs.length; k++) { const b = bs[k]; if (b.x < minx) minx = b.x; if (b.x > maxx) maxx = b.x; if (b.z < minz) minz = b.z; if (b.z > maxz) maxz = b.z; }
   for (let k = 0; k < plants.length; k++) { const p = plants[k]; if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x; if (p.z < minz) minz = p.z; if (p.z > maxz) maxz = p.z; }
   const sewageOver = st.sewageCap > 0 && st.sewageUsed >= st.sewageCap * 0.95;
@@ -152,9 +164,10 @@ export function updateEnvironment(s, stIn) {
     }
   }
 
-  // 3) 道路：车流噪音（高速最吵，高架其次）+ 尾气污染（只遍历道路格）
+  // 3) 道路：车流噪音（高速最吵，高架其次）+ 尾气污染（只遍历道路格）；城际高速不计入
   for (let k = 0; k < list.length; k++) {
     const i = list[k];
+    if (extSkip.has(i)) continue;
     const t = R[i];
     if (!t) continue;
     const def = ROAD_INFO[t];

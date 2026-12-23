@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0e141b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>天际线 Web · 城市建造原型（v3.1）</title>
+  <title>天际线 Web · 城市建造原型（v4.0）</title>
   <link rel="icon" href="data:," />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -106,6 +106,8 @@
       <button id="btn-keys" title="查看全部键盘快捷键与鼠标 / 触屏操作（快捷键 ?）">⌨ 快捷键</button>
       <button id="btn-routes" title="公交 / 地铁线路管理：查看每条线路客流并与「加车 / 删除」面板联动（v2.9）">🚌 线路管理</button>
       <button id="btn-archive" title="城市档案：8 项统计 + 60 个月人口 / 资金 / 满意度曲线（v2.9）">📈 城市档案</button>
+      <button id="btn-diag" title="性能诊断面板：FPS、帧时间、Draw call、三角形数、车辆 / 建筑数量与当前画质档位（v4.0）">📊 性能诊断</button>
+      <button id="btn-lang" title="界面语言：中文 / English 切换（v4.0）">🌐 语言：中文</button>
     </div>
     <button id="btn-share-in" class="menu-wide" title="粘贴朋友发来的城市分享码，导入这座城">📋 粘贴分享码导入</button>
     <button id="btn-new" class="menu-wide" title="重新开始一个新城市（不清除已有的存档槽）">🔄 新游戏</button>
@@ -180,6 +182,7 @@
     <button class="dvbtn" data-mode="water">💧 供水</button>
     <button class="dvbtn" data-mode="sewage">♻️ 污水</button>
     <button class="dvbtn" data-mode="traffic">🚗 交通</button>
+    <button class="dvbtn" data-mode="external" title="对外交通图层：橙色=未接通的城际高速，绿色=已打通高速；蓝色=城内道路；商店低库存标红、工厂堆货标橙">🛣 对外交通</button>
     <button class="dvbtn" data-mode="land">🌱 地价</button>
     <button class="dvbtn" data-mode="poll">🏭 污染</button>
     <button class="dvbtn" data-mode="noise">🔇 噪音</button>
@@ -261,6 +264,7 @@
     <button data-filter="night">夜色</button>
     <span class="pb-sep"></span>
     <button id="btn-poster" title="生成带城市信息水印的分享海报（1280×720）">🖼 分享海报</button>
+<button id="btn-timelapse" title="延时摄影：镜头自动环绕城市 12 秒，同时尝试录制成 WebM 视频（不支持的浏览器仅播放镜头）">🎬 延时摄影</button>
     <button id="btn-photo-png" title="导出 2× 高清 PNG（Enter）">📷 高清截图</button>
     <button id="btn-photo-exit" title="退出照片模式（P / Esc）">✕ 退出</button>
   </div>
@@ -342,7 +346,11 @@
     触屏：单指平移 · 双指缩放/旋转 · R 道路 · L 地标 · U 公交 · P 拍照</span>
   </div>
 
-  <div id="toast"></div>
+  <!-- v4.0：城际高速边缘指引箭头（未打通时指向高速末端）与市民反馈气泡 -->
+<div id="ext-guide"></div>
+<div id="bubbles"></div>
+<div id="perf-panel" class="panel hidden"></div>
+<div id="toast"></div>
   <!-- 手机竖屏提示（v2.7）：横屏视野更宽，可点 ✕ 关闭（记住选择） -->
   <div id="land-hint"><span>📱 横过来玩视野更宽、工具坞不挡地图</span><button id="land-hint-x" title="不再提示">✕</button></div>
 

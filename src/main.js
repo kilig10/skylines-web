@@ -11,6 +11,7 @@ import { questState } from './core/quests.js';
 import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
 import { achState } from './core/achievements.js';
 import { ensureExternal, checkExternal, EXT_VERSION } from './core/external.js'; // v3.1：对外城际高速 / 外部城市连接
+import { extStage, EXT_STAGE_NAMES, freightSummary } from './core/freight.js'; // v4.0：对外阶段 / 货运 / 老化
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
 // OrbitControls 的鼠标 / 触控模式常量（与 three 的 MOUSE.ROTATE / TOUCH.PAN / TOUCH.DOLLY_ROTATE 数值一致）
@@ -591,10 +592,14 @@ window.__skylines = {
   externalInfo: () => {
     const ext = checkExternal(state);
     const cs = view && view.extStats ? view.extStats() : { extCars: 0, extVisitors: 0, extThrough: 0 };
+    const stg = extStage(state);
+    const fs = freightSummary(state);
     return {
       connected: !!(ext && ext.connected), connStubs: ext ? ext.connStubs : 0, rewarded: !!(ext && ext.rewarded), reward: ext ? ext.reward : 0, connDay: ext ? ext.connDay : null,
+      stage: stg, stageName: EXT_STAGE_NAMES[stg] || '', toll: !!(state.policies && state.policies.extToll),
       stubs: ((ext && ext.stubs) || []).map((st) => ({ id: st.id, name: st.name, entry: st.entry, end: st.end, len: st.cells.length, connected: !!st.connected })),
-      extCars: cs.extCars, extVisitors: cs.extVisitors, extThrough: cs.extThrough,
+      extCars: cs.extCars, extVisitors: cs.extVisitors, extThrough: cs.extThrough, extFreight: cs.extFreight || 0, extTourists: cs.extTourists || 0, cargoTrucks: cs.cargoLocal || 0,
+      cargoDelivered: state.cargoDelivered || 0, peakVisitors: state.extVisitorsPeak || 0, cargoShort: fs.shortN, cargoOver: fs.overN, oldN: fs.oldN,
     };
   },
   get ready() { return !!view && !!window.__skylinesFrame; },
@@ -626,6 +631,11 @@ window.__skylines = {
   flood: (lv = 1) => { state.floodLvl = lv; return state.floodLvl; },
   skipToMonthEnd: () => { const rem = state.day % 30; advanceDays(state, rem === 0 ? 30 : 30 - rem); hud.update(state, tool); },
   perf: () => ({ qualityPref, effPerf: view ? view.effPerf : null, fpsCap, fps: lastFps, hw: view ? view.hw.gpu : '', hwLevel: view ? view.hw.level : '', autoIdx: view ? view.hw.autoIdx : 0, info: view ? view.renderInfo : null }),
+  // v4.0：新界面功能自检（高速指引 / 气泡 / 性能面板 / 延时摄影 / 语言）
+  get v4() { return { guide: guideInfo, bubbles: bubbles.length, perfOpen, timelapse: tlOn, lang: langCur }; },
+  toggleDiag: () => { if (btnDiagEl) btnDiagEl.click(); return perfOpen; },
+  setLang: (l) => { applyLang(l); return langCur; },
+  timelapse: (on) => { if (on === false) stopTimelapse(true, false); else if (!tlOn) startTimelapse(); return tlOn; },
   ui: { pref: () => uiPref(), mode: () => (isMobileUI() ? 'mobile' : 'pc'), set: (v) => { setUiPref(v); syncUiRuntime(); return uiPref(); }, sync: () => syncUiRuntime() },
   powerSave: (on) => { applyPowerSave(typeof on === 'boolean' ? on : !powerSave, false); return powerSave; },
   infoAt: (x, z) => buildInfoAt(x, z),
@@ -1695,8 +1705,9 @@ function currentAmbience() {
   const hour = frac * 24;
   const elev = Math.sin(((hour - 6) / 12) * Math.PI);
   const dayF = clamp((elev + 0.05) / 0.25, 0, 1);
-  const dd = ((dayF0 % 15) + 15) % 15;
-  const rainF = clamp((dd - 10.0) / 0.8, 0, 1) * (1 - clamp((dd - 13.6) / 0.8, 0, 1));
+  // v4.0：雨声与画面同步（直接用渲染层实际的雨 / 雪强度；下雪时只有很轻的雪声）
+  let rainF = 0;
+  try { const wi = view && view.weatherInfo ? view.weatherInfo() : null; rainF = wi ? clamp(wi.rainF + wi.snowF * 0.12, 0, 1) : 0; } catch (_) {}
   const rush = rushFactor(state);
   const popF = Math.min(1, (state.pop || 0) / 1500);
   const cong = Math.min(1, (state.congestionBase || 0) * rush);
@@ -1731,8 +1742,308 @@ function currentAmbience() {
     }
   }
   const chLeft = state.challenge && !state.challenge.done && !state.challenge.failed ? Math.max(0, state.challenge.deadline - state.day) : -1;
-  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day), challengeLeft: chLeft };
+  // v4.0：离城际高速越近 / 已打通且人口越多，车流底噪越明显
+  const hwOn = !!(state.external && state.external.connected);
+  const highway = clamp((hwOn ? 0.35 + 0.5 * popF : 0.12) * (0.6 + 0.4 * dayF), 0, 1);
+  return { dayF, nightF: 1 - dayF, rainF, traffic: clamp(0.1 + popF * 0.7 * (0.55 + 0.45 * rush) + cong * 0.15, 0, 1), district, season: seasonOfDay(state.day), challengeLeft: chLeft, highway };
 }
+
+// ---------- v4.0：城际高速指引 / 市民气泡 / 性能诊断 / 延时摄影 / 界面语言 ----------
+// 1) 高速末端边缘指引：未打通时在屏幕边缘（或末端正上方）显示方向箭头 + 距镜头米数
+const extGuideEl = document.getElementById('ext-guide');
+let extArrowEl = null, extRingEl = null, extTagEl = null;
+const guideInfo = { visible: false, x: 0, y: 0, tag: '', mode: '' };
+if (extGuideEl) {
+  extArrowEl = document.createElement('div');
+  extArrowEl.className = 'ext-arrow';
+  extArrowEl.innerHTML = '<div class="ext-ring">➤</div><span class="ext-tag"></span>';
+  extArrowEl.style.display = 'none';
+  extGuideEl.appendChild(extArrowEl);
+  extRingEl = extArrowEl.querySelector('.ext-ring'); extTagEl = extArrowEl.querySelector('.ext-tag');
+}
+let extGuideSig = '';
+function hideExtGuide() {
+  if (extArrowEl && extArrowEl.style.display !== 'none') { extArrowEl.style.display = 'none'; }
+  guideInfo.visible = false;
+}
+function updateExtGuide() {
+  if (!extArrowEl || !view || !view.projectCell) { hideExtGuide(); return; }
+  const ext = state.external;
+  if (!ext || !ext.stubs || !ext.stubs.length || ext.connected) { hideExtGuide(); return; }
+  const t = view.controls.target;
+  let best = null, bestD = Infinity;
+  for (const st of ext.stubs) {
+    if (st.connected || !st.end) continue;
+    const wx = (st.end[0] + 0.5) * CELL - WORLD / 2, wz = (st.end[1] + 0.5) * CELL - WORLD / 2;
+    const d = Math.hypot(wx - t.x, wz - t.z);
+    if (d < bestD) { bestD = d; best = { cx: st.end[0], cz: st.end[1] }; }
+  }
+  if (!best) { hideExtGuide(); return; }
+  const p = view.projectCell(best.cx, best.cz, 6);
+  const w = window.innerWidth, h = window.innerHeight;
+  const meters = Math.max(1, Math.round(bestD));
+  let sx, sy, mode, tag, deg = 0, glyph = '➤';
+  if (p.onScreen && !p.behind) {
+    sx = p.x; sy = p.y; mode = 'point'; glyph = '▼'; tag = `高速末端 · 距镜头 ${meters} m`;
+  } else {
+    let dx = p.nx, dy = -p.ny;
+    if (p.behind) { dx = -dx; dy = -dy; }
+    if (!isFinite(dx) || !isFinite(dy) || (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4)) { dx = 0; dy = 1; }
+    const pad = isMobileUI() ? 54 : 84;
+    const k = Math.min((w / 2 - pad) / Math.max(1e-4, Math.abs(dx)), (h / 2 - pad) / Math.max(1e-4, Math.abs(dy)));
+    sx = clamp(w / 2 + dx * k, pad, w - pad); sy = clamp(h / 2 + dy * k, pad, h - pad);
+    deg = Math.atan2(dy, dx) * 180 / Math.PI;
+    mode = 'edge'; tag = `外部城市高速 · ${meters} m`;
+  }
+  const sig = `${Math.round(sx)},${Math.round(sy)},${mode},${tag}`;
+  guideInfo.visible = true; guideInfo.x = Math.round(sx); guideInfo.y = Math.round(sy); guideInfo.tag = tag; guideInfo.mode = mode;
+  if (sig === extGuideSig) return;
+  extGuideSig = sig;
+  extArrowEl.style.display = '';
+  extArrowEl.classList.toggle('at-point', mode === 'point');
+  extArrowEl.style.left = Math.round(sx) + 'px';
+  if (isMobileUI()) extArrowEl.style.top = ''; else extArrowEl.style.top = Math.round(sy) + 'px';
+  extRingEl.textContent = glyph;
+  extRingEl.style.transform = mode === 'point' ? '' : `rotate(${deg.toFixed(0)}deg)`;
+  extTagEl.textContent = tag;
+}
+
+// 2) 市民气泡：缺货商店 / 堆货工厂 / 停电停水建筑的实时抱怨
+const bubEl = document.getElementById('bubbles');
+const bubbles = [];
+let bubScan = 0, bubNextMs = 1200, bubFrame = 0;
+const BUB_TXT = {
+  short: ['缺货了 😟', '进不到货…', '货架空了', '快补货吧'],
+  over: ['货堆成山了 📦', '货车快来啊', '仓库要爆了'],
+  power: ['停电了 ⚡', '黑灯瞎火…'],
+  water: ['没水了 💧', '水龙头干了'],
+};
+function pickBubbleTarget() {
+  const bs = state.buildings || [];
+  if (!bs.length) return null;
+  const now = state.day || 0;
+  for (let n = 0; n < 70; n++) {
+    if (++bubScan >= bs.length) bubScan = 0;
+    const b = bs[bubScan];
+    if (!b || b.x === undefined) continue;
+    // 已经被别的气泡占着就跳过
+    if (bubbles.some((q) => q.b === b)) continue;
+    if (b.powered === false) return { b, cls: 'bad', kind: 'power', wy: 10 };
+    if (b.watered === false) return { b, cls: 'bad', kind: 'water', wy: 10 };
+    const typeC = b.type === 2 || b.type === 'C', typeI = b.type === 3 || b.type === 'I';
+    if (typeC && b.stock !== undefined && b.stock < 0.22) return { b, cls: 'warn', kind: 'short', wy: 8 };
+    if (typeI && b.outStock !== undefined && b.outStock >= 0.9) return { b, cls: 'warn', kind: 'over', wy: 8 };
+  }
+  return null;
+}
+function updateBubbles(dt, now) {
+  if (!bubEl || !view || !view.projectCell || photoMode) { return; }
+  if (now >= bubNextMs) {
+    bubNextMs = now + 1500 + Math.random() * 1200;
+    if (bubbles.length < 3) {
+      const t = pickBubbleTarget();
+      if (t) {
+        // 只给镜头附近的建筑冒泡（太远的投影也在外面，直接跳过）
+        const p = view.projectCell(t.b.x, t.b.z, t.wy);
+        if (p.onScreen && !p.behind) {
+          const el = document.createElement('div');
+          el.className = 'cbub ' + t.cls;
+          const arr = BUB_TXT[t.kind];
+          el.textContent = arr[(Math.random() * arr.length) | 0];
+          bubEl.appendChild(el);
+          bubbles.push({ el, b: t.b, wy: t.wy, life: 3.6, dom: true });
+        }
+      }
+    }
+  }
+  bubFrame++;
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const q = bubbles[i];
+    q.life -= dt;
+    if (q.life <= 0) { try { q.el.remove(); } catch (_) {} bubbles.splice(i, 1); continue; }
+    if (q.life < 0.55 && !q.faded) { q.faded = true; q.el.classList.add('fade'); }
+    if (bubFrame % 2 === 0) {
+      const p = view.projectCell(q.b.x, q.b.z, q.wy);
+      if (!p.onScreen || p.behind) { q.el.style.display = 'none'; }
+      else { q.el.style.display = ''; q.el.style.left = Math.round(p.x) + 'px'; q.el.style.top = Math.round(p.y) + 'px'; }
+    }
+  }
+}
+
+// 3) 性能诊断面板（📊 按钮开关）：FPS / 帧时间 / Draw call / 三角形 / 车辆 / 建筑 / 画质档位
+const perfPanelEl = document.getElementById('perf-panel');
+let perfOpen = false, perfPanelAcc = 0, perfMinFps = 999, perfMaxMs = 0;
+function renderPerfPanel() {
+  if (!perfPanelEl || !perfOpen) return;
+  const fps = lastFps || 0, ms = fps > 0 ? 1000 / fps : 0;
+  perfMinFps = Math.min(perfMinFps, fps || 999); perfMaxMs = Math.max(perfMaxMs, ms);
+  const info = (view && view.renderInfo) || {};
+  let calls = 0, tris = 0, geo = 0, tex = 0;
+  try { const ri = view.renderer.info; calls = ri.render.calls; tris = ri.render.triangles; geo = ri.memory.geometries; tex = ri.memory.textures; } catch (_) {}
+  const as = (view && view.agentStats) ? view.agentStats() : {};
+  const bs = (state.buildings || []).length;
+  const wi = (view && view.weatherInfo) ? view.weatherInfo() : null;
+  const q = PERF_NAMES[info.preset || (view && view.effPerf) || ''] || (info.preset || '-');
+  const load = Math.max(0, Math.min(100, Math.round((ms / 33.4) * 100)));
+  const col = ms <= 17 ? '#7ee08a' : ms <= 25 ? '#ffd166' : '#ff8a7a';
+  perfPanelEl.innerHTML = ''
+    + `<h4>📊 性能诊断 <span style="float:right;color:#93a4bd">${q} 档</span></h4>`
+    + `<div class="pv"><span>FPS</span><b style="color:${col}">${fps.toFixed(0)}</b></div>`
+    + `<div class="pv"><span>帧时间</span><b>${ms.toFixed(1)} ms</b></div>`
+    + `<div class="bar"><i style="width:${load}%;background:${col}"></i></div>`
+    + `<div class="pv"><span>最低 FPS / 峰值帧</span><b>${perfMinFps === 999 ? '-' : perfMinFps.toFixed(0)} / ${perfMaxMs.toFixed(0)} ms</b></div>`
+    + `<div class="pv"><span>Draw calls</span><b>${calls}</b></div>`
+    + `<div class="pv"><span>三角形</span><b>${(tris / 1000).toFixed(0)}k</b></div>`
+    + `<div class="pv"><span>几何 / 贴图</span><b>${geo} / ${tex}</b></div>`
+    + `<div class="pv"><span>渲染分辨率</span><b>${info.size ? info.size[0] + '×' + info.size[1] : '-'}（×${info.resScale !== undefined ? info.resScale : 1}）</b></div>`
+    + `<div class="pv"><span>车辆（含货车 / 外部）</span><b>${as.cars !== undefined ? as.cars : '-'}（${as.cargoTrucks || 0} / ${as.extCars || 0}）</b></div>`
+    + `<div class="pv"><span>行人 / 建筑</span><b>${as.peds !== undefined ? as.peds : '-'} / ${bs}</b></div>`
+    + (wi ? `<div class="pv"><span>天气</span><b>雨 ${Math.round(wi.rainF * 100)}% · 雪 ${Math.round(wi.snowF * 100)}%</b></div>` : '')
+    + `<div style="margin-top:4px;color:#93a4bd;font-size:11px;line-height:1.45">FPS 持续 &lt; 24 时可在「☰ 菜单 → 画质」手动降档</div>`;
+  perfPanelEl.classList.remove('hidden');
+}
+const btnDiagEl = document.getElementById('btn-diag');
+if (btnDiagEl) btnDiagEl.addEventListener('click', (e) => {
+  perfOpen = !perfOpen;
+  perfMinFps = 999; perfMaxMs = 0;
+  if (perfPanelEl) perfPanelEl.classList.toggle('hidden', !perfOpen);
+  btnDiagEl.classList.toggle('primary', perfOpen);
+  if (perfOpen) renderPerfPanel();
+  audio.playClick(); e.currentTarget.blur();
+});
+
+// 4) 延时摄影（🎬）：镜头绕城市中心环绕 12 秒；浏览器支持时同时录成 WebM（不支持的只播镜头）
+let tlOn = false, tlT = 0, tlAz = 0, tlR = 0, tlH = 0, tlTarget = null, tlRec = null, tlChunks = [], tlPrevPos = null, tlPrevTarget = null, tlPrevAz = 0, tlPrevPol = 0;
+const btnTlEl = document.getElementById('btn-timelapse');
+function stopTimelapse(restore, save) {
+  if (!tlOn && !tlRec) return;
+  tlOn = false;
+  if (btnTlEl) { btnTlEl.classList.remove('recording'); btnTlEl.textContent = '🎬 延时摄影'; }
+  if (restore && view && tlPrevPos) {
+    try {
+      view.camera.position.copy(tlPrevPos);
+      view.controls.target.copy(tlPrevTarget);
+      view.controls.update();
+    } catch (_) {}
+  }
+  if (tlRec && tlRec.state !== 'inactive') { tlAutoSave = save !== false; try { tlRec.stop(); } catch (_) {} }
+  else { tlChunks = []; if (tlRec) tlRec = null; }
+  tlPrevPos = null; tlPrevTarget = null; tlTarget = null;
+}
+function startTimelapse() {
+  if (!view || tlOn) return;
+  const cam = view.camera, ct = view.controls.target;
+  tlPrevPos = cam.position.clone(); tlPrevTarget = ct.clone();
+  tlTarget = { x: ct.x, y: ct.y, z: ct.z };
+  tlR = Math.hypot(cam.position.x - ct.x, cam.position.z - ct.z);
+  tlH = cam.position.y - ct.y;
+  tlAz = Math.atan2(cam.position.x - ct.x, cam.position.z - ct.z);
+  tlT = 0; tlOn = true; tlChunks = []; tlRec = null;
+  if (btnTlEl) { btnTlEl.classList.add('recording'); btnTlEl.textContent = '⏹ 停止'; }
+  // 可选录制：canvas.captureStream + MediaRecorder（失败 / 不支持不影响环绕镜头）
+  try {
+    if (typeof MediaRecorder !== 'undefined' && canvas && canvas.captureStream) {
+      const stream = canvas.captureStream(30);
+      const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      const mt = types.find((t) => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || '';
+      tlRec = mt ? new MediaRecorder(stream, { mimeType: mt, videoBitsPerSecond: 6000000 }) : new MediaRecorder(stream);
+      tlRec.ondataavailable = (ev) => { if (ev.data && ev.data.size) tlChunks.push(ev.data); };
+      tlRec.onstop = () => {
+        try {
+          tlRec = null;
+          if (tlAutoSave === false || !tlChunks.length) { tlChunks = []; return; }
+          const blob = new Blob(tlChunks, { type: tlRecMime || 'video/webm' });
+          tlChunks = [];
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `skylines-timelapse-${getDate({ day: state.day }).year}-${String(getDate({ day: state.day }).month).padStart(2, '0')}-${String(getDate({ day: state.day }).day || 1).padStart(2, '0')}.webm`;
+          document.body.appendChild(a); a.click();
+          setTimeout(() => { try { a.remove(); URL.revokeObjectURL(a.href); } catch (_) {} }, 1500);
+          if (hud) hud.toast('🎬 延时视频已保存到下载文件夹', 2600);
+        } catch (err) { if (hud) hud.toast('延时视频保存失败，但镜头已播放完成', 2400); }
+      };
+      tlRecMime = tlRec.mimeType || mt || 'video/webm';
+      tlRec.start(200);
+    }
+  } catch (err) { tlRec = null; }
+  if (hud) hud.toast('🎬 延时摄影中：镜头环绕 12 秒' + (tlRec ? '，同时录制视频' : '（当前浏览器不支持网页录制，仅播放镜头）'), 3000);
+}
+let tlRecMime = 'video/webm';
+let tlAutoSave = true;
+const btnTlH = () => btnTlEl && btnTlEl.addEventListener('click', (e) => {
+  if (tlOn) { stopTimelapse(true, true); } else { startTimelapse(); }
+  e.currentTarget.blur();
+});
+btnTlH();
+function updateTimelapse(dt) {
+  if (!tlOn || !view || !tlTarget) return;
+  tlT += dt;
+  const SPAN = 12, ang = Math.PI * 0.5; // 12 秒转 90°
+  tlAz += dt * (ang / SPAN);
+  const cam = view.camera;
+  const x = tlTarget.x + Math.sin(tlAz) * tlR, z = tlTarget.z + Math.cos(tlAz) * tlR;
+  // 镜头高度缓缓抬高约 30%，画面更有「延时」纵深感
+  const y = tlTarget.y + tlH * (1 + 0.3 * Math.min(1, tlT / SPAN));
+  cam.position.set(x, y, z);
+  cam.lookAt(tlTarget.x, tlTarget.y + 2, tlTarget.z);
+  if (tlT >= SPAN) stopTimelapse(true, true);
+}
+
+// 5) 界面语言（🌐）：核心按钮与菜单项中 / 英切换（写入本地偏好）
+const LANG_MAP = {
+  '⏭ 月底': '⏭ Month', '↩ 撤销': '↩ Undo', '📊 月报': '📊 Report', '☰ 菜单': '☰ Menu',
+  '💾 保存': '💾 Save', '📂 读取': '📂 Load', '📤 导出': '📤 Export', '📥 导入': '📥 Import',
+  '🗂 存档槽（5 座城市）': '🗂 Saves (5 cities)', '🏛 政策与贷款': '🏛 Policies & Loans',
+  '🎯 市长挑战（v2.8）': '🎯 Challenges', '🚦 最堵路口': '🚦 Worst Jam', '➡️ 单行箭头': '➡️ One-way',
+  '🏆 成就': '🏆 Achievements', '🔗 分享码': '🔗 Share Code', '🔔 消息中心': '🔔 Notifications',
+  '⌨ 快捷键': '⌨ Hotkeys', '🚌 线路管理': '🚌 Routes', '📈 城市档案': '📈 City Archive',
+  '📊 性能诊断': '📊 Perf Stats', '📋 粘贴分享码导入': '📋 Import Share Code', '🔄 新游戏': '🔄 New Game',
+  '🎯 恢复新手引导': '🎯 Restart Tutorial', '🎨 色弱配色：关': '🎨 Colorblind: Off', '🎨 色弱配色：开': '🎨 Colorblind: On',
+  '🎞 减少动画：关': '🎞 Less Motion: Off', '🎞 减少动画：开': '🎞 Less Motion: On', '📲 安装到主屏幕': '📲 Install App',
+  '🔊 音效': '🔊 Sound', '🔇 音效': '🔇 Sound', '🔊 音效开': '🔊 Sound On', '🔇 音效关': '🔇 Sound Off',
+  '🔋 省电：关': '🔋 Power Saver: Off', '🔋 省电：开': '🔋 Power Saver: On', '📷 拍照': '📷 Photo',
+  '⌂ 回城': '⌂ Home', '🖼 分享海报': '🖼 Poster', '🎬 延时摄影': '🎬 Timelapse',
+  '📷 高清截图': '📷 HQ PNG', '✕ 退出': '✕ Exit', '⏹ 停止': '⏹ Stop',
+  '🚗 交通': '🚗 Traffic', '🛣 对外交通': '🛣 External', '🌱 地价': '🌱 Land Value', '🏭 污染': '🏭 Pollution',
+  '🔇 噪音': '🔇 Noise', '💧 供水': '💧 Water', '⚡ 电力': '⚡ Power', '🚌 公交': '🚌 Bus', '🚇 地铁': '🚇 Metro',
+};
+let langCur = readPref('skylines-lang', 'zh') === 'en' ? 'en' : 'zh';
+const btnLangEl = document.getElementById('btn-lang');
+function applyLang(lang) {
+  langCur = lang === 'en' ? 'en' : 'zh';
+  writePref('skylines-lang', langCur);
+  const en = langCur === 'en';
+  const walk = (root) => {
+    if (!root || !root.querySelectorAll) return;
+    const els = root.querySelectorAll('button, .tool, .dvbtn');
+    for (const el of els) {
+      if (el.id === 'btn-lang') continue;
+      if (el.dataset.zh === undefined) el.dataset.zh = el.textContent.trim();
+      const zh = el.dataset.zh;
+      if (en) { const tr = LANG_MAP[zh]; if (tr) el.textContent = tr; }
+      else if (el.dataset.zh !== undefined) el.textContent = zh;
+    }
+  };
+  try { walk(document); } catch (_) {}
+  if (btnLangEl) { btnLangEl.dataset.zh = '🌐 语言：中文'; btnLangEl.textContent = en ? '🌐 Lang: EN' : '🌐 语言：中文'; }
+}
+if (btnLangEl) btnLangEl.addEventListener('click', (e) => {
+  applyLang(langCur === 'en' ? 'zh' : 'en');
+  if (hud) hud.toast(langCur === 'en' ? '🌐 Language switched to English (core buttons)' : '🌐 界面语言已切换为中文', 1800);
+  e.currentTarget.blur();
+});
+
+function updateV4Ui(dt, now) {
+  guideAccV4 += dt;
+  if (guideAccV4 >= 0.08) { guideAccV4 = 0; try { updateExtGuide(); } catch (_) {} }
+  try { updateBubbles(dt, now); } catch (_) {}
+  try { updateTimelapse(dt); } catch (_) {}
+  if (perfOpen) {
+    perfPanelAcc += dt;
+    if (perfPanelAcc >= 0.25) { perfPanelAcc = 0; renderPerfPanel(); }
+  }
+}
+let guideAccV4 = 0;
 
 // ---------- 主循环 ----------
 let lastFrame = performance.now();
@@ -1826,8 +2137,13 @@ function frame() {
   if (view.updateMetro) view.updateMetro(dt);
   updateCameraPan(dt);
   view.controls.update();
+  try { view.renderer.info.reset(); } catch (_) {}
   view.updateEnv(state, dt);
   view.render();
+  // v4.0：高速指引箭头 / 市民气泡 / 延时摄影 / 性能诊断面板
+  try { updateV4Ui(dt, now); } catch (_) {}
+  // v4.0：雷暴闪电 → 远雷音效（低通噪声，不刺耳）
+  if (view.consumeLightning) { try { if (view.consumeLightning() > 0) audio.playThunder(); } catch (_) {} }
 
   // 帧率监测（不显示在界面上）：自动模式下按帧率自动升降档；已到最低档仍低于 24 FPS 才提示手动处理
   if (!document.hidden) {
@@ -1907,8 +2223,30 @@ function frame() {
     hud.toast(state.lastEvent.text, 3200);
     // v1.8：事件 / 任务完成时给一点声音反馈
     if (state.lastEventKind === 'quest') audio.playSuccess();
+    else if (state.lastEventKind === 'ext') {
+      // v4.0：打通外部城市 —— 热烈和弦 + 高速末端烟花
+      audio.playExtConnect();
+      try {
+        const stubs = (state.external && state.external.stubs) || [];
+        for (const st of stubs) {
+          if (st.connected && st.end) {
+            const wx = (st.end[0] + 0.5) * CELL - WORLD / 2, wz = (st.end[1] + 0.5) * CELL - WORLD / 2;
+            view.celebrate(wx, wz, 26);
+            setTimeout(() => { try { view.celebrate(wx + 14, wz - 8, 34); } catch (_) {} }, 520);
+            break;
+          }
+        }
+      } catch (_) {}
+    }
     else if (state.lastEvent.event) audio.playAlert();
-    else if (String(state.lastEvent.text || '').includes('里程碑')) audio.playCash();
+    else if (String(state.lastEvent.text || '').includes('里程碑')) {
+      audio.playCash();
+      try {
+        const tx = view.controls.target.x, tz = view.controls.target.z;
+        view.celebrate(tx, tz, 40);
+        setTimeout(() => { try { view.celebrate(tx + 22, tz + 12, 46); } catch (_) {} }, 450);
+      } catch (_) {}
+    }
   }
 
   hudAcc += dt;
@@ -1986,6 +2324,8 @@ async function boot() {
     const { createView } = await import('./render/view.js');
     view = createView(document.getElementById('viewport'));
     canvas = view.renderer.domElement;
+    // v4.0：Draw call / 三角形按整帧累计（性能诊断面板用），每帧 render 前手动 reset
+    try { view.renderer.info.autoReset = false; } catch (_) {}
     // v2.9：WebGL 上下文丢失容错（防止显存紧张 / 驱动重置后整页黑屏卡死）
     canvas.addEventListener('webglcontextlost', (e) => {
       try { e.preventDefault(); } catch (_) {}

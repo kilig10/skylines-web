@@ -28,31 +28,45 @@ export function activeEvents(s) {
   return s.activeEvents || [];
 }
 
-// 每天开头调用（sim.onDay）：过期 → 尝试触发 → 计算全局倍率并写回 s
+// 每天开头调用（sim.onDay）：过期 → 尝试触发（v4.0：提前 1 天预警） → 计算全局倍率并写回 s
 export function tickEvents(s) {
   if (!s.activeEvents) s.activeEvents = [];
   if (s.eventCooldown === undefined) s.eventCooldown = 0;
-  const before = s.activeEvents.length;
+  const expired = s.activeEvents.filter((e) => e.until <= s.day);
   s.activeEvents = s.activeEvents.filter((e) => e.until > s.day);
-  if (s.activeEvents.length < before) {
-    // 有事件结束（不覆盖其他提示）
-    if (!s.lastEvent || s.lastEvent.day !== s.day) s.lastEvent = { day: s.day, text: '📭 突发事件已结束，城市恢复常态' };
+  if (expired.length) {
+    // v4.0：灾害结束 → 损失报告（损失金额由 floodCheck / 事件期间的损毁累计到 s._evLoss）
+    const ev = expired[expired.length - 1];
+    const def = EVENTS[ev.type] || { name: ev.type, icon: '📋' };
+    const loss = Math.round(s._evLoss || 0);
+    s._evLoss = 0;
+    s.lastEvent = { day: s.day, text: `📊 损失报告：「${def.name}」已结束，直接经济损失约 ¥${loss.toLocaleString('zh-CN')}${loss > 0 ? '（含损毁建筑，记得重建并考虑应急拨款 / 抗震设防）' : '（城市平稳度过）'}` };
+    s.lastEventKind = 'warn';
   }
   if (s.eventCooldown > 0) s.eventCooldown--;
   // 触发条件：开局 25 天后、人口 ≥ 80、没有进行中的事件、冷却结束
   // v2.9：难度影响事件触发概率与冷却（轻松更少更疏，硬核更多更密）
   const evMul = diffOf(s).event || 1;
-  if (!s.activeEvents.length && s.eventCooldown <= 0 && s.day >= 25 && (s.maxPop || 0) >= 80 && Math.random() < 0.016 * evMul) {
+  // v4.0：先发预警（前一天通知），第二天再正式来袭 —— 玩家有一整天时间修消防 / 加固 / 备电
+  if (!s.activeEvents.length && s.eventWarn && s.day >= s.eventWarn.day) {
+    const type = s.eventWarn.type;
+    const def = EVENTS[type];
+    s.eventWarn = null;
+    s._evLoss = 0;
+    s.activeEvents.push({ type, start: s.day, until: s.day + def.days });
+    s.lastEvent = { day: s.day, text: `${def.icon} 突发事件：${def.name}（持续 ${def.days} 天）${def.desc}`, event: true };
+    s.lastEventKind = 'event';
+  } else if (!s.activeEvents.length && !s.eventWarn && s.eventCooldown <= 0 && s.day >= 25 && (s.maxPop || 0) >= 80 && Math.random() < 0.02 * evMul) {
     const season = seasonOfDay(s.day);
     const pool = EVENT_KEYS.filter((k) => EVENTS[k].seasons.includes(season) && k !== s.lastEventType);
     if (pool.length) {
       const type = pool[Math.floor(Math.random() * pool.length)];
       const def = EVENTS[type];
-      s.activeEvents.push({ type, start: s.day, until: s.day + def.days });
+      s.eventWarn = { type, day: s.day + 1, startDay: s.day };
       s.eventCooldown = Math.round((16 + Math.floor(Math.random() * 10)) * (evMul > 1 ? 0.72 : evMul < 1 ? 1.35 : 1));
       s.lastEventType = type;
-      s.lastEvent = { day: s.day, text: `${def.icon} 突发事件：${def.name}（持续 ${def.days} 天）${def.desc}`, event: true };
-      s.lastEventKind = 'event';
+      s.lastEvent = { day: s.day, text: `⚠️ 预警：预计明天「${def.name}」来袭（${def.desc}）—— 提前检查消防 / 电力 / 排涝，灾害期间可在菜单领取应急拨款`, event: true };
+      s.lastEventKind = 'warn';
     }
   }
   let powerMul = 1, trafficMul = 1, hap = 0, incomeMul = 1;
