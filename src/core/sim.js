@@ -10,6 +10,7 @@ import {
   applyWeather, updateWaterState, v5OnDay, demandBias, happinessDelta, v5Monthly,
   rawFactorFor, tourismComMul, eduTaxMul, tollQueueFactor, etcIncomeMul, recoveryInfo, PATH_TYPE,
 } from './expansion.js';
+import { v6OnDay, v6Mods, v6CanGrow, v6TaxMul, v6Monthly, v6MonthlyReport, v6SettleLoss } from './v6.js';
 
 function demandOf(s, type) {
   if (type === ZONE_R) return s.demand.r;
@@ -177,6 +178,7 @@ export function repayLoan(s) {
 
 function onDay(s) {
   // v1.8：先处理随机事件（过期 / 触发 / 全局倍率），再算城市统计，这样热浪的用电倍率当天就生效
+  v6SettleLoss(s); // v6.0：tickEvents 清零 _evLoss 之前先结算灾害保险理赔
   tickEvents(s);
   // v2.8 四季与天气：季节（0 冬 1 春 2 夏 3 秋）影响用电 / 农业 / 满意度；降水日（与渲染层同一节奏：每 15 天 10.0~14.4 天下雨，冬天变雪）影响车速拥堵
   {
@@ -206,6 +208,8 @@ function onDay(s) {
   updateMetroRoutes(s);
   // v5.0：人口结构 / 教育、原料链、真实通勤、旅游联动、货运铁路、交通事故
   v5OnDay(s, st);
+  // v6.0：街区政策 / 法令 / 出口订单 / 灾害保险 / 顾问 / 信用评级
+  v6OnDay(s, st);
 
   // 居民与岗位逐步填充，避免数字瞬间跳变
   const workTarget = Math.min(st.jobCap, st.resCap * 0.55);
@@ -263,6 +267,14 @@ function onDay(s) {
     if (bias.why.o && s.demand.o < 35) s.demandWhy.o = (s.demandWhy.o ? s.demandWhy.o + '；' : '') + bias.why.o;
   }
       // 办公需求受地铁与教育带动：已有办公区越多，需求越趋饱和
+  // v6.0：法令与街区政策带来的需求修正
+  {
+    const m6 = v6Mods(s);
+    s.demand.r = clamp(s.demand.r + m6.demandR, 0, 100);
+    s.demand.c = clamp(s.demand.c + m6.demandC, 0, 100);
+    s.demand.i = clamp(s.demand.i + m6.demandI, 0, 100);
+    s.demand.o = clamp(s.demand.o + m6.demandO, 0, 100);
+  }
   // v2.7：需求偏低时把原因写出来（HUD 需求面板直接显示，告诉玩家下一步该做什么）
   {
     const why = {};
@@ -360,6 +372,7 @@ function onDay(s) {
   }
   // v5.0：通勤时长 / 教育 / 游客 / 污水超载 / 旱季 / 恢复期 / 交通事故
   hap += happinessDelta(s, st);
+  hap += v6Mods(s).hap; // v6.0：法令满意度（绿色城市 / 高福利 / 教育强国 / 防洪 / 街区绿化）
   s.happiness = Math.round(clamp(hap, 0, 100));
 
   if (s.day % 30 === 0) settleMonth(s, st);
@@ -425,12 +438,15 @@ function growBuildings(s) {
       if (t === ZONE_R && s.poll && s.poll[i] > 55) continue;
       // v5.0：高密度建筑只在周边地价达标（≥42）时出现
       if (dens === 2 && s.land && s.land[i] < 42) continue;
+      // v6.0：街区政策「限高 / 禁重工业」
+      const specCand = t === ZONE_I ? ((s.indSpec && s.indSpec[i]) || 0) : 0;
+      if (!v6CanGrow(s, x, z, t, dens, 1, specCand)) continue;
       // 密度越高，长出一栋越慢（但容量大得多）；灾后恢复期建筑生长明显放慢
       const densSlow = dens === 2 ? 0.55 : dens === 1 ? 0.85 : 1.05;
       const recSlow = recoveryInfo(s).active ? 0.5 : 1;
       if (Math.random() < d * 0.002 * densSlow * recSlow) {
         const nb = { x, z, type: t, level: 1, dens, seed: (Math.random() * 1e9) | 0, born: s.day };
-        if (t === ZONE_I) nb.spec = (s.indSpec && s.indSpec[i]) || 0; // v2.4：记住这栋工厂的产业类型
+        if (t === ZONE_I) nb.spec = specCand; // v2.4：记住这栋工厂的产业类型
         bs.push(nb);
         s.bGrid[i] = bs.length - 1;
         built++;
@@ -447,6 +463,7 @@ function levelUpBuildings(s) {
     const dens = b.dens === undefined ? 1 : b.dens;
     const maxLevel = DENS_INFO[dens].maxLevel;
     if (b.level >= maxLevel) continue;
+    if (!v6CanGrow(s, b.x, b.z, b.type, dens, b.level + 1, b.spec)) continue; // v6.0 街区「限高」
     if (!b.powered || !b.watered) continue; // 缺电或缺水的楼不会升级
     if (s.day - b.born < 18) continue;
     const d = demandOf(s, b.type);
@@ -518,7 +535,7 @@ function fireRisk(s) {
     s.stats = computeStats(s);
   }
   if (!s.buildings.length) return;
-  if (Math.random() > 0.004) return; // 大多数日子直接跳过，省性能
+  if (Math.random() > 0.004 * v6Mods(s).fire) return; // 大多数日子直接跳过，省性能（安全生产法令降低火灾）
   for (let k = 0; k < s.buildings.length; k++) {
     const b = s.buildings[k];
     if (b.covFire) continue;
@@ -595,7 +612,8 @@ function settleMonth(s, st) {
   const fSum = freightSummary(s);
   const fMul = freightTaxMul(s); // v4.0：缺货 / 堆货 / 老旧楼宇对税收的影响
   const diffTax = diffOf(s).taxMul || 1; // v5.0：自定义难度税率倍率
-  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul * fMul.oldMul * diffTax;
+  const t6r = v6TaxMul(s, 'r'), t6c = v6TaxMul(s, 'c'), t6o = v6TaxMul(s, 'o'), t6i = v6TaxMul(s, 'i'); // v6.0 拉弗曲线 / 法令 / 街区
+  const resTax = s.pop * ECO.taxPop * (tx.r / b) * landMul * fMul.oldMul * diffTax * t6r;
   // 岗位税按商业 / 办公 / 工业拆开：先统计各自实际提供的岗位数（已供电供水）
   let cCap = 0, oCap = 0, iCap = 0, iTaxCap = 0, exportVal = 0;
   for (const bl of s.buildings) {
@@ -621,9 +639,9 @@ function settleMonth(s, st) {
   // v5.0：地标联动旅游 → 商业税加成；受教育劳动力比例 → 办公 / 工业税收上限提升
   const tourComMul = tourismComMul(s);
   const eduMul = eduTaxMul(s);
-  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul * fMul.comMul * fMul.oldMul * tourComMul * diffTax;
-  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul * fMul.oldMul * eduMul * diffTax; // 办公按商业税率，产值更高
-  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1) * fMul.indMul * fMul.oldMul * diffTax;
+  const comTax = share(cCap) * ECO.taxJob * (tx.c / b) * landMul * fMul.comMul * fMul.oldMul * tourComMul * diffTax * t6c;
+  const officeTax = share(oCap) * ECO.taxJob * 1.1 * (tx.c / b) * landMul * fMul.oldMul * eduMul * diffTax * t6o; // 办公按商业税率，产值更高
+  const indTax = share(iCap) * ECO.taxJob * (tx.i / b) * landMul * (iCap > 0 ? iTaxCap / iCap : 1) * fMul.indMul * fMul.oldMul * diffTax * t6i;
   // 地标旅游收入（v1.8）：随人口增长放大，庆典期间再 +8%
   let tour = 0;
   for (const p of (s.plants || [])) {
@@ -643,10 +661,16 @@ function settleMonth(s, st) {
   const busEco = computeBusEconomy(s);
   s.busStats = busEco.lines;
   s.busCrowded = busEco.crowded;
-  const busInc = busEco.totalInc;
+  // v6.0：公交地铁经营 2.0 —— 票价滑杆影响票款（票价弹性）与客流
+  const v6m = v6Monthly(s);
+  const fareMul = v6m.fareMul || 1;
+  const busInc = busEco.totalInc * fareMul;
+  const metroIncF = metroInc * fareMul;
   const busOps = busEco.opsCost || 0;
   exportVal *= (s._eventIncomeMul || 1);
   tour *= (s._eventIncomeMul || 1);
+  // v6.0：旅游局 / 夜间经济法令提升旅游收入
+  { const m6 = v6Mods(s); tour *= m6.tour * m6.tourIncome; }
   const pol = s.policies || {};
   const congFee = pol.congFee ? Math.round((s.congestionBase || 0) * 6000) : 0;
   // v2.9：夜景灯光政策 → 地标 / 渡轮 / 地铁夜间客流与旅游收入 +15%
@@ -660,7 +684,7 @@ function settleMonth(s, st) {
   // v5.0：货运铁路月收入 + v5 月结汇总
   const v5m = v5Monthly(s);
   const railInc = v5m.railInc || 0;
-  const income = resTax + comTax + officeTax + indTax + tour + metroInc + exportVal + congFee + busInc + extInc + railInc;
+  const income = resTax + comTax + officeTax + indTax + tour + metroIncF + exportVal + congFee + busInc + extInc + railInc;
   let roadUp = 0;
   // v3.1：城际高速由「省里」养护，不计入玩家每月道路维护费
   const extRoad = new Set();
@@ -683,14 +707,15 @@ function settleMonth(s, st) {
   // v2.3：政策月度成本 + 贷款月息（1.5%）；v2.9 新增限行 / 垃圾分类 / 夜景灯光
   const policyUp = (pol.busSub ? 1200 : 0) + (pol.ecoZone ? 800 : 0) + (pol.quakeProof ? 700 : 0) + (pol.oddEven ? 600 : 0) + (pol.wasteSort ? 500 : 0) + (pol.nightLight ? 450 : 0) + (pol.renew ? 700 : 0);
   const interest = Math.round(((s.loan && s.loan.amount) || 0) * 0.015);
-  const expense = roadUp + buildUp + plantUp + policyUp + interest + busOps;
+  // v6.0：法令维护 + 市政债券月息 + 灾害保险保费
+  const expense = roadUp + buildUp + plantUp + policyUp + interest + busOps + (v6m.expense || 0);
   s.income = Math.round(income);
   s.expense = Math.round(expense);
   s.money += income - expense;
   s.budget = {
     day: s.day,
     incRes: Math.round(resTax), incCom: Math.round(comTax), incInd: Math.round(indTax), incTour: Math.round(tour),
-    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroInc), incBus: Math.round(busInc), incExt: extInc,
+    incOffice: Math.round(officeTax), incExport: Math.round(exportVal), incMetro: Math.round(metroIncF), incBus: Math.round(busInc), incExt: extInc,
     incRail: railInc, tourBoost: +(v5m.tourBoost || 0).toFixed(3), eduTax: +(v5m.eduTax || 1).toFixed(3),
     railOpen: !!(s.rail && s.rail.open), railRoutes: (s.rail && s.rail.routes) ? s.rail.routes.length : 0,
     waterLvl: +(s.waterLvl || 0).toFixed(2), drought: +(s.drought || 0).toFixed(2), sewOver: +(s.sewOver || 0).toFixed(2),
@@ -707,7 +732,16 @@ function settleMonth(s, st) {
     cargoShort: fSum.shortN, cargoOver: fSum.overN, cargoStock: +fSum.stockAvg.toFixed(2), oldN: fSum.oldN,
     unemployment: +(s.unemployment || 0).toFixed(3), vacancies: Math.round(s.vacancies || 0),
     commuteMin: Math.round(s.commuteAvgMin || 0),
+    // v6.0：法令维护 / 债券利息 / 保险保费 / 票价与客流乘数 / 信用评级
+    expOrd: Math.round(v6m.ordUp || 0), expBond: Math.round(v6m.bondInt || 0), expIns: Math.round(v6m.prem || 0),
+    fare: +(s.v6 && s.v6.fare) || 1, fareMul: +fareMul.toFixed(3), rideMul: +(v6m.rideMul || 1).toFixed(3),
+    credit: (s.v6 && s.v6.credit) || 650, taxMulR: +t6r.toFixed(3), taxMulC: +t6c.toFixed(3), taxMulI: +t6i.toFixed(3),
   };
+  // v6.0：月末城市评级报告卡（S/A/B/C/D + 上月对比）
+  {
+    const r6 = v6MonthlyReport(s, st, s.budget);
+    s.budget.grade = r6.grade; s.budget.v6score = r6.score; s.grade = r6.grade;
+  }
   if (!s.ledger) s.ledger = [];
   // v2.7：历史趋势同时记录资金 / 满意度 / 交通拥堵（月报折线图用）
   s.ledger.push({

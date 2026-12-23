@@ -393,7 +393,7 @@ export function computeNetworks(s) {
     for (const p of plants) {
       const def = PLANT_SPECS[p.spec];
       if (!def || def.kind !== kind) continue;
-      caps[kind] += def.cap;
+      caps[kind] += def.cap * ((kind === 'power' && s.v6 && s.v6.ordinances && s.v6.ordinances.smartGrid) ? 1.1 : 1); // v6.0 智能电网 +10%
       for (const [dx, dz] of DIRS) {
         const nx = p.x + dx, nz = p.z + dz;
         if (!hasRoad(s, nx, nz)) continue;

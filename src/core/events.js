@@ -3,6 +3,7 @@
 // 满意度与财政收入影响在 sim.js 里结算。
 import { CELL, WORLD, waterDepth, diffOf } from './config.js';
 import { startRecovery, RECOVERY_DAYS } from './expansion.js';
+import { scheduleAftershock, v6Mods } from './v6.js';
 
 export const EVENTS = {
   heatwave: { name: '热浪', icon: '🌡️', days: 4, color: '#ff8a3d', desc: '空调负荷飙升：用电需求 +25%，居民满意度 −4', seasons: [2] },
@@ -58,7 +59,8 @@ export function tickEvents(s) {
     s.eventWarn = null;
     s._evLoss = 0;
     s.activeEvents.push({ type, start: s.day, until: s.day + def.days });
-    s.lastEvent = { day: s.day, text: `${def.icon} 突发事件：${def.name}（持续 ${def.days} 天）${def.desc}`, event: true };
+    if (type === 'quake') scheduleAftershock(s, qpSafe(s) ? 0.6 : 1); // v6.0：地震后会安排余震
+    s.lastEvent = { day: s.day, text: `${def.icon} 突发事件：${def.name}（持续 ${def.days} 天）${def.desc}${type === 'quake' ? '；注意：未来 2~4 天可能有餘震，可购买灾害保险对冲' : ''}`, event: true };
     s.lastEventKind = 'event';
   } else if (!s.activeEvents.length && !s.eventWarn && s.eventCooldown <= 0 && s.day >= 25 && (s.maxPop || 0) >= 80 && Math.random() < 0.02 * evMul) {
     const season = seasonOfDay(s.day);
@@ -98,6 +100,7 @@ export function tickEvents(s) {
 }
 
 // v2.4：应急拨款——每次突发事件期间可领取一次，金额随人口增长
+function qpSafe(s) { return !!(s.policies && s.policies.quakeProof); }
 export function claimRelief(s) {
   const ev = (s.activeEvents || [])[0];
   if (!ev) return '当前没有灾害 / 突发事件，无需应急拨款';
@@ -115,7 +118,7 @@ export function floodCheck(s) {
   const flood = hasEvent(s, 'flood');
   if (!hasEvent(s, 'rainstorm') && !flood) return 0;
   const qp = !!(s.policies && s.policies.quakeProof);
-  const chance = (flood ? 0.12 : 0.14) * (qp ? 0.5 : 1) * diffOf(s).event;
+  const chance = (flood ? 0.12 : 0.14) * (qp ? 0.5 : 1) * diffOf(s).event * v6Mods(s).flood;
   let lost = 0;
   const nearRiver = (x, z) => {
     const wx = (x + 0.5) * CELL - WORLD / 2, wz = (z + 0.5) * CELL - WORLD / 2;

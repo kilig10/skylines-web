@@ -1,14 +1,15 @@
-import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, TILES, TILE, terraRaw, terraSetAll, terraReset } from './config.js';
+import { N, isBankCell, terrainMap, PLANT_SPECS, ECO, clamp, isElevType, isGroundType, ROAD_INFO, isTunnelType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, TILES, TILE, terraRaw, terraSetAll, terraReset, getActiveMapId, setActiveMap } from './config.js';
 import { rebuildBGrid, recountRoads, computeStats, underRoad } from './city.js';
 import { updateTraffic } from './traffic.js';
 import { updateFerryRoutes, updateMetroRoutes } from './sim.js';
+import { ensureV6 } from './v6.js';
 
 const KEY = 'skylines-web-autosave-v1';
 export const SLOTS = 5;
 const slotKey = (n) => `skylines-web-slot-${n}`;
 // ---- v2.9 存档安全：schemaVersion + 自动快照 3 份轮转 + 坏档自动回退 ----
 export const SCHEMA_VERSION = 2;
-export const SNAPS = 3;
+export const SNAPS = 5; // v6.0：自动快照从 3 份扩到 5 份，可回滚到任意一份
 const SNAP_KEY = (i) => `skylines-web-snap-${i}`;
 const SNAP_IDX = 'skylines-web-snap-idx';
 let lastLoadNote = '';
@@ -25,6 +26,17 @@ export function listSnaps() {
     } catch (_) { out.push(null); }
   }
   return out;
+}
+export function restoreSnap(s, i) {
+  try {
+    const raw = localStorage.getItem(SNAP_KEY(i));
+    if (!raw) return false;
+    const o = JSON.parse(raw);
+    if (!o || !o.data) return false;
+    applyData(s, o.data);
+    lastLoadNote = `已回滚到自动快照 #${i + 1}（第 ${o.data.day || 0} 天）`;
+    return true;
+  } catch (e) { return false; }
 }
 function restoreFromSnaps(s) {
   const cand = [];
@@ -102,6 +114,8 @@ export function serialize(s) {
     v5flags: { ...(s.v5flags || {}) },
     custom: s.custom ? { ...s.custom } : null,
     rawStock: s.rawStock || 0,
+    mapId: getActiveMapId(), // v6.0：地图预设（valley/coast/basin/delta/canyon/archipelago）
+    v6: s.v6 ? JSON.parse(JSON.stringify(s.v6)) : null, // v6.0：街区政策 / 法令 / 债券 / 订单 / 保险 / 顾问 / 评级
     // ---- v2.8 ----
     budgetAdj: { health: 100, edu: 100, fire: 100, police: 100, park: 100, ...(s.budgetAdj || {}) },
     challenge: s.challenge ? { ...s.challenge } : null,
@@ -194,6 +208,11 @@ export function applyData(s, data) {
   const inOld = (x, z) => Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < oldN && z < oldN;
   const roads = Uint8Array.from(roadsRaw, (v) => (v >= 0 && v <= 13 && ROAD_INFO[v] ? v : 0));
   // ---- v2.3 地形叠层：先恢复（后面清岸坡/水域逻辑依赖最新地貌）；旧存档没有该字段 → 归零 ----
+  // v6.0：先切到存档记录的地图预设（terra 叠层是在那张地图上改的）
+  {
+    const mid = (typeof data.mapId === 'string') ? data.mapId : 'valley';
+    if (mid !== getActiveMapId()) { try { setActiveMap(mid); } catch (_) {} }
+  }
   {
     const tr = typeof data.terra === 'string' ? rleDec(data.terra) : null;
     if (tr && tr.length === total) terraSetAll(tr); else terraReset();
@@ -247,6 +266,17 @@ export function applyData(s, data) {
   s.v5flags = (data.v5flags && typeof data.v5flags === 'object') ? { etc: !!data.v5flags.etc } : { etc: false };
   s.custom = (data.custom && typeof data.custom === 'object') ? { ...data.custom } : null;
   s.rawStock = Number(data.rawStock) || 0;
+  // v6.0：街区政策 / 法令 / 债券 / 订单 / 保险等（旧存档给默认值）
+  delete s.v6;
+  s._v6FlipSet = null;
+  if (data.v6 && typeof data.v6 === 'object') {
+    s.v6 = JSON.parse(JSON.stringify(data.v6));
+    ensureV6(s);
+    s._v6FlipSet = new Set(s.v6.flipped || []);
+  } else {
+    ensureV6(s);
+  }
+  s.v6._lastEvLoss = 0;
   s.accidents = []; s.recoveryUntil = 0; s.raw = null; s.society = null; s.tourism = null; s.commute = null; s.rail = null; s.raw = null;
   s.weatherPower = 1; s.eventWarn = null; s._evLoss = 0; s._freight = null; s._extCellSet = null;
   s.difficulty = ['easy', 'normal', 'hard', 'custom'].includes(data.difficulty) ? data.difficulty : 'normal';

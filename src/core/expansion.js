@@ -158,7 +158,8 @@ export function accidentChance(s) {
   const k = s.weatherKind || 'clear';
   const wx = k === 'storm' ? 2.8 : k === 'blizzard' ? 3.2 : k === 'rain' ? 1.7 : k === 'snow' ? 2.1 : k === 'fog' ? 1.8 : k === 'windy' ? 1.25 : 1;
   const cong = 0.5 + (s.congestionBase || 0) * 1.8;
-  return 0.10 * wx * cong;
+  const safe = (s.v6 && s.v6.ordinances && s.v6.ordinances.workSafety) ? 0.6 : 1; // v6.0 安全生产法令 −40%
+  return 0.10 * wx * cong * safe;
 }
 
 export function updateAccidents(s) {
@@ -292,9 +293,11 @@ export function updateTourism(s, st) {
     if (b.type !== ZONE_C && b.type !== ZONE_O) continue;
     for (const L of landmarks) if (Math.abs(L.x - b.x) + Math.abs(L.z - b.z) <= 10) { shops++; break; }
   }
-  const nightMul = s.policies && s.policies.nightLight ? 1.2 : 1;
+  const nightMul = (s.policies && s.policies.nightLight ? 1.2 : 1) * ((s.v6 && s.v6.ordinances && s.v6.ordinances.nightEconomy) ? 1.14 : 1);
   const pop = s.pop || 0;
-  const visitors = Math.round((landmarks.reduce((a, l) => a + l.value, 0) * (0.5 + Math.min(2.2, pop / 3200)) + parks.length * 45 + shops * 12) * nightMul * (s.external && s.external.connected ? 1.25 : 1));
+  let visitors = Math.round((landmarks.reduce((a, l) => a + l.value, 0) * (0.5 + Math.min(2.2, pop / 3200)) + parks.length * 45 + shops * 12) * nightMul * (s.external && s.external.connected ? 1.25 : 1));
+  // v6.0：旅游局法令 +20% 游客
+  if (s.v6 && s.v6.ordinances && s.v6.ordinances.tourismBureau) visitors = Math.round(visitors * 1.2);
   // 商业税加成：每处地标 +2.5%，每 20 家地标周边商业 +1%，上限 +18%
   const boost = clamp(landmarks.length * 0.025 + Math.min(0.06, shops * 0.0005) + ((s.policies && s.policies.nightLight) ? 0.03 : 0), 0, 0.18);
   // 游客目的地（供小地图 / 渲染）：地标 + 公园 + 商业街

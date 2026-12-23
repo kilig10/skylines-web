@@ -1,3 +1,4 @@
+import { getMapDef, mapEngine, channelDepth, mapLakeDepth, mapHillHeight } from './maps.js';
 // 全局配置：地图规模、经济数值都集中在这里，调平衡只改这个文件
 // v2.2：地图从 144 格扩大到 500 格（250,000 格，面积约 12 倍），外圈继续布置湖泊与丘陵山地，
 // 凑成 14 片湖泊 + 21 处丘陵 / 山脉；旧存档（96 / 144 格）按世界坐标居中嵌入，原有河流与中心区地貌分毫不差。
@@ -257,6 +258,7 @@ function ellipseQ(dx, dz, rx, rz) {
 }
 // 湖盆深度 0..1（0 = 干地，1 = 湖心）
 export function lakeDepth(wx, wz) {
+  if (activeMapId !== 'valley') return mapLakeDepth(mapEngine(activeMapId), wx, wz);
   let d = 0;
   for (let k = 0; k < LAKES.length; k++) {
     const L = LAKES[k];
@@ -272,6 +274,7 @@ export function lakeDepth(wx, wz) {
 }
 // 丘陵 / 山地高度（世界单位，0 = 平地）。紧支撑：椭圆轮廓外严格为 0
 export function hillHeight(wx, wz) {
+  if (activeMapId !== 'valley') return mapHillHeight(mapEngine(activeMapId), wx, wz);
   let h = 0;
   for (let k = 0; k < HILLS.length; k++) {
     const H = HILLS[k];
@@ -289,11 +292,22 @@ export function hillHeight(wx, wz) {
 }
 
 export const RIVER = { core: 15, bank: 29, depth: 2.4, waterY: -0.55 };
+// v6.0：当前地图预设（valley 沿用旧地貌；其余走 maps.js 的样条河道 / 湖泊 / 山体）
+let activeMapId = 'valley';
+export function getActiveMapId() { return activeMapId; }
+export function setActiveMap(id) {
+  const def = getMapDef(id);
+  activeMapId = def.id;
+  TERRA.fill(TERRA_MID);
+  rebuildTerrainMap();
+  return activeMapId;
+}
 export function riverCenter(wz) {
   return 150 + 60 * Math.sin(wz * 0.0105 + 0.3) + 22 * Math.sin(wz * 0.027 + 1.1);
 }
 // 0 = 干地，1 = 河心（越接近 1 地势越低）
 export function riverDepth(wx, wz) {
+  if (activeMapId !== 'valley') return channelDepth(mapEngine(activeMapId), wx, wz);
   const d = Math.abs(wx - riverCenter(wz));
   if (d >= RIVER.bank) return 0;
   const t = clamp((d - RIVER.core) / (RIVER.bank - RIVER.core), 0, 1);

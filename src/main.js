@@ -1,11 +1,11 @@
 // v2.7：首屏拆包——three 与渲染层（view.js）改为在 boot() 里动态 import，主包只含玩法 / 界面逻辑，首屏更快
-import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost, DIFFICULTY, cvdHex } from './core/config.js';
+import { N, CELL, WORLD, ZONE_R, ZONE_C, ZONE_I, ZONE_O, ZONE_INFO, DENS_INFO, clamp, ROAD_INFO, PLANT_SPECS, IND_SPECS, zoneCode, ECO, isGroundType, BUS_ROUTE_COLORS, MAX_BUS_ROUTES, MAX_ROUTE_STOPS, inBounds, terrainY, terraGetCell, terraSetCell, terraReset, TERRA_STEP, tileOfCell, tileCost, DIFFICULTY, cvdHex, getActiveMapId, setActiveMap } from './core/config.js';
 import { createState, buildRoad, zoneAt, bulldozeAt, placePlant, unlockTile, isUnlocked, unlockedTiles, computeStats, computeCap, roadServices } from './core/city.js';
 import { simStep, advanceDays, takeLoan, repayLoan, updateFerryRoutes, updateMetroRoutes, getDate, growthDiag, computeBusEconomy } from './core/sim.js';
 import { CHALLENGES, getChallenge, loadChallengeRecords, saveChallengeRecord, starsFor, buildChallengeStart, evalChallenge } from './core/challenge.js';
 import { updateEnvironment } from './core/environment.js';
 import { rushFactor, worstJamCell } from './core/traffic.js';
-import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot, consumeLoadNote, listSnaps } from './core/save.js';
+import { saveLocal, loadLocal, hasLocal, exportFile, applyData, serialize, SLOTS, listSlots, saveSlot, loadSlot, deleteSlot, consumeLoadNote, listSnaps, restoreSnap } from './core/save.js';
 import { createAudio } from './core/audio.js';
 import { questState } from './core/quests.js';
 import { activeEvents, claimRelief, seasonOfDay } from './core/events.js';
@@ -19,6 +19,16 @@ import {
   dailySeed,
 } from './core/expansion.js';
 import { cityDataHtml, dailyHtml, customHtml, keybindHtml, shareCardHtml, toCsv, KEY_ACTIONS } from './ui/v5ui.js';
+// v6.0：街区政策 / 法令 / 交通管理 / 公交经营 2.0 / 财政 / 出口订单 / 保险 / 顾问 / 评级
+import {
+  ensureV6, toggleOrdinance, setDistrictPol, setDistrictName, setSignal, flipOneWaysNear, setFare, setInsurance, buyBond, repayBond,
+  issueExportOrders, v6Rating, v6MonthlyReport, v6ComputeAdvisor, creditLabel, bondDebt, bondLimit, insurancePremium, v6FareMul, v6RidershipMul,
+} from './core/v6.js';
+import { MAP_LIST, getMapDef } from './core/maps.js';
+import {
+  mapsHtml, districtHtml, ordinanceHtml, trafficHtml, transitHtml, financeHtml, supplyHtml, insuranceHtml, advisorHtml, ratingHtml,
+  snapsHtml, settingsHtml, v6StatsHtml, makeRatingPoster, setCurTile, getCurTile, V6_TITLES,
+} from './ui/v6ui.js';
 import { createHud } from './ui/hud.js';
 import { loadUiPref, setUiPref, uiPref, isMobileUI, applyUiMode, onUiModeChange, isCoarsePointer } from './ui/uimode.js';
 // OrbitControls 的鼠标 / 触控模式常量（与 three 的 MOUSE.ROTATE / TOUCH.PAN / TOUCH.DOLLY_ROTATE 数值一致）
@@ -775,6 +785,134 @@ function openKeybindPanel() {
   hud.hideMenu();
   hud.showV5('⌨ 自定义快捷键', keybindHtml(keyBinds));
 }
+
+// ---- v6.0 面板 / 设置 / 交互 ----
+let coverMode = null; // null | 'all' | 数组（教育/医疗/消防/治安/公园/公交）
+let lastAdvisorDay = -1;
+const COVER_MODES = [null, 'all', ['edu', 'health'], ['fire', 'police'], ['park', 'bus']];
+const COVER_LABEL = { 'null': '⭕ 覆盖圈', all: '⭕ 覆盖圈：全部', 'edu,health': '⭕ 覆盖圈：教育医疗', 'fire,police': '⭕ 覆盖圈：消防治安', 'park,bus': '⭕ 覆盖圈：公园公交' };
+const coverKeyOf = (m) => (m === null ? 'null' : Array.isArray(m) ? m.join(',') : m);
+function hapticOn() { return readPref('skylines-haptic', '1') === '1'; }
+function haptic(ms = 12) { try { if (hapticOn() && navigator.vibrate) navigator.vibrate(ms); } catch (_) {} }
+function uiScalePref() { return clamp(Number(readPref('skylines-uiscale', '1')) || 1, 0.85, 1.15); }
+function applyUiScale(z) { const v = z === undefined ? uiScalePref() : z; try { document.body.style.zoom = String(v); document.documentElement.style.setProperty('--ui-scale', String(v)); } catch (_) {} return v; }
+function applyCoverage(mode) {
+  coverMode = mode;
+  if (view && view.setCoverage) { try { view.setCoverage(state, coverMode); } catch (_) {} }
+  const btn = document.getElementById('btn-v6-cover');
+  if (btn) btn.textContent = COVER_LABEL[coverKeyOf(coverMode)] || '⭕ 覆盖圈';
+  return coverMode;
+}
+function openV6Panel(kind) {
+  if (!hud) return;
+  hud.hideMenu();
+  ensureV6(state);
+  let html = '';
+  if (kind === 'maps') html = mapsHtml(getActiveMapId());
+  else if (kind === 'district') html = districtHtml(state);
+  else if (kind === 'ordinance') html = ordinanceHtml(state);
+  else if (kind === 'traffic') html = trafficHtml(state);
+  else if (kind === 'transit') html = transitHtml(state);
+  else if (kind === 'finance') html = financeHtml(state);
+  else if (kind === 'supply') html = supplyHtml(state);
+  else if (kind === 'insurance') html = insuranceHtml(state);
+  else if (kind === 'advisor') html = advisorHtml(state);
+  else if (kind === 'rating') html = ratingHtml(state);
+  else if (kind === 'snaps') html = snapsHtml(listSnaps());
+  else if (kind === 'settings') html = settingsHtml({ haptic: hapticOn(), uiScale: uiScalePref() });
+  else if (kind === 'stats') html = v6StatsHtml(state);
+  hud.showV5(V6_TITLES[kind] || 'v6.0', html);
+}
+// 切换地图并开新局（v6.0）
+function startMapGame(mapId) {
+  const def = getMapDef(mapId);
+  pushUndo();
+  setActiveMap(def.id);
+  terraReset();
+  ensureV6(state);
+  // 新城市：清掉旧城的街区/法令/债券等 v6 状态
+  state = createState(diffPref);
+  ensureV6(state);
+  try { ensureExternal(state); } catch (_) {}
+  resyncAll();
+  if (view && view.rebuildMapVisuals) { try { view.rebuildMapVisuals(); } catch (_) {} }
+  if (view && view.refreshTerrain) { try { view.refreshTerrain(); } catch (_) {} }
+  if (view && view.syncUnlock) view.syncUnlock(state, tool === 'expand');
+  if (view && view.setCoverage) view.setCoverage(state, coverMode);
+  homeCamera();
+  refreshDiag();
+  lastAdvisorDay = -1;
+  if (hud) { hud.hideMenu(); hud.hideV5 && hud.hideV5(); hud.update(state, tool); hud.toast(`${def.icon} 已切换到地图「${def.name}」：${def.tags.join(' · ')} —— 用「道路」把城区接到城外高速末端即可打通外部城市`, 5200); }
+  audio.playSuccess();
+  return { map: def.id, name: def.name, money: state.money };
+}
+// 工具栏自定义排序（长按拖动，data-tool 作为顺序键）
+function applyToolbarOrder() {
+  const bar = document.getElementById('toolbar');
+  if (!bar) return;
+  const order = (() => { try { return JSON.parse(readPref('skylines-toolbar-order', '[]')); } catch (_) { return []; } })();
+  if (!Array.isArray(order) || !order.length) return;
+  const btns = Array.from(bar.children);
+  const byKey = new Map(); btns.forEach((b) => byKey.set(b.dataset.tool || b.id || '', b));
+  const dockMore = byKey.get('dock-more') || document.getElementById('dock-more');
+  for (const k of order) { const b = byKey.get(k); if (b && b !== dockMore) bar.appendChild(b); }
+  if (dockMore) bar.appendChild(dockMore);
+}
+function bindToolbarDrag() {
+  const bar = document.getElementById('toolbar');
+  if (!bar) return;
+  let dragBtn = null, holdTimer = 0, dragging = false, startX = 0, startY = 0;
+  const keyOf = (b) => b.dataset.tool || b.id || '';
+  const saveNow = () => { const arr = Array.from(bar.children).map(keyOf).filter((k) => k && k !== 'dock-more'); writePref('skylines-toolbar-order', JSON.stringify(arr)); };
+  const findTarget = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest ? el.closest('#toolbar .tool') : null; };
+  bar.addEventListener('pointerdown', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('#toolbar .tool') : null;
+    if (!b || b.id === 'dock-more') return;
+    startX = e.clientX; startY = e.clientY; dragBtn = b; dragging = false;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => { if (!dragBtn) return; dragging = true; dragBtn.classList.add('tb-dragging'); } , 380);
+  }, true);
+  bar.addEventListener('pointermove', (e) => {
+    if (!dragBtn) return;
+    if (!dragging) { if (Math.hypot(e.clientX - startX, e.clientY - startY) > 14) { clearTimeout(holdTimer); dragBtn = null; } return; }
+    e.preventDefault();
+    const tgt = findTarget(e.clientX, e.clientY);
+    if (tgt && tgt !== dragBtn && tgt.id !== 'dock-more') {
+      const kids = Array.from(bar.children);
+      if (kids.indexOf(tgt) > kids.indexOf(dragBtn)) bar.insertBefore(dragBtn, tgt.nextSibling); else bar.insertBefore(dragBtn, tgt);
+    }
+  }, { passive: false });
+  const end = () => {
+    clearTimeout(holdTimer); holdTimer = 0;
+    if (dragBtn && dragging) { dragBtn.classList.remove('tb-dragging'); saveNow(); if (hud) hud.toast('📱 工具栏顺序已保存', 1600); haptic(16); }
+    dragBtn = null; dragging = false;
+  };
+  bar.addEventListener('pointerup', end, true);
+  bar.addEventListener('pointercancel', end, true);
+}
+function restoreFromSnapshot(i) {
+  const ok = restoreSnap(state, i);
+  if (!ok) { if (hud) hud.toast('⚠️ 该快照不存在或已损坏', 2200); return false; }
+  ensureV6(state);
+  try { ensureExternal(state); } catch (_) {}
+  resyncAll();
+  if (view && view.rebuildMapVisuals) { try { view.rebuildMapVisuals(); } catch (_) {} }
+  if (view && view.setCoverage) view.setCoverage(state, coverMode);
+  homeCamera();
+  refreshDiag();
+  if (hud) { hud.hideV5 && hud.hideV5(); hud.update(state, tool); hud.toast(consumeLoadNote() || `⏪ 已回滚到快照 #${i + 1}`, 3200); }
+  audio.playSuccess();
+  return true;
+}
+function savePosterPng(s, name) {
+  try {
+    const url = makeRatingPoster(s);
+    if (!url) return false;
+    const a = document.createElement('a'); a.href = url; a.download = name || `skylines-rating-day${s.day}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+    return true;
+  } catch (_) { return false; }
+}
 function downloadText(filename, text, mime = 'text/csv;charset=utf-8') {
   try {
     const blob = new Blob([text], { type: mime });
@@ -868,6 +1006,95 @@ document.addEventListener('click', (e) => {
     startCustomGame({ money: gv('v5-c-money', 200000), eventMul: gv('v5-c-event', 1), demandMul: gv('v5-c-demand', 1), taxMul: gv('v5-c-tax', 1), seed: gv('v5-c-seed', 0) }, true);
   }
   else if (act === 'keys-reset') { keyBinds = {}; saveKeyBinds(); openKeybindPanel(); if (hud) hud.toast('↺ 快捷键已恢复默认', 1800); }
+  // ---- v6.0 面板事件 ----
+  else if (act === 'v6-map') {
+    const id = t.dataset.map;
+    const def = getMapDef(id);
+    if (hud) hud.hideV5 && hud.hideV5();
+    if (id === getActiveMapId()) {
+      if (!window.confirm(`当前已经是「${def.name}」。要在这张地图上重新开始吗？（当前进度不会保留）`)) return;
+    } else if (!window.confirm(`切换到「${def.name}」并开始新游戏？\n当前城市的进度不会保留（建议先保存到存档槽）。`)) return;
+    startMapGame(id);
+  }
+  else if (act === 'v6-ord') {
+    const r = toggleOrdinance(state, t.dataset.id);
+    if (hud) hud.toast(r.msg, 3000);
+    if (r.ok) { audio.playClick(); haptic(); }
+    hud.update(state, tool);
+    openV6Panel('ordinance');
+  }
+  else if (act === 'v6-dtile') { setCurTile(Number(t.dataset.tid)); openV6Panel('district'); }
+  else if (act === 'v6-dpol') {
+    const v = ensureV6(state);
+    const key = t.dataset.key, tid = getCurTile();
+    const d = v.districts[tid];
+    const on = !!(d && d.pol && d.pol[key]);
+    setDistrictPol(state, tid, key, !on);
+    const meta = DISTRICT_POL_NAMES[key] || key;
+    if (hud) hud.toast(`🏘 街区 ${String.fromCharCode(65 + (tid % 10))}${Math.floor(tid / 10) + 1}「${meta}」已${!on ? '开启' : '关闭'}`, 1900);
+    audio.playClick(); haptic();
+    refreshDiag();
+    openV6Panel('district');
+  }
+  else if (act === 'v6-dname-save') {
+    const inp = document.getElementById('v6-dname');
+    setDistrictName(state, getCurTile(), inp ? inp.value : '');
+    if (hud) hud.toast('🏘 街区名称已保存', 1600);
+    audio.playClick();
+    openV6Panel('district');
+  }
+  else if (act === 'v6-signal') {
+    const id = t.dataset.id;
+    setSignal(state, id);
+    if (hud) hud.toast(`🚦 红绿灯相位：${id === 'mainPriority' ? '主干道优先（干道 −7% 车流）' : id === 'greenWave' ? '绿波协调（全网 −5% 车流）' : '均衡相位'}`, 2400);
+    audio.playClick(); haptic();
+    refreshDiag();
+    openV6Panel('traffic');
+  }
+  else if (act === 'v6-flip') {
+    const cx = view ? Math.floor((view.controls.target.x + WORLD / 2) / CELL) : N >> 1;
+    const cz = view ? Math.floor((view.controls.target.z + WORLD / 2) / CELL) : N >> 1;
+    const n = flipOneWaysNear(state, cx, cz, 30);
+    if (hud) hud.toast(n ? `🔄 已翻转镜头附近 ${n} 格单行道方向（车辆与流量立即重算）` : '镜头附近 30 格内没有单行道（先修 🛣 单行道再翻转）', 2800);
+    audio.playClick(); haptic();
+    if (view && view.syncRoads) { try { state.dirtyRoads = true; view.syncRoads(state); } catch (_) {} }
+    refreshDiag();
+    openV6Panel('traffic');
+  }
+  else if (act === 'v6-bond-buy') { const r = buyBond(state, 50000); if (hud) hud.toast(r.msg, 3000); if (r.ok) audio.playCash(); hud.update(state, tool); openV6Panel('finance'); }
+  else if (act === 'v6-bond-repay') { const r = repayBond(state); if (hud) hud.toast(r.msg, 3000); if (r.ok) audio.playCash(); hud.update(state, tool); openV6Panel('finance'); }
+  else if (act === 'v6-ins') { const r = setInsurance(state, t.dataset.on === '1'); if (hud) hud.toast(r.msg, 3200); audio.playClick(); openV6Panel('insurance'); }
+  else if (act === 'v6-adv-jump') { const x = Number(t.dataset.x), z = Number(t.dataset.z); centerCameraAt((x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2); if (hud) { hud.hideV5 && hud.hideV5(); hud.toast(`📍 已定位到 (${x}, ${z})`, 1800); } }
+  else if (act === 'v6-adv-refresh') { ensureV6(state); state.v6.advisor = v6ComputeAdvisor(state); state.v6.advisorDay = state.day; openV6Panel('advisor'); }
+  else if (act === 'v6-rating-now') {
+    ensureV6(state);
+    const r = v6Rating(state, state.stats || computeStats(state), state.budget);
+    state.v6.rating = { grade: r.grade, score: r.score, day: state.day, parts: r.parts, pop: r.pop, happy: r.happy };
+    if (hud) hud.toast(`🏅 当前城市评级：${r.grade} 级（${r.score} 分）`, 2600);
+    audio.playSuccess();
+    openV6Panel('rating');
+  }
+  else if (act === 'v6-rating-poster') {
+    const ok = savePosterPng(state, `skylines-rating-day${state.day}.png`);
+    if (hud) hud.toast(ok ? '🖼 已导出城市评级长图（PNG，720×980）' : '导出失败：浏览器不允许保存图片', 2600);
+  }
+  else if (act === 'v6-snap') { const i = Number(t.dataset.i); if (window.confirm(`回滚到自动快照 #${i + 1}？当前进度会丢失（可先保存到存档槽）。`)) restoreFromSnapshot(i); }
+  else if (act === 'v6-tb-reset') { writePref('skylines-toolbar-order', '[]'); location.reload(); }
+  else if (act === 'v6-uiscale') { const v = clamp(Number(t.dataset.v) || 1, 0.85, 1.15); writePref('skylines-uiscale', String(v)); applyUiScale(v); if (hud) hud.toast(`🔍 UI 缩放：${v === 0.9 ? '小 90%' : v === 1.1 ? '大 110%' : '中 100%'}`, 1600); openV6Panel('settings'); }
+  else if (act === 'v6-haptic') { const on = !hapticOn(); writePref('skylines-haptic', on ? '1' : '0'); if (on) haptic(20); if (hud) hud.toast(on ? '📳 按钮触感反馈已开启' : '📳 按钮触感反馈已关闭', 1600); openV6Panel('settings'); }
+});
+const DISTRICT_POL_NAMES = { noHeavy: '禁重工业', lowRise: '限高', green: '绿化要求', biz: '鼓励商业' };
+// v6.0：公交票价滑杆（input 实时生效并更新读数）
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el && el.id === 'v6-fare') {
+    const f = setFare(state, Number(el.value));
+    const lb = document.getElementById('v6-fare-v'); if (lb) lb.textContent = `×${f.toFixed(2)}`;
+  }
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el && el.id === 'v6-fare') { if (hud) hud.toast(`🚌 票价调整为 ×${(state.v6.fare).toFixed(2)}：票款 ×${v6FareMul(state).toFixed(2)} · 客流 ×${v6RidershipMul(state).toFixed(2)}`, 2600); openV6Panel('transit'); }
 });
 document.addEventListener('focusin', (e) => {
   const t = e.target;
@@ -887,6 +1114,18 @@ document.getElementById('btn-keybind')?.addEventListener('click', (e) => { openK
 document.getElementById('btn-cam')?.addEventListener('click', (e) => { hud && hud.hideMenu(); setCamMode((camMode + 1) % 4); e.currentTarget.blur(); });
 document.getElementById('btn-radio')?.addEventListener('click', (e) => { radioOn = !radioOn; writePref('skylines-radio', radioOn ? '1' : '0'); refreshRadioBtn(); if (radioOn) radioSpeak('城市播报电台已开启'); if (hud) hud.toast(radioOn ? '📻 电台播报已开启（里程碑 / 灾害预警 / 收费站收入）' : '📻 电台播报已关闭', 2000); e.currentTarget.blur(); });
 document.getElementById('btn-etc')?.addEventListener('click', (e) => { hud && hud.hideMenu(); const err = buyEtc(state); if (hud) hud.toast(err || '🎫 ETC 车道已开通（边贸 +8%，收费站排队大幅缓解）', 2800); hud.update(state, tool); e.currentTarget.blur(); });
+// v6.0 菜单按钮
+for (const [id, kind] of [['btn-maps', 'maps'], ['btn-v6-district', 'district'], ['btn-v6-ordinance', 'ordinance'], ['btn-v6-traffic', 'traffic'], ['btn-v6-transit', 'transit'], ['btn-v6-finance', 'finance'], ['btn-v6-supply', 'supply'], ['btn-v6-insurance', 'insurance'], ['btn-v6-advisor', 'advisor'], ['btn-v6-rating', 'rating'], ['btn-v6-snaps', 'snaps'], ['btn-v6-toolbar', 'settings'], ['btn-v6-stats', 'stats']]) {
+  document.getElementById(id)?.addEventListener('click', (e) => { openV6Panel(kind); e.currentTarget.blur(); });
+}
+document.getElementById('btn-v6-cover')?.addEventListener('click', (e) => {
+  const i = COVER_MODES.findIndex((m) => coverKeyOf(m) === coverKeyOf(coverMode));
+  const nextMode = COVER_MODES[(i + 1) % COVER_MODES.length];
+  applyCoverage(nextMode);
+  if (hud) { hud.hideMenu(); hud.toast(nextMode === null ? '⭕ 服务覆盖圈已关闭' : `⭕ 服务覆盖圈：${COVER_LABEL[coverKeyOf(nextMode)].replace('⭕ 覆盖圈：', '')}（半透明圆盘 = 设施实际覆盖半径）`, 2400); }
+  audio.playClick(); haptic();
+  e.currentTarget.blur();
+});
 
 // v5.0 每帧钩子：电影镜头 / 小地图 / 火灾与事故派车 / 除雪车 / 事故派清障 / 每日挑战结算
 let v5DispAcc = 0;
@@ -940,10 +1179,24 @@ function updateV5Frame(dt, now) {
     v5PanelAcc += dt;
     if (v5PanelAcc > 0.6) {
       v5PanelAcc = 0;
+      // v6.0：覆盖圈随设施增删自动同步
+      if (coverMode && view && view.setCoverage) { try { view.setCoverage(state, coverMode); } catch (_) {} }
       const title = document.getElementById('v5-title');
       const tt = title ? title.textContent : '';
       if (tt.includes('城市数据')) hud.showV5(tt, cityDataHtml(state));
       else if (tt.includes('自定义')) { const act = document.activeElement; if (!act || !/INPUT|TEXTAREA/.test(act.tagName)) hud.showV5(tt, customHtml(state)); }
+      else if (tt.includes('市长顾问')) { const act = document.activeElement; if (!act || !/INPUT|TEXTAREA/.test(act.tagName)) hud.showV5(tt, advisorHtml(state)); }
+      else if (tt.includes('公交地铁经营')) { const act = document.activeElement; if (!act || !/INPUT|TEXTAREA/.test(act.tagName)) hud.showV5(tt, transitHtml(state)); }
+    }
+  } else if (coverMode && view && view.setCoverage && (v5PanelAcc += dt) > 1.2) { v5PanelAcc = 0; try { view.setCoverage(state, coverMode); } catch (_) {} }
+  // v6.0：市长顾问每 7 天评估 → 推送第一条最值得做的事
+  {
+    ensureV6(state);
+    const v6s = state.v6;
+    if (v6s.advisorDay !== lastAdvisorDay) {
+      lastAdvisorDay = v6s.advisorDay;
+      const tp = v6s.advisor && v6s.advisor[0];
+      if (tp && v6s.advisorDay >= 0 && tp.w > 60 && hud) hud.toast(`🧠 市长顾问：${tp.text}`, 5200);
     }
   }
 }
@@ -1042,6 +1295,42 @@ window.__skylines = {
     return null;
   },
   v5Info,
+  // v6.0：地图 / 街区 / 法令 / 交通 / 经营 / 财政 / 保险 / 顾问 / 评级 自检与操作入口
+  get v6() {
+    ensureV6(state);
+    return {
+      map: getActiveMapId(), maps: MAP_LIST.map((m) => ({ id: m.id, name: m.name })), cover: coverKeyOf(coverMode), uiScale: uiScalePref(), haptic: hapticOn(),
+      signals: state.v6.signal, districts: state.v6.districts, ordinances: { ...state.v6.ordinances }, flipped: (state.v6.flipped || []).length, fare: state.v6.fare,
+      bonds: state.v6.bonds, debt: bondDebt(state), credit: state.v6.credit, creditLabel: creditLabel(state.v6.credit), bondLimit: bondLimit(state),
+      insurance: state.v6.insurance, prem: insurancePremium(state), orders: state.v6.orders, advisor: state.v6.advisor, rating: state.v6.rating, history: state.v6.history,
+      stats: state.v6.stats, aftershock: state.v6.aftershock,
+      view: { coverage: view && view.coverageInfo ? view.coverageInfo() : null, lod: view && view.lodStats ? view.lodStats() : null, construction: view && view.constructionInfo ? view.constructionInfo() : null, sky: view && view.skyStats ? view.skyStats() : null },
+    };
+  },
+  v6act: (name, a, b, c) => {
+    ensureV6(state);
+    if (name === 'panel') { openV6Panel(a); return hud && hud.isV5Open ? hud.isV5Open() : false; }
+    if (name === 'map') { if (a === 'get') return getActiveMapId(); return startMapGame(a); }
+    if (name === 'ord') return toggleOrdinance(state, a);
+    if (name === 'district') { if (a === 'name') return setDistrictName(state, b !== undefined ? b : getCurTile(), c || ''); setCurTile(a); const tid = getCurTile(); setDistrictPol(state, tid, b, true); return { tile: tid, pol: state.v6.districts[tid] }; }
+    if (name === 'dpol') { setDistrictPol(state, a, b, true); return state.v6.districts[a]; }
+    if (name === 'signal') { setSignal(state, a); return state.v6.signal; }
+    if (name === 'flip') { const cx = a !== undefined ? a : Math.floor((view.controls.target.x + WORLD / 2) / CELL), cz = b !== undefined ? b : Math.floor((view.controls.target.z + WORLD / 2) / CELL); return flipOneWaysNear(state, cx, cz, 30); }
+    if (name === 'fare') return setFare(state, a);
+    if (name === 'ins') return setInsurance(state, a === undefined ? !state.v6.insurance : !!a);
+    if (name === 'bond') return buyBond(state, a || 50000);
+    if (name === 'repay') return repayBond(state);
+    if (name === 'adv') { state.v6.advisor = v6ComputeAdvisor(state); state.v6.advisorDay = state.day; return state.v6.advisor; }
+    if (name === 'rating') { const r = v6Rating(state, state.stats || computeStats(state), state.budget); state.v6.rating = { grade: r.grade, score: r.score, day: state.day, parts: r.parts, pop: r.pop, happy: r.happy }; return r; }
+    if (name === 'poster') return { url: makeRatingPoster(state).length, ok: savePosterPng(state) };
+    if (name === 'cover') { const m = a === 'off' || a === null ? null : a === 'all' ? 'all' : Array.isArray(a) ? a : COVER_MODES[(Math.max(0, COVER_MODES.findIndex((x) => coverKeyOf(x) === coverKeyOf(coverMode))) + 1) % COVER_MODES.length]; applyCoverage(m); return coverKeyOf(coverMode); }
+    if (name === 'snap') return restoreFromSnapshot(a | 0);
+    if (name === 'uiscale') { writePref('skylines-uiscale', String(a)); return applyUiScale(a); }
+    if (name === 'haptic') { writePref('skylines-haptic', a ? '1' : '0'); return hapticOn(); }
+    if (name === 'storedOrder') { writePref('skylines-toolbar-order', JSON.stringify(a || [])); applyToolbarOrder(); return readPref('skylines-toolbar-order', '[]'); }
+    if (name === 'collision') { return { advisory: state.v6.advisor, rating: state.v6.rating, fareMul: v6FareMul(state), rideMul: v6RidershipMul(state) }; }
+    return null;
+  },
   toggleDiag: () => { if (btnDiagEl) btnDiagEl.click(); return perfOpen; },
   setLang: (l) => { applyLang(l); return langCur; },
   timelapse: (on) => { if (on === false) stopTimelapse(true, false); else if (!tlOn) startTimelapse(); return tlOn; },
@@ -1467,7 +1756,11 @@ function applyToolAt(x, z) {
   else if (tool === 'zone2') err = zoneAt(state, x, z, zoneCode(ZONE_C, dens[2]));
   else if (tool === 'zone3') err = zoneAt(state, x, z, zoneCode(ZONE_I, dens[3]), opt.zone3Ind || 0);
   else if (tool === 'zone4') err = zoneAt(state, x, z, zoneCode(ZONE_O, dens[4]));
-  else if (tool === 'bulldoze') bulldozeAt(state, x, z);
+  else if (tool === 'bulldoze') {
+    const chg = bulldozeAt(state, x, z);
+    // v6.0：拆除扬尘 + 触感反馈
+    if (chg && view && view.puffDust) { try { view.puffDust((x + 0.5) * CELL - WORLD / 2, (z + 0.5) * CELL - WORLD / 2, 4.5); } catch (_) {} haptic(10); }
+  }
   else if (tool === 'power') err = placePlant(state, x, z, opt.power);
   else if (tool === 'water') err = placePlant(state, x, z, opt.water);
   else if (tool === 'service') err = placePlant(state, x, z, opt.service);
@@ -1480,6 +1773,7 @@ function applyToolAt(x, z) {
   else if (tool !== 'bulldoze' && tool !== 'none') {
     const now = performance.now();
     if (now - lastBuildSound > 130) { lastBuildSound = now; audio.playBuild(); }
+    haptic(8); // v6.0：建造 / 规划触感反馈（可在 v6 设置关闭）
     // v2.6：建造后立刻刷新诊断（下个 HUD 周期 0.15s 内提醒条更新）
     try { state.diag = growthDiag(state); } catch (_) {}
     // v2.6：划完区如果这格旁边没有「通电 + 通水」的道路，立刻提示原因（最多 4 秒提示一次，不刷屏）
@@ -1756,6 +2050,7 @@ function handleInfoTap(cx, cy) {
 // ---------- 鼠标 / 触屏交互 ----------
 const touchIds = new Set();
 let lpTimer = 0, lpStart = null; // v5.0：手机长按 → 框选 / 连续作业
+let lastTapT = -1e9, lastTapPos = { x: 0, y: 0 }; // v6.0：双击空地回正镜头
 function bindCanvasEvents() {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1831,7 +2126,18 @@ function bindCanvasEvents() {
     // v2.7：视角工具下「原地点击」→ 建筑 / 设施详情卡
     if (infoDown && e && e.pointerId === infoDown.id) {
       const d = infoDown; infoDown = null;
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7) handleInfoTap(e.clientX, e.clientY);
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7) {
+        // v6.0：双击 / 双点空地（360ms 内同一点）→ 镜头回正到城市中心
+        const nowT = performance.now();
+        if (nowT - lastTapT < 360 && Math.hypot(e.clientX - lastTapPos.x, e.clientY - lastTapPos.y) < 30) {
+          lastTapT = -1e9;
+          homeCamera();
+          if (hud) hud.toast('⌂ 镜头已回正到城市中心（双击空地）', 1400);
+        } else {
+          lastTapT = nowT; lastTapPos = { x: e.clientX, y: e.clientY };
+          handleInfoTap(e.clientX, e.clientY);
+        }
+      }
     }
     if (boxStart && boxCur) {
       pushUndo();
@@ -2852,11 +3158,15 @@ async function boot() {
     await nextFrame();
     if (hasLocal() && loadLocal(state)) {
       const note = consumeLoadNote();
+      // v6.0：存档可能记录了其它地图预设 → 重建河道 / 地面
+      if (view && view.rebuildMapVisuals) { try { view.rebuildMapVisuals(); } catch (_) {} }
       if (note) setTimeout(() => hud.toast('🛟 ' + note + '（原存档已损坏，已自动恢复快照）', 5200), 500);
       else setTimeout(() => hud.toast('已载入上次的进度'), 500);
     }
     bindCanvasEvents();
     bindDvTip();
+    // v6.0：UI 缩放 / 工具栏自定义排序（长按拖动）/ 覆盖圈图层初始关闭
+    try { ensureV6(state); applyUiScale(); applyToolbarOrder(); bindToolbarDrag(); applyCoverage(null); } catch (_) {}
     view.syncBusRoutes(state);
     syncUiRuntime();
     applyVolumes(false);

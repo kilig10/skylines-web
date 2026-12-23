@@ -1011,3 +1011,89 @@ body.hide-hud #v5-minimap { display: none; }
 body.ui-mobile #v5-minimap { width: 116px; height: 116px; right: 8px; bottom: 74px; opacity: 0.88; }
 @media (max-width: 720px) { #v5-minimap { width: 124px; height: 124px; right: 8px; bottom: 78px; } }
 @media (max-height: 560px) { #v5-minimap { width: 118px; height: 118px; } }
+
+/* ================= v6.0：地图选择 / 街区 / 法令 / 交通 / 经营 / 财政 / 供应链 / 保险 / 顾问 / 评级 ================= */
+#v6-hint { font-size: 12px; }
+.v6-note { font-size: 12px; line-height: 1.65; color: #b6c6d8; background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 8px 10px; margin: 0 0 10px; }
+.v6-note.small { font-size: 11px; color: #93a6ba; margin: 6px 0 0; padding: 6px 8px; }
+.v6-empty { font-size: 12px; color: #8fa2b6; padding: 8px 4px; }
+.v6-empty-inline { color: #7f90a3; font-size: 11px; }
+.v6-card { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.075); border-radius: 12px; padding: 9px 11px; margin: 0 0 10px; }
+.v6-card-h { font-size: 13px; font-weight: 700; color: #ffd98a; margin-bottom: 7px; }
+.v6-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,0.06); color: #d7e3ef; flex-wrap: wrap; }
+.v6-row:last-child { border-bottom: 0; }
+.v6-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.v6-inline input[type="text"], .v6-inline input:not([type]) { flex: 1; min-width: 160px; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; color: #eef3f8; padding: 6px 9px; font-size: 12px; outline: none; user-select: text; }
+.v6-inline input[type="range"] { flex: 1; min-width: 160px; accent-color: #ffc531; }
+.v6-btn { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); color: #e8f0f8; border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; font-family: inherit; transition: transform .08s, background .15s; }
+.v6-btn:hover { background: rgba(255,255,255,0.15); }
+.v6-btn:active { transform: scale(0.96); }
+.v6-btn.pri { background: linear-gradient(180deg, #ffcc4d, #f0a51f); color: #201600; border-color: #ffdc7a; font-weight: 700; }
+.v6-btn.pri:hover { background: linear-gradient(180deg, #ffd76b, #f7b02c); }
+.v6-btn[disabled] { opacity: 0.4; cursor: not-allowed; }
+
+/* 地图卡片 */
+.v6-maps { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin: 0 0 10px; }
+.v6-mapcard { background: linear-gradient(160deg, rgba(30,52,78,0.85), rgba(14,26,40,0.9)); border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 11px; display: flex; flex-direction: column; gap: 5px; }
+.v6-mapcard.on { border-color: #ffd24a; box-shadow: 0 0 0 1px rgba(255,210,74,0.45), 0 6px 18px rgba(0,0,0,0.35); }
+.v6-map-ic { font-size: 30px; line-height: 1; }
+.v6-map-name { font-size: 15px; font-weight: 700; color: #ffffff; }
+.v6-map-name em { font-style: normal; font-size: 11px; color: #201600; background: #ffd24a; border-radius: 6px; padding: 1px 6px; margin-left: 5px; }
+.v6-map-desc { font-size: 11.5px; line-height: 1.6; color: #b9cadb; flex: 1; }
+.v6-map-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.v6-map-tags span { font-size: 10.5px; color: #9fe8c5; background: rgba(80,200,150,0.14); border: 1px solid rgba(80,200,150,0.28); border-radius: 999px; padding: 1px 7px; }
+.v6-mapcard .v6-btn { margin-top: 4px; }
+
+/* 街区网格 */
+.v6-grid10 { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin: 0 0 10px; }
+.v6-tile { background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.1); border-radius: 7px; padding: 4px 2px 3px; text-align: center; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 40px; transition: transform .08s, border-color .15s; }
+.v6-tile:hover { border-color: rgba(255,255,255,0.35); transform: translateY(-1px); }
+.v6-tile b { font-size: 10.5px; color: #cfdcea; font-weight: 600; white-space: nowrap; overflow: hidden; max-width: 100%; }
+.v6-tile i { font-style: normal; font-size: 9px; color: #7e93a9; line-height: 1.1; }
+.v6-tile.has { background: rgba(255,200,80,0.1); border-color: rgba(255,200,80,0.35); }
+.v6-tile.sel { border-color: #4cc9f0; box-shadow: 0 0 0 1px #4cc9f0 inset, 0 0 10px rgba(76,201,240,0.35); background: rgba(76,201,240,0.14); }
+.v6-tile.off { opacity: 0.22; cursor: default; }
+.v6-pols { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.v6-pol { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: #dbe7f3; border-radius: 9px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
+.v6-pol.on { background: rgba(76,201,240,0.2); border-color: #4cc9f0; color: #ffffff; font-weight: 700; }
+.v6-pol:hover { border-color: rgba(255,255,255,0.4); }
+
+/* 法令 / 订单卡片 */
+.v6-ord { background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; }
+.v6-ord.on { background: rgba(255,210,74,0.08); border-color: rgba(255,210,74,0.4); }
+.v6-ord.locked { opacity: 0.62; }
+.v6-ord-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.v6-ord-ic { font-size: 17px; }
+.v6-ord-cost { margin-left: auto; font-size: 11px; color: #ffd98a; }
+.v6-tag { font-style: normal; font-size: 10px; background: rgba(160,120,255,0.25); border: 1px solid rgba(160,120,255,0.5); color: #d8c8ff; border-radius: 999px; padding: 1px 7px; }
+.v6-ord-desc { font-size: 11.5px; color: #b8c9da; line-height: 1.55; margin: 4px 0 6px; }
+.v6-ord-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.v6-req { font-size: 11px; color: #9db0c3; }
+
+/* 进度条 / 拥挤热力 */
+.v6-bar, .v6-crowd { position: relative; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin: 3px 0 5px; }
+.v6-bar i, .v6-crowd i { display: block; height: 100%; border-radius: 999px; transition: width .3s; }
+.v6-crowd em { position: absolute; right: 4px; top: -13px; font-style: normal; font-size: 10px; color: #a9bccf; }
+.v6-line { border-bottom: 0; padding-bottom: 0; }
+
+/* 财政图 / 顾问 / 评级 */
+.v6-chart { width: 100%; height: 130px; background: rgba(0,0,0,0.22); border-radius: 8px; margin: 4px 0; }
+.v6-tip { font-size: 12px; line-height: 1.6; color: #e2edf7; background: rgba(76,201,240,0.08); border-left: 3px solid #4cc9f0; border-radius: 6px; padding: 7px 9px; margin-bottom: 6px; }
+.v6-adv { display: flex; align-items: center; gap: 7px; }
+.v6-adv-ic { font-size: 18px; flex: none; }
+.v6-adv-tx { flex: 1; }
+.v6-bad { color: #ff7a6b; font-weight: 700; }
+.v6-gradecard { display: flex; align-items: center; gap: 16px; background: linear-gradient(140deg, rgba(255,210,74,0.14), rgba(20,60,90,0.55)); }
+.v6-grade { font-size: 64px; font-weight: 900; line-height: 1; color: #ffd24a; text-shadow: 0 4px 16px rgba(255,200,60,0.4); min-width: 78px; text-align: center; }
+.v6-grade-info { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #c9d9e8; }
+.v6-grade-info b { font-size: 20px; color: #ffffff; }
+
+/* 工具栏长按拖动排序 */
+#toolbar .tool.tb-dragging { z-index: 5; transform: scale(1.12) translateY(-4px); box-shadow: 0 0 0 2px #ffd24a, 0 8px 20px rgba(0,0,0,0.5); opacity: 0.92; }
+#toolbar .tool { position: relative; }
+
+body.ui-mobile .v6-maps { grid-template-columns: 1fr 1fr; }
+body.ui-mobile .v6-btn, body.ui-mobile .v6-pol { padding: 9px 12px; font-size: 13px; }
+body.ui-mobile .v6-grid10 { gap: 3px; }
+body.ui-mobile .v6-tile { min-height: 44px; }
+@media (max-width: 720px) { .v6-maps { grid-template-columns: 1fr 1fr; } .v6-grade { font-size: 52px; } }

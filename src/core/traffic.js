@@ -36,9 +36,14 @@ export function rushFactor(s) {
 // 单行道方向：横向优先向东，否则向南（与渲染层车辆寻路一致）
 export function oneWayDirOf(s, x, z) {
   const has = (dx, dz) => inBounds(x + dx, z + dz) && s.roads[idx(x + dx, z + dz)] > 0 && !isPathType(s.roads[idx(x + dx, z + dz)]);
-  if (has(1, 0) || has(-1, 0)) return [1, 0];
-  if (has(0, 1) || has(0, -1)) return [0, 1];
-  return [1, 0];
+  let d = null;
+  if (has(1, 0) || has(-1, 0)) d = [1, 0];
+  else if (has(0, 1) || has(0, -1)) d = [0, 1];
+  else d = [1, 0];
+  // v6.0：单行道一键翻转（s._v6FlipSet 由 v6.js 维护）
+  const fs = s && s._v6FlipSet;
+  if (fs && fs.size && fs.has(z * N + x)) d = [-d[0], -d[1]];
+  return d;
 }
 
 // v2.4：地铁走廊——每条地铁线沿线 ±3 格内的道路格记录经过的线路数（多线换乘路段减流更多）
@@ -185,7 +190,12 @@ export function updateTraffic(s) {
     let load = flow[k] * FLOW_K / capOf(t);
     // 公交覆盖 / 公交专用道：把一部分私家车出行转移到公交，路段流量打八折
     if (netBus && netBus[i]) load *= 0.78;
-    if (ROAD_INFO[t] && ROAD_INFO[t].kind === 'bus') load *= 0.9;
+    const v6o = s.v6 && s.v6.ordinances;
+    if (ROAD_INFO[t] && ROAD_INFO[t].kind === 'bus') load *= (v6o && v6o.transitFirst) ? 0.82 : 0.9;
+    // v6.0：交通管理 —— 红绿灯相位策略
+    const sig = s.v6 && s.v6.signal;
+    if (sig === 'mainPriority') load *= capOf(t) >= 1.45 ? 0.93 : 1.015;
+    else if (sig === 'greenWave') load *= isOneWayType(t) ? 0.92 : 0.96;
     // v1.8：公交线路把沿线出行转到公交（每条线路 −4%，最多 −16%）；随机事件（暴雪 / 大型活动）整体放大或缩小车流
     if (nRoute) load *= 1 - Math.min(0.16, 0.04 * nRoute);
     // v2.4：地铁沿线分流——每条地铁线 −10%，最多 −30%
